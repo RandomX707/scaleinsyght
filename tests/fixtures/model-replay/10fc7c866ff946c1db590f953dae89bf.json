@@ -1,0 +1,70 @@
+{
+ "hash": "10fc7c866ff946c1db590f953dae89bf",
+ "recordedAt": "2026-11-30T16:53:47.565Z",
+ "model": "gpt-6-luna",
+ "purpose": "describe",
+ "request": {
+  "max_completion_tokens": 1160,
+  "messages": [
+   {
+    "content": "You write short, plain descriptions of database objects for people who are not engineers, from disclosed metadata only: names, column names, keys and SQL with literal values hidden. You never see row values or statistics. Say what each object is or does in one or two sentences, in sentence case, without jargon or a list of tables. Respond with a single JSON object.",
+    "role": "system"
+   },
+   {
+    "content": "{\"question\":\"Describe each listed object in one or two plain sentences: what it holds or does and what it is for, as a business reader would understand it. Do not list its columns or tables. Use only the metadata given. Objects: analytics.mart_department_orders, analytics.mart_order_claims, analytics.mart_provider_encounters, public.departments, public.encounters, public.orders, public.patients, public.providers\",\"metadata\":{\"structural\":{\"objects\":[{\"name\":\"analytics.mart_department_orders\",\"kind\":\"table\",\"columns\":[\"department_id\",\"department_name\",\"order_amount\",\"order_count\"],\"keys\":[],\"parameters\":[],\"returns\":[],\"reads\":[],\"writes\":[],\"calls\":[]},{\"name\":\"analytics.mart_order_claims\",\"kind\":\"table\",\"columns\":[\"claim_amount\",\"department_id\",\"order_amount\",\"order_id\"],\"keys\":[],\"parameters\":[],\"returns\":[],\"reads\":[],\"writes\":[],\"calls\":[]},{\"name\":\"analytics.mart_provider_encounters\",\"kind\":\"table\",\"columns\":[\"encounter_count\",\"provider_id\",\"provider_name\",\"specialty\"],\"keys\":[],\"parameters\":[],\"returns\":[],\"reads\":[],\"writes\":[],\"calls\":[]},{\"name\":\"public.departments\",\"kind\":\"table\",\"columns\":[\"department_code\",\"department_id\",\"department_name\"],\"keys\":[],\"parameters\":[],\"returns\":[],\"reads\":[],\"writes\":[],\"calls\":[]},{\"name\":\"public.encounters\",\"kind\":\"table\",\"columns\":[\"admitted_at\",\"department_id\",\"discharged_at\",\"encounter_id\",\"patient_id\",\"provider_id\"],\"keys\":[],\"parameters\":[],\"returns\":[],\"reads\":[],\"writes\":[],\"calls\":[]},{\"name\":\"public.orders\",\"kind\":\"table\",\"columns\":[\"amount\",\"department_id\",\"encounter_id\",\"order_id\",\"order_status\",\"order_type\",\"ordered_at\"],\"keys\":[\"department_id references public.departments.department_id\",\"encounter_id references public.encounters.encounter_id\"],\"parameters\":[],\"returns\":[],\"reads\":[],\"writes\":[],\"calls\":[]},{\"name\":\"public.patients\",\"kind\":\"table\",\"columns\":[\"created_at\",\"date_of_birth\",\"mrn\",\"name\",\"patient_id\",\"phone\"],\"keys\":[],\"parameters\":[],\"returns\":[],\"reads\":[],\"writes\":[],\"calls\":[]},{\"name\":\"public.providers\",\"kind\":\"table\",\"columns\":[\"department_id\",\"provider_id\",\"provider_name\",\"specialty\"],\"keys\":[],\"parameters\":[],\"returns\":[],\"reads\":[],\"writes\":[],\"calls\":[]}]},\"descriptive\":{}},\"identifier_fingerprints\":[]}",
+    "role": "user"
+   }
+  ],
+  "model": "gpt-6-luna",
+  "response_format": {
+   "json_schema": {
+    "name": "dictionary_descriptions",
+    "schema": {
+     "additionalProperties": false,
+     "properties": {
+      "descriptions": {
+       "items": {
+        "additionalProperties": false,
+        "properties": {
+         "name": {
+          "enum": [
+           "analytics.mart_department_orders",
+           "analytics.mart_order_claims",
+           "analytics.mart_provider_encounters",
+           "public.departments",
+           "public.encounters",
+           "public.orders",
+           "public.patients",
+           "public.providers"
+          ],
+          "type": "string"
+         },
+         "text": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "name",
+         "text"
+        ],
+        "type": "object"
+       },
+       "type": "array"
+      }
+     },
+     "required": [
+      "descriptions"
+     ],
+     "type": "object"
+    },
+    "strict": true
+   },
+   "type": "json_schema"
+  }
+ },
+ "response": {
+  "content": "{\"descriptions\":[{\"name\":\"analytics.mart_department_orders\",\"text\":\"Summarizes order counts and amounts by department. It is for reviewing order activity across departments.\"},{\"name\":\"analytics.mart_order_claims\",\"text\":\"Brings together claim and order amounts for individual orders and their departments. It is for reviewing claims alongside related orders.\"},{\"name\":\"analytics.mart_provider_encounters\",\"text\":\"Summarizes encounter counts by provider and specialty. It is for reviewing provider activity.\"},{\"name\":\"public.departments\",\"text\":\"Contains department names and codes. It is for identifying departments.\"},{\"name\":\"public.encounters\",\"text\":\"Contains patient encounters, including their associated department and provider and admission or discharge times. It is for recording care visits.\"},{\"name\":\"public.orders\",\"text\":\"Contains orders associated with departments and encounters, including their amount, type, status, and order time. It is for tracking orders placed during care.\"},{\"name\":\"public.patients\",\"text\":\"Contains patient identifiers and contact details, along with names and dates of birth. It is for maintaining patient records.\"},{\"name\":\"public.providers\",\"text\":\"Contains provider names, specialties, and department associations. It is for identifying providers and their departments.\"}]}",
+  "promptTokens": 676,
+  "completionTokens": 352
+ }
+}

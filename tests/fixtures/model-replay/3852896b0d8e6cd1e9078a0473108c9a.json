@@ -1,0 +1,68 @@
+{
+ "hash": "3852896b0d8e6cd1e9078a0473108c9a",
+ "recordedAt": "2026-11-30T16:53:51.553Z",
+ "model": "gpt-6-luna",
+ "purpose": "describe",
+ "request": {
+  "max_completion_tokens": 920,
+  "messages": [
+   {
+    "content": "You write short, plain descriptions of database objects for people who are not engineers, from disclosed metadata only: names, column names, keys and SQL with literal values hidden. You never see row values or statistics. Say what each object is or does in one or two sentences, in sentence case, without jargon or a list of tables. Respond with a single JSON object.",
+    "role": "system"
+   },
+   {
+    "content": "{\"question\":\"Describe each listed object in one or two plain sentences: what it holds or does and what it is for, as a business reader would understand it. Do not list its columns or tables. Use only the metadata given. Objects: analytics.stg_encounters, analytics.stg_orders, public.department_order_summary, public.patient_encounter_summary, public.count_patient_encounters(p_patient_id integer), public.patient_order_total(p_patient_id integer)\",\"metadata\":{\"structural\":{\"objects\":[{\"name\":\"analytics.stg_encounters\",\"kind\":\"view\",\"columns\":[\"admitted_at\",\"department_id\",\"discharged_at\",\"encounter_id\",\"provider_id\"],\"keys\":[],\"parameters\":[],\"returns\":[],\"reads\":[\"public.encounters\"],\"writes\":[],\"calls\":[]},{\"name\":\"analytics.stg_orders\",\"kind\":\"view\",\"columns\":[\"amount\",\"department_id\",\"encounter_id\",\"order_id\",\"order_status\",\"order_type\",\"ordered_at\"],\"keys\":[],\"parameters\":[],\"returns\":[],\"reads\":[\"public.orders\"],\"writes\":[],\"calls\":[]},{\"name\":\"public.department_order_summary\",\"kind\":\"view\",\"columns\":[\"department_id\",\"order_amount\",\"order_count\"],\"keys\":[],\"parameters\":[],\"returns\":[],\"reads\":[\"public.orders\"],\"writes\":[],\"calls\":[]},{\"name\":\"public.patient_encounter_summary\",\"kind\":\"view\",\"columns\":[\"encounter_count\",\"patient_id\"],\"keys\":[],\"parameters\":[],\"returns\":[],\"reads\":[\"public.encounters\"],\"writes\":[],\"calls\":[]},{\"name\":\"public.count_patient_encounters(p_patient_id integer)\",\"kind\":\"function\",\"columns\":[],\"keys\":[],\"parameters\":[\"p_patient_id\"],\"returns\":[],\"reads\":[\"public.encounters\"],\"writes\":[],\"calls\":[]},{\"name\":\"public.patient_order_total(p_patient_id integer)\",\"kind\":\"function\",\"columns\":[],\"keys\":[],\"parameters\":[\"p_patient_id\"],\"returns\":[],\"reads\":[\"public.encounters\",\"public.orders\"],\"writes\":[],\"calls\":[]}]},\"descriptive\":{\"definition analytics.stg_encounters\":\" SELECT encounter_id,\\n    department_id,\\n    provider_id,\\n    admitted_at,\\n    discharged_at\\n   FROM public.encounters;\",\"definition analytics.stg_orders\":\" SELECT order_id,\\n    encounter_id,\\n    department_id,\\n    order_type,\\n    order_status,\\n    ordered_at,\\n    amount\\n   FROM public.orders;\",\"definition public.department_order_summary\":\" SELECT d.department_id,\\n    (count(o.order_id))::integer AS order_count,\\n    (COALESCE(sum(o.amount), (<number>)::numeric))::numeric(<number>,<number>) AS order_amount\\n   FROM (public.departments d\\n     LEFT JOIN public.orders o USING (department_id))\\n  GROUP BY d.department_id;\",\"definition public.patient_encounter_summary\":\" SELECT p.patient_id,\\n    (count(e.encounter_id))::integer AS encounter_count\\n   FROM (public.patients p\\n     LEFT JOIN public.encounters e USING (patient_id))\\n  GROUP BY p.patient_id;\",\"definition public.count_patient_encounters(p_patient_id integer)\":\"CREATE OR REPLACE FUNCTION public.count_patient_encounters(p_patient_id integer)\\n RETURNS integer\\n LANGUAGE sql\\n STABLE\\nAS $function$\\n  SELECT count(*)::integer FROM encounters WHERE patient_id = p_patient_id\\n$function$\\n\",\"definition public.patient_order_total(p_patient_id integer)\":\"CREATE OR REPLACE FUNCTION public.patient_order_total(p_patient_id integer)\\n RETURNS numeric\\n LANGUAGE sql\\n STABLE\\nAS $function$\\n  SELECT coalesce(sum(o.amount), <number>) FROM orders o JOIN encounters e USING (encounter_id) WHERE e.patient_id = p_patient_id\\n$function$\\n\"}},\"identifier_fingerprints\":[]}",
+    "role": "user"
+   }
+  ],
+  "model": "gpt-6-luna",
+  "response_format": {
+   "json_schema": {
+    "name": "dictionary_descriptions",
+    "schema": {
+     "additionalProperties": false,
+     "properties": {
+      "descriptions": {
+       "items": {
+        "additionalProperties": false,
+        "properties": {
+         "name": {
+          "enum": [
+           "analytics.stg_encounters",
+           "analytics.stg_orders",
+           "public.department_order_summary",
+           "public.patient_encounter_summary",
+           "public.count_patient_encounters(p_patient_id integer)",
+           "public.patient_order_total(p_patient_id integer)"
+          ],
+          "type": "string"
+         },
+         "text": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "name",
+         "text"
+        ],
+        "type": "object"
+       },
+       "type": "array"
+      }
+     },
+     "required": [
+      "descriptions"
+     ],
+     "type": "object"
+    },
+    "strict": true
+   },
+   "type": "json_schema"
+  }
+ },
+ "response": {
+  "content": "{\"descriptions\":[{\"name\":\"analytics.stg_encounters\",\"text\":\"Provides encounter information for analytics, including when each encounter began and ended and its associated department and provider.\"},{\"name\":\"analytics.stg_orders\",\"text\":\"Provides order information for analytics, including each order’s amount, type, status, date, and associated encounter and department.\"},{\"name\":\"public.department_order_summary\",\"text\":\"Summarizes the number and total amount of orders for each department. Departments with no orders are also included.\"},{\"name\":\"public.patient_encounter_summary\",\"text\":\"Shows the number of encounters for each patient, including patients with no encounters.\"},{\"name\":\"public.count_patient_encounters(p_patient_id integer)\",\"text\":\"Returns the number of encounters for the specified patient.\"},{\"name\":\"public.patient_order_total(p_patient_id integer)\",\"text\":\"Returns the total amount of orders associated with encounters for the specified patient.\"}]}",
+  "promptTokens": 945,
+  "completionTokens": 287
+ }
+}
