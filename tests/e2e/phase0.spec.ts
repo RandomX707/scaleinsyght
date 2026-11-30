@@ -143,11 +143,11 @@ test('connector_test_gives_a_specific_reason_and_a_write_capable_login_needs_con
  await page.getByRole('button',{name:'Connect anyway'}).click();
  // The scope step lists the catalog (bug: it showed one unticked box that nothing read, and profiled everything).
  await expect(page.getByRole('radiogroup',{name:'Scope for SALES'})).toBeVisible();
- await expect(page.getByRole('status').filter({hasText:'to profile'})).toHaveText('3 to profile · 0 list only · 0 excluded');
+ await expect(page.locator('.scope-step__totals')).toHaveText('3 to profile · 0 list only · 0 excluded');
  await page.getByRole('radiogroup',{name:'Scope for SALES'}).getByRole('radio',{name:'List only'}).click();
  await page.getByRole('button',{name:/SALES/}).click();
  await page.getByRole('radiogroup',{name:'Scope for SALES.ORDERS'}).getByRole('radio',{name:'Profile and query'}).click();
- await expect(page.getByRole('status').filter({hasText:'to profile'})).toHaveText('2 to profile · 1 list only · 0 excluded');
+ await expect(page.locator('.scope-step__totals')).toHaveText('2 to profile · 1 list only · 0 excluded');
  await page.getByRole('button',{name:'Start profiling'}).click();
  await expect.poll(()=>activated).toEqual({scope:[{qualifiedName:'SALES.CUSTOMERS',objectType:'table',scopeMode:'list_only'}],connectAnyway:true});
  await page.keyboard.press('Escape');

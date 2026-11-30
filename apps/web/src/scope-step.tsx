@@ -27,7 +27,7 @@ export function ScopeStep({ objects, modes, onChange }: { objects: CatalogObject
   const totals = (['profile', 'list_only', 'exclude'] as Mode[]).map((value) => objects.filter((object) => mode(object.qualifiedName) === value).length);
   const needle = filter.trim().toLowerCase();
   return <div className="scope-step">
-    <p className="scope-step__totals" role="status">{totals[0]!.toLocaleString('en-US')} to profile · {totals[1]!.toLocaleString('en-US')} list only · {totals[2]!.toLocaleString('en-US')} excluded</p>
+    <p className="scope-step__totals" aria-live="polite">{totals[0]!.toLocaleString('en-US')} to profile · {totals[1]!.toLocaleString('en-US')} list only · {totals[2]!.toLocaleString('en-US')} excluded</p>
     {objects.length > 12 && <Input aria-label="Find an object" placeholder="Find a table or view" value={filter} onChange={(event) => setFilter(event.target.value)} />}
     <ul className="scope-step__schemas">
       {schemas.map(([schema, members]) => {
