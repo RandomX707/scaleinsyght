@@ -226,6 +226,9 @@ importers:
       '@scaleinsyght/runner':
         specifier: workspace:*
         version: link:packages/runner
+      '@scaleinsyght/sql-guard':
+        specifier: workspace:*
+        version: link:packages/sql-guard
       '@scaleinsyght/tableau':
         specifier: workspace:*
         version: link:packages/tableau
@@ -599,6 +602,12 @@ importers:
       '@scaleinsyght/registry':
         specifier: workspace:*
         version: link:../registry
+
+  packages/sql-guard:
+    dependencies:
+      node-sql-parser:
+        specifier: 4.18.0
+        version: 4.18.0
 
   packages/tableau:
     dependencies:
@@ -2469,6 +2478,10 @@ packages:
   node-releases@2.0.65:
     resolution: {integrity: sha512-PfvofsGQ+MiOQIPkX9fU8ELUWmy5zL74CdQaph/ismKszfFkfwXaw0cGiwbwym2hT9k5+mdyl8O5WQ1MD8EHmA==}
     engines: {node: '>=18'}
+
+  node-sql-parser@4.18.0:
+    resolution: {integrity: sha512-2YEOR5qlI1zUFbGMLKNfsrR5JUvFg9LxIRVE+xJe962pfVLH0rnItqLzv96XVs1Y1UIR8FxsXAuvX/lYAWZ2BQ==}
+    engines: {node: '>=8'}
 
   normalize-path@3.0.0:
     resolution: {integrity: sha512-6eZs5Ls3WtCisHWp9S2GUy8dqkpGi4BVSz3GaqiE6ezub0512ESztXUwUB6C6IKbQkY2Pnb/mD4WYojCRwcwLA==}
@@ -5216,6 +5229,10 @@ snapshots:
       '@types/pg': 8.23.1
 
   node-releases@2.0.65: {}
+
+  node-sql-parser@4.18.0:
+    dependencies:
+      big-integer: 1.6.52
 
   normalize-path@3.0.0: {}
 

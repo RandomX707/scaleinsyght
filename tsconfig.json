@@ -9,6 +9,7 @@
     { "path": "./packages/connectors" },
     { "path": "./packages/customer-gateway" },
     { "path": "./packages/classification" },
+    { "path": "./packages/sql-guard" },
     { "path": "./packages/artifacts" },
     { "path": "./packages/profiler" },
     { "path": "./packages/analytic" },

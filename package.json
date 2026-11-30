@@ -53,6 +53,7 @@
     "@scaleinsyght/api": "workspace:*",
     "@scaleinsyght/artifacts": "workspace:*",
     "@scaleinsyght/classification": "workspace:*",
+    "@scaleinsyght/sql-guard": "workspace:*",
     "@scaleinsyght/connectors": "workspace:*",
     "@scaleinsyght/customer-gateway": "workspace:*",
     "@scaleinsyght/contracts": "workspace:*",
