@@ -1,4 +1,9 @@
 import { writeFileSync } from 'node:fs';
+
+/** The tables generate.ts writes, with the same rows, to both testbed databases (decision 76). */
+export const SAME_DATA_TWINS = ['departments', 'providers', 'patients', 'encounters', 'orders'].map((table) => ({
+  postgres: `public.${table}`, sqlServer: `dbo.${table}`, direction: 'unknown' as const, evidenceMethod: 'inferred' as const, verification: 'unverified' as const,
+}));
 import { resolve } from 'node:path';
 import { config } from 'dotenv';
 import { Client } from 'pg';
@@ -100,6 +105,10 @@ try {
     nullRates,
     metrics,
     sqlServer,
+    // Decision 76: testbed/generate.ts writes the same rows to both databases, so these five tables hold the same data in
+    // PostgreSQL and SQL Server. Neither feeds the other (both are loaded from the generator), and both are operational
+    // sources, so each pair is a probable copy with direction unknown: inferred, unverified, drawn "same data in both".
+    sameDataTwins: SAME_DATA_TWINS,
     excel: await collectExcelTruth(),
     answerChecks: {
       emergencyVisits2025: { postgres: Number(emergencyVisits2025.rows[0]!.value), sqlServer: sqlServer.answerMetrics.emergencyVisits2025 },

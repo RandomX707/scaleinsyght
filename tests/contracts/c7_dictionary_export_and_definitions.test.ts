@@ -79,7 +79,10 @@ describe('contract 7 Dictionary definitions and export', () => {
       const objects = data.sources[0]!.objects;
       const mrn = data.sources[0]!.details['dbo.patients']!.columns.find((column) => column.name === 'mrn')!;
       expect(mrn).toMatchObject({ statsWithheld: true, nullRate: null, distinctCount: null });
-      expect(html).not.toContain('777'); expect(html).not.toContain('0.25');
+      // The export embeds ids and ISO times (generatedAt, lastProfiled, capturedAt, connectionId); a random UUID or a time
+      // ending in .777 seconds made this check fail by chance. The withheld values must not appear anywhere else.
+      const values = html.replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '[id]').replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z/g, '[time]');
+      expect(values).not.toContain('777'); expect(values).not.toContain('0.25');
       expect(html).not.toContain(LITERAL_ID); expect(html).not.toContain(LITERAL_TEXT);
       // Out-of-scope objects: by name and type only, never listed or detailed.
       for (const name of ['dbo.BH_NOTES', 'dbo.usp_BH_ONLY']) { expect(objects.map((object) => object.name)).not.toContain(name); expect(Object.keys(data.sources[0]!.details)).not.toContain(name); }

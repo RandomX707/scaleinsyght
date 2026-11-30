@@ -7,6 +7,7 @@ export type Findings = { findings: Finding[]; lastNight: { jobIds: string[]; sch
 const KIND: Record<string, { label: string; tone: 'primary' | 'good' | 'warn' | 'bad' | 'muted' }> = {
   schema_change: { label: 'Schema change', tone: 'bad' }, data_anomaly: { label: 'Data anomaly', tone: 'warn' }, new_tables: { label: 'New table', tone: 'primary' },
   probable_relationship: { label: 'Probable relationship', tone: 'warn' }, id_match: { label: 'ID match', tone: 'warn' }, sensitive_column: { label: 'Sensitive column', tone: 'bad' },
+  probable_copy: { label: 'Probable copy', tone: 'warn' },
 };
 const count = (value: unknown) => Number(value ?? 0).toLocaleString('en-US');
 const list = (value: unknown) => Array.isArray(value) ? value.map(String) : [];
@@ -28,6 +29,9 @@ export function findingText(finding: Finding): string {
     case 'sensitive_column': return `${finding.subject} looks ${String(detail.tag)}, inferred from its name or value format. Confirm to keep it protected, or dismiss.`;
     case 'probable_relationship': return `${finding.subject} looks like a relationship${explanation ? `: ${explanation}` : ''}.`;
     case 'id_match': return `${finding.subject} look like the same ID${explanation ? `: ${explanation}` : ''}.`;
+    case 'probable_copy': return detail.direction === 'unknown'
+      ? `${String(detail.fromTable)} and ${String(detail.toTable)} look like copies of each other (same name, ${count(detail.columns)} matching columns and row counts); which is the source is unknown.`
+      : `${String(detail.toTable)} in ${String(detail.toSource)} looks like a copy of ${String(detail.fromTable)} in ${String(detail.fromSource)} (same name, ${count(detail.columns)} matching columns and row counts).`;
     default: return finding.subject;
   }
 }
@@ -40,11 +44,13 @@ export function findingSources(finding: Finding): string {
     }
     return finding.subject;
   }
+  if (finding.kind === 'probable_copy' && typeof finding.detail.fromSource === 'string' && typeof finding.detail.toSource === 'string')
+    return `${finding.detail.fromSource} · ${String(finding.detail.fromTable)} → ${finding.detail.toSource} · ${String(finding.detail.toTable)}`;
   return `${finding.sourceName} · ${finding.subject.split(' → ')[0]}`;
 }
 
 export function findingGroup(kind: string): 'Changes' | 'Suggestions' {
-  return ['probable_relationship', 'id_match', 'sensitive_column'].includes(kind) ? 'Suggestions' : 'Changes';
+  return ['probable_relationship', 'id_match', 'sensitive_column', 'probable_copy'].includes(kind) ? 'Suggestions' : 'Changes';
 }
 
 /** Approval matrix findings (prototype "Approval matrix"): last night's run, then findings by tab with Approve or Reject. */

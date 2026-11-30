@@ -14,13 +14,16 @@ const testUrl = (key: 'DATABASE_URL' | 'DATABASE_URL_MIGRATE') => { const value 
 const appPool = new Pool({ connectionString: testUrl('DATABASE_URL') }); const adminPool = new Pool({ connectionString: testUrl('DATABASE_URL_MIGRATE') });
 type DbtTruth = { models: Record<string, { declaredReads: string[]; columns?: Record<string, string[]> }>; gaps: Array<{ asset: string; reasonIncludes: string }>; modelsInDbtConnection: string[] };
 const truth = JSON.parse(readFileSync('testbed/lineage-truth.json', 'utf8')) as { views: Record<'postgres' | 'sql_server', Record<string, { reads: string[]; columns: Record<string, string[]> }>>; dbt: DbtTruth; endToEnd: Record<string, string[]> };
+/** The testbed's own truth: which tables hold the same data in both databases (decision 76), and each table's column count. */
+const testbedTruth = JSON.parse(readFileSync('testbed/truth.json', 'utf8')) as { sameDataTwins: unknown; columnCounts: unknown };
 let postgresId = '';
 const tenantId = `lineage-${randomUUID()}`; const email = `admin@${tenantId}.synthetic.invalid`; const password = 'lineage-view-test-password';
 let server: Awaited<ReturnType<typeof buildTestServer>>; let cookie = ''; let parser: Awaited<ReturnType<typeof startSqlParser>>;
 
 async function flows(connectionId: string) {
-  return withTenant(adminPool, tenantId, async (db) => (await db.query<{ from_name: string; to_name: string; granularity: string; evidence_method: string; evidence: number }>(
-    `SELECT f.qualified_name AS from_name,t.qualified_name AS to_name,r.granularity,a.evidence_method,cardinality(a.evidence_ids) AS evidence
+  return withTenant(adminPool, tenantId, async (db) => (await db.query<{ from_name: string; to_name: string; granularity: string; evidence_method: string; evidence: number; verification: string; kind: string | null; direction: string | null }>(
+    `SELECT f.qualified_name AS from_name,t.qualified_name AS to_name,r.granularity,a.evidence_method,cardinality(a.evidence_ids) AS evidence,a.verification,
+       a.transformation->>'kind' AS kind,a.transformation->>'direction' AS direction
      FROM graph.relationships r JOIN graph.assets f ON f.tenant_id=r.tenant_id AND f.asset_id=r.from_asset_id JOIN graph.assets t ON t.tenant_id=r.tenant_id AND t.asset_id=r.to_asset_id
      JOIN graph.assertions a ON a.tenant_id=r.tenant_id AND a.relationship_id=r.relationship_id AND a.valid_to IS NULL
      WHERE r.tenant_id=$1 AND r.family='data_flow' AND t.source_id=$2 ORDER BY 1,2`, [tenantId, connectionId])).rows);
@@ -44,17 +47,32 @@ describe('contract 6 parsed view lineage on the testbed', () => {
     await runQueuedDiscoveries(tenantId);
     return id;
   };
-  const expectViews = (rows: Awaited<ReturnType<typeof flows>>, expected: Record<string, { reads: string[]; columns: Record<string, string[]> }>) => {
+  const expectViews = (rows: Awaited<ReturnType<typeof flows>>, expected: Record<string, { reads: string[]; columns: Record<string, string[]> }>, twinsExpected = false) => {
     for (const [view, spec] of Object.entries(expected)) {
       expect(rows.filter((row) => row.granularity === 'dataset' && row.to_name === view).map((row) => row.from_name).sort()).toEqual([...spec.reads].sort());
       for (const [column, sources] of Object.entries(spec.columns)) {
         expect(rows.filter((row) => row.granularity === 'field' && row.to_name === `${view}.${column}`).map((row) => row.from_name).sort(), `${view}.${column}`).toEqual([...sources].sort());
       }
     }
-    // Every edge carries parsed evidence; nothing flows into a table that is not a view.
-    expect(rows.every((row) => row.evidence_method === 'parsed' && row.evidence >= 1)).toBe(true);
+    // Every edge is either parsed view lineage into a view, or one of the same-data twins truth lists (decision 76):
+    // inferred, unverified, direction unknown, at table level and for every column. Nothing else flows into the source.
+    const twins = (testbedTruth.sameDataTwins as Array<{ postgres: string; sqlServer: string; direction: string; evidenceMethod: string; verification: string }>);
+    const tableOf = (row: { granularity: string; to_name: string }) => row.granularity === 'dataset' ? row.to_name : row.to_name.slice(0, row.to_name.lastIndexOf('.'));
+    const copies = rows.filter((row) => row.kind === 'probable_copy');
+    const parsed = rows.filter((row) => row.kind !== 'probable_copy');
+    expect(parsed.every((row) => row.evidence_method === 'parsed' && row.evidence >= 1)).toBe(true);
     const targets = new Set(Object.keys(expected));
-    expect(rows.filter((row) => !targets.has(row.granularity === 'dataset' ? row.to_name : row.to_name.slice(0, row.to_name.lastIndexOf('.'))))).toEqual([]);
+    expect(parsed.filter((row) => !targets.has(tableOf(row)))).toEqual([]);
+    expect(copies.filter((row) => !(row.evidence_method === 'inferred' && row.verification === 'unverified' && row.direction === 'unknown' && row.evidence >= 1))).toEqual([]);
+    const pair = (a: string, b: string) => [a.toLowerCase(), b.toLowerCase()].sort().join(' ~ ');
+    const expectedCopies = twinsExpected ? twins.flatMap((twin) => {
+      const columns = (testbedTruth.columnCounts as Record<string, number>)[twin.postgres.split('.')[1]!] ?? 0;
+      return [{ granularity: 'dataset', pair: pair(twin.postgres, twin.sqlServer) }, ...Array.from({ length: columns }, () => ({ granularity: 'field', table: pair(twin.postgres, twin.sqlServer) }))];
+    }) : [];
+    expect(copies.filter((row) => row.granularity === 'dataset').map((row) => pair(row.from_name, row.to_name)).sort()).toEqual(expectedCopies.filter((item) => item.granularity === 'dataset').map((item) => (item as { pair: string }).pair).sort());
+    const fieldCopies = copies.filter((row) => row.granularity === 'field');
+    expect(fieldCopies.map((row) => pair(row.from_name.slice(0, row.from_name.lastIndexOf('.')), tableOf(row))).sort()).toEqual(expectedCopies.filter((item) => item.granularity === 'field').map((item) => (item as { table: string }).table).sort());
+    expect(fieldCopies.every((row) => row.from_name.slice(row.from_name.lastIndexOf('.') + 1).toLowerCase() === row.to_name.slice(row.to_name.lastIndexOf('.') + 1).toLowerCase())).toBe(true);
   };
 
   it('c6_postgres_view_sql_is_parsed_into_table_and_column_lineage_matching_truth', async () => {
@@ -66,7 +84,7 @@ describe('contract 6 parsed view lineage on the testbed', () => {
   it('c6_sql_server_view_sql_is_parsed_into_table_and_column_lineage_matching_truth', async () => {
     if (!process.env.SQLSERVER_TESTBED_PASSWORD) throw new Error('SQLSERVER_TESTBED_PASSWORD is required; run pnpm testbed:up first.');
     const id = await connect({ connectorType: 'sql_server', displayName: 'SQL Server testbed', credential: { host: process.env.SQLSERVER_TESTBED_HOST, port: Number(process.env.SQLSERVER_TESTBED_PORT), database: process.env.SQLSERVER_TESTBED_DATABASE, username: process.env.SQLSERVER_TESTBED_USERNAME, password: process.env.SQLSERVER_TESTBED_PASSWORD, trustServerCertificate: true } });
-    expectViews(await flows(id), truth.views.sql_server);
+    expectViews(await flows(id), truth.views.sql_server, true);
   });
   it('c6_dbt_artifacts_uploaded_for_the_warehouse_give_declared_tables_parsed_columns_and_explicit_gaps', async () => {
     expect(postgresId).not.toBe('');
