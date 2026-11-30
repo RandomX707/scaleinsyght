@@ -65,13 +65,15 @@ function createEnvFile(envPath: string, examplePath: string): void {
   const appPassword = localPassword();
   const workerPassword = localPassword();
   const migratePassword = localPassword();
+  // When the environment already names si_admin's URL (CI), the new .env repeats it: scripts that load .env with
+  // override must reach the same password the role was created with.
   const adminPassword = localPassword();
   const sessionSecret = randomBytes(48).toString('base64url');
   const contents = readFileSync(examplePath, 'utf8')
     .replace('si_app:replace-me@', `si_app:${appPassword}@`)
     .replace('si_worker:replace-me@', `si_worker:${workerPassword}@`)
     .replace('si_migrate:replace-me@', `si_migrate:${migratePassword}@`)
-    .replace('si_admin:replace-me@', `si_admin:${adminPassword}@`)
+    .replace(/^DATABASE_URL_ADMIN=.*$/m, (line) => process.env.DATABASE_URL_ADMIN ? `DATABASE_URL_ADMIN=${process.env.DATABASE_URL_ADMIN}` : line.replace('si_admin:replace-me@', `si_admin:${adminPassword}@`))
     .replace('replace-with-a-random-local-secret', sessionSecret)
     .replace('replace-with-base64-for-a-random-32-byte-key', localArtifactMasterKey())
     // One volume per machine, outside any worktree, so every worktree sharing the database reads the same files.
