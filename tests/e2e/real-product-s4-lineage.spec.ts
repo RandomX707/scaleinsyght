@@ -14,6 +14,9 @@ const postgres = new URL(process.env.DATABASE_URL_TESTBED ?? '');
 if (!postgres.hostname || !process.env.SQLSERVER_TESTBED_PASSWORD) throw new Error('The local SQL Server and PostgreSQL testbeds are required.');
 type Truth = { views: Record<string, Record<string, { reads: string[] }>>; dbt: { models: Record<string, { declaredReads: string[]; columns?: Record<string, string[]> }>; gaps: Array<{ asset: string; reasonIncludes: string }> }; endToEnd: Record<string, string[]> };
 const truth = JSON.parse(readFileSync('testbed/lineage-truth.json', 'utf8')) as Truth;
+// Decision 76: S4 connects both testbed databases, which hold the same generated tables; truth lists them as same-data
+// twins, each drawn as one probable-copy link with direction unknown.
+const twins = (JSON.parse(readFileSync('testbed/truth.json', 'utf8')) as { sameDataTwins: Array<{ postgres: string; sqlServer: string }> }).sameDataTwins;
 const target = 'testbed/dbt/target';
 
 async function connect(page: Page, data: Record<string, unknown>) {
@@ -66,8 +69,13 @@ test('s4_dbt_upload_view_sql_and_lineage_graph_columns_gaps_and_chat_answers_mat
   const datasets = new Set<string>();
   for (const views of Object.values(truth.views)) for (const [view, spec] of Object.entries(views)) { datasets.add(view); spec.reads.forEach((name) => datasets.add(name)); }
   for (const [model, spec] of Object.entries(truth.dbt.models)) { datasets.add(model); spec.declaredReads.forEach((name) => datasets.add(name)); }
+  for (const twin of twins) { datasets.add(twin.postgres); datasets.add(twin.sqlServer); }
   await expect(page.locator('.lineage-tiles div').filter({ hasText: 'tables and views' }).locator('b')).toHaveText(String(datasets.size));
-  await expect(page.locator('.lineage-tiles div').filter({ hasText: 'probable or missing links' }).locator('b')).toHaveText(String(truth.dbt.gaps.length));
+  // Probable or missing: the dbt project's gaps plus one probable-copy link per twin.
+  await expect(page.locator('.lineage-tiles div').filter({ hasText: 'probable or missing links' }).locator('b')).toHaveText(String(truth.dbt.gaps.length + twins.length));
+  await expect(page.locator('[data-probable-copy="true"]')).toHaveCount(twins.length);
+  // Direction unknown: each is labelled "same data in both".
+  await expect(page.locator('[data-probable-copy="true"] text.ledge-label')).toHaveText(twins.map(() => 'same data in both'));
   await expect(page.getByRole('button', { name: /^Missing/ })).toContainText(String(truth.dbt.gaps.length));
   await page.screenshot({ path: 'docs/acceptance/s4/lineage-graph.png', fullPage: true });
   // Finding 5: a long name is cut with an ellipsis before its type label ("dbt model", "view"), never drawn under it.
