@@ -18,7 +18,7 @@ export function compileJoinProjection(
   input: JoinProjection, relation: string, columns: ReadonlySet<string>, type: AssetType, scope: ConnectorScope | undefined,
   dialect: 'postgres' | 'sql_server',
 ): string {
-  if (!Number.isSafeInteger(input.inputRows) || input.inputRows < 1 || input.inputRows > 50_000
+  if (!Number.isSafeInteger(input.inputRows) || input.inputRows < 1 || input.inputRows > 1_250_000
     || !Number.isSafeInteger(input.minorUnitScale ?? 0) || (input.minorUnitScale ?? 0) < 0 || (input.minorUnitScale ?? 0) > 6) {
     throw new Error('cross_source_invalid_input');
   }

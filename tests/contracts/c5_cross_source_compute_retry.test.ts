@@ -12,7 +12,7 @@ it('retains independent evidence on timeout and labels both source reads on a fr
   const base={tenantId:'fixture',runId:'fixture-retry',key:Buffer.alloc(32,7),kind:'inner' as const,
     keyType:'text' as const,metric:'right_totals' as const,left,right,minimumCellSize:1,
     independentEvidence:[{source:'left' as const,count:'12'}],
-    limits:{ inputRows:20,inputBytes:16000,groups:20,intermediateRows:20,cells:10,memoryMiB:128,attemptMs:80 }};
+    limits:{ inputRows:20,inputBytes:16000,groups:20,intermediateRows:20,cells:10,memoryMiB:256,attemptMs:80 }};
   const first=await runCrossSourceJoin(base);
   expect(first).toMatchObject({state:'PARTIAL',reason:'source_query_timeout',missing:'right',independentEvidence:[{source:'left',count:'12'}],attempts:[{attempt:1,reads:{left:expect.any(String),right:expect.any(String)}}]});
   expect(cancelled).toBe(true);

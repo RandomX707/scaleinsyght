@@ -314,12 +314,12 @@ export class PostgresConnector implements ReadOnlyConnector {
       await client.query('BEGIN READ ONLY');
       await client.query(`DECLARE join_input NO SCROLL CURSOR FOR ${statement}`);
       for (;;) {
-        const page = await client.query<JoinedProjectionRow>('FETCH FORWARD 128 FROM join_input');
+        const page = await client.query<JoinedProjectionRow>('FETCH FORWARD 1024 FROM join_input');
         for (const row of page.rows) {
           signal.throwIfAborted();
           yield projectionGroup(row, input.inputRows);
         }
-        if (page.rows.length < 128) break;
+        if (page.rows.length < 1024) break;
       }
       await client.query('COMMIT');
       if (!released) { released = true; client.release(); }

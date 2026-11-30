@@ -1,4 +1,6 @@
-import { DuckDBInstance, type DuckDBConnection } from '@duckdb/node-api';
+import type { DuckDBConnection } from '@duckdb/node-api';
+// Native Node type stripping requires the explicit extension.
+const { openCrossSourceDuckDB } = await import(new URL('./cross-source-duckdb.ts', import.meta.url).href) as typeof import('./cross-source-duckdb.js');
 import type { CrossSourceCell, PartitionGroup, WorkerFailure, WorkerReply, WorkerRequest } from './cross-source-protocol.js';
 
 // Fixed table names and query shapes. The worker receives tokens and cleared grouping dimensions only.
@@ -19,15 +21,7 @@ async function load(connection: DuckDBConnection, table: 'lhs' | 'rhs', rows: Pa
 }
 
 async function compute(input: WorkerRequest): Promise<{ cells: CrossSourceCell[] } | { reason: WorkerFailure }> {
-  const instance = await DuckDBInstance.create(':memory:', {
-    enable_external_access: 'false',
-    autoload_known_extensions: 'false',
-    autoinstall_known_extensions: 'false',
-    max_temp_directory_size: '0B',
-    memory_limit: `${input.limits.memoryMiB}MiB`,
-    threads: '1',
-  });
-  const connection = await instance.connect();
+  const { instance, connection } = await openCrossSourceDuckDB(input.limits.memoryMiB);
   try {
     await load(connection, 'lhs', input.left);
     await load(connection, 'rhs', input.right);

@@ -1,12 +1,17 @@
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { createHmac, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import type { CrossSourceCell, CrossSourceKind, CrossSourceLimits, CrossSourceMetric, PartitionGroup, WorkerFailure, WorkerReply, WorkerRequest } from './cross-source-protocol.js';
 
 /** Upper bounds selected from the synthetic compute benchmark. A request can use tighter bounds. */
 export const RELEASE_ONE_CROSS_SOURCE_LIMITS: Readonly<CrossSourceLimits> = Object.freeze({
-  inputRows: 50_000, inputBytes: 8 * 1024 * 1024, groups: 50_000,
-  intermediateRows: 100_000, cells: 1_000, memoryMiB: 256, attemptMs: 30_000,
+  inputRows: 250_000, inputBytes: 48 * 1024 * 1024, groups: 250_000,
+  intermediateRows: 500_000, cells: 1_000, memoryMiB: 768, attemptMs: 25_000,
+});
+
+export const CROSS_SOURCE_HARD_LIMITS: Readonly<CrossSourceLimits> = Object.freeze({
+  inputRows: 1_250_000, inputBytes: 192 * 1024 * 1024, groups: 1_250_000,
+  intermediateRows: 2_000_000, cells: 2_000, memoryMiB: 1024, attemptMs: 30_000,
 });
 
 type Side = 'left' | 'right';
@@ -110,10 +115,28 @@ async function isolatedWorker(input: WorkerRequest, signal: AbortSignal, observe
   // The inherited IPC channel is the only transport. No application credentials or request logs cross it.
   // Node permissions restrict the JS wrapper. The native DuckDB engine also disables external access.
   const child = spawn('/bin/sh', ['-c', 'ulimit -c 0 && exec "$@"', 'cross-source', process.execPath,
-    '--permission', '--allow-addons', ...readable, '--experimental-strip-types', '--max-old-space-size=128', entry],
+    '--permission', '--allow-addons', ...readable, '--experimental-strip-types', '--max-old-space-size=768', entry],
   { env, serialization: 'advanced', stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
   const stopped = new Promise<void>(resolve => child.once('close', () => resolve()));
+  let rssMonitor: ReturnType<typeof setInterval> | undefined;
+  let sampling = false;
   const reply = new Promise<WorkerReply>((resolve, reject) => {
+    if (child.pid !== undefined) {
+      const pid = child.pid;
+      const ceiling = input.limits.memoryMiB * 1024;
+      rssMonitor = setInterval(() => {
+        if (sampling) return;
+        sampling = true;
+        execFile('/bin/ps', ['-o','rss=','-p',String(pid)], { timeout: 1000 }, (error,stdout) => {
+          sampling = false;
+          const rss = Number(stdout.trim());
+          if (!error && Number.isFinite(rss) && rss > ceiling) {
+            observe?.({pid,peakRssKiB:rss});
+            reject(new JoinFailure('cross_source_worker_memory_limit'));
+          }
+        });
+      }, 50);
+    }
     const failed = () => reject(new JoinFailure('cross_source_worker_failed'));
     child.once('error', failed);
     child.once('exit', failed);
@@ -129,6 +152,7 @@ async function isolatedWorker(input: WorkerRequest, signal: AbortSignal, observe
     if ('reason' in result) throw new JoinFailure(result.reason);
     return result.cells;
   } finally {
+    if (rssMonitor) clearInterval(rssMonitor);
     child.kill('SIGKILL');
     await stopped;
   }
@@ -146,9 +170,9 @@ export async function runCrossSourceJoin(input: Request): Promise<Outcome> {
   if (!Number.isSafeInteger(input.minimumCellSize) || input.minimumCellSize < 1) {
     return { state: 'FAILED', reason: 'cross_source_disclosure_required', attempts: previous, independentEvidence: independent };
   }
-  if (input.key.byteLength < 32 || (Object.keys(RELEASE_ONE_CROSS_SOURCE_LIMITS) as Array<keyof CrossSourceLimits>).some(field => {
+  if (input.key.byteLength < 32 || (Object.keys(CROSS_SOURCE_HARD_LIMITS) as Array<keyof CrossSourceLimits>).some(field => {
       const value = input.limits[field];
-      return !Number.isSafeInteger(value) || value < 1 || value > RELEASE_ONE_CROSS_SOURCE_LIMITS[field];
+      return !Number.isSafeInteger(value) || value < 1 || value > CROSS_SOURCE_HARD_LIMITS[field];
     })
     || (input.metric === 'unmatched_left' && input.kind !== 'left')) {
     return { state: 'FAILED', reason: 'cross_source_invalid_input', attempts: previous, independentEvidence: independent };

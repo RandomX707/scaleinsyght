@@ -5,7 +5,7 @@ const source = (rows: Array<{key:string|null; group:string|null; count?:number; 
   async *read() { yield* rows; },
 });
 
-const limits = { inputRows:100, inputBytes:64000, groups:100, intermediateRows:100, cells:20, memoryMiB:128, attemptMs:5000 };
+const limits = { inputRows:100, inputBytes:64000, groups:100, intermediateRows:100, cells:20, memoryMiB:256, attemptMs:5000 };
 const request = { tenantId:'fixture', runId:'run', key:Buffer.alloc(32,9), keyType:'text' as const, minimumCellSize:2, limits };
 
 describe('contract 7 cross-source computation', () => {
@@ -51,4 +51,17 @@ describe('contract 7 cross-source computation', () => {
     await expect(runCrossSourceJoin({...input,asOf:'2000-01-01'})).resolves.toMatchObject({state:'FAILED',reason:'cross_source_historical_snapshot_unsupported'});
     await expect(runCrossSourceJoin({...input,left:{...unopened,requiresGateway:true}})).resolves.toMatchObject({state:'FAILED',reason:'cross_source_gateway_required'});
   });
+});
+
+it('locks DuckDB settings before executing any join and rejects extension loading', async () => {
+  const { openCrossSourceDuckDB }=await import('../../packages/analytic/src/cross-source-duckdb.js');
+  const { instance,connection }=await openCrossSourceDuckDB(128);
+  try {
+    await expect(connection.run('SET enable_external_access = true')).rejects.toThrow(/locked|cannot|configuration/i);
+    await expect(connection.run('SET lock_configuration = false')).rejects.toThrow(/locked|cannot|configuration/i);
+    await expect(connection.run("LOAD '/tmp/cross-source-fixture.duckdb_extension'")).rejects.toThrow(/disabled|permission/i);
+  } finally {
+    connection.closeSync();
+    instance.closeSync();
+  }
 });

@@ -37,6 +37,6 @@ export type WorkerRequest = {
 };
 
 export type WorkerFailure = 'cross_source_many_to_many' | 'cross_source_measure_grain'
-  | 'cross_source_intermediate_limit' | 'cross_source_result_limit' | 'cross_source_worker_failed';
+  | 'cross_source_intermediate_limit' | 'cross_source_result_limit' | 'cross_source_worker_failed' | 'cross_source_worker_memory_limit';
 
 export type WorkerReply = { id: string; peakRssKiB: number } & ({ cells: CrossSourceCell[] } | { reason: WorkerFailure });

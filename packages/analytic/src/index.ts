@@ -235,3 +235,4 @@ export async function startAnalyticRun(pool: Pool, input: { tenantId: string; pr
 export { summarizeGroups, roundForModel, type GroupSummary } from './group-summary.js';
 
 export * from './cross-source.js';
+export * from './cross-source-limits.js';
