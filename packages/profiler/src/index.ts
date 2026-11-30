@@ -11,7 +11,7 @@ import { readProfileState, recordFindings } from './findings.js';
 import { isObjectError, sourceErrorCode } from './source-errors.js';
 import { detectCopies } from './copies.js';
 import { inferProbableCopies } from './probable-copy.js';
-export { inferProbableCopies, flipProbableCopy, rejectProbableCopy, findProbableCopies, copyDirection, typeFamily, rowCountsAgree, columnsMatch, COLLECTOR as PROBABLE_COPY_COLLECTOR, type CopyTable, type CopyDirection } from './probable-copy.js';
+export { inferProbableCopies, flipProbableCopy, rejectProbableCopy, findProbableCopies, copyDirection, typeFamily, rowCountsAgree, columnsMatch, copyDifferences, copyExplanation, COLLECTOR as PROBABLE_COPY_COLLECTOR, type CopyTable, type CopyDirection } from './probable-copy.js';
 import { claimDiscovery, finishDiscovery, heartbeat, holdDiscovery, reportDiscovery, StaleDiscoveryJobError, type DiscoveryJob } from './discovery-jobs.js';
 import { relinkDbtWarehouseSources, parseStatementLineage, statementHash, writeStatementLineage, SqlParserUnavailable, type LineageDialect, type StatementLineage } from '@scaleinsyght/graph';
 

@@ -166,9 +166,10 @@ export function LineageGraph(props: { data: LineageGraphData; onAsk: (question: 
       const a = layout.nodes.get(item.from); const b = layout.nodes.get(item.to); if (!a || !b) return null;
       const on = !tableClosure || tableClosure.edges.has(item); const path = lineageEdgePath(a.x, a.y + 15, b.x, b.y + 15); const style = EVIDENCE[item.method];
       const unknown = item.probableCopy?.direction === 'unknown';
-      return <g key={item.relationshipId} className="ledge" role="button" tabIndex={0} data-probable-copy={item.probableCopy ? 'true' : undefined} aria-label={`${label(item.from)} ${unknown ? 'and' : 'to'} ${label(item.to)}, ${item.probableCopy ? `probable copy${unknown ? ', direction unknown' : ''}` : style.label}`} onClick={() => { setEdgeId(item.relationshipId); setColumn(null); }} onKeyDown={(event) => { if (event.key === 'Enter') setEdgeId(item.relationshipId); }}>
+      return <g key={item.relationshipId} className="ledge" role="button" tabIndex={0} data-probable-copy={item.probableCopy ? 'true' : undefined} aria-label={`${label(item.from)} ${unknown ? 'and' : 'to'} ${label(item.to)}, ${item.probableCopy ? `probable copy${unknown ? ', same data in both' : ''}` : style.label}`} onClick={() => { setEdgeId(item.relationshipId); setColumn(null); }} onKeyDown={(event) => { if (event.key === 'Enter') setEdgeId(item.relationshipId); }}>
         <path d={path} stroke="transparent" strokeWidth={12} fill="none" />
         <path d={path} fill="none" stroke={style.color} strokeDasharray={style.dash} strokeWidth={edgeId === item.relationshipId ? 3.5 : 1.6} opacity={columnClosure ? 0.08 : on ? 1 : 0.12} markerEnd={unknown ? undefined : `url(#lineage-arrow-${item.method})`} />
+        {unknown && <text className="ledge-label" x={(a.x + NODE_W + b.x) / 2} y={(a.y + b.y) / 2 + 11} textAnchor="middle" style={{ font: META_FONT, fill: style.color }} opacity={columnClosure ? 0.08 : on ? 1 : 0.12}>same data in both</text>}
       </g>;
     })}
     {columnEdges.map((item) => {
@@ -210,7 +211,7 @@ export function LineageGraph(props: { data: LineageGraphData; onAsk: (question: 
     detail = <article className="lineage-detail"><div className="lineage-detail-head"><h2>{label(edge.from)} {unknown ? '↔' : '→'} {label(edge.to)}</h2>{methodChip(edge.method)}{copy && <span className="lineage-method lineage-copy">Probable copy</span>}</div>
       <p>{edge.explanations.join(' ') || 'Recorded data flow.'}</p>
       {copy && <div className="lineage-copy-panel">
-        <p className="muted">{copy.direction === 'operational_to_warehouse' ? 'Direction: from the operational database to the warehouse (the default).' : copy.direction === 'older_first' ? 'Direction: from the table created first, by catalog creation time.' : copy.direction === 'set_by_person' ? 'Direction: set by a person.' : 'Direction unknown: both sources are the same kind and their creation times cannot be compared.'} Found automatically from names, columns, types and row counts; inferred and not verified.</p>
+        <p className="muted">{copy.direction === 'operational_to_warehouse' ? 'Direction: from the operational database to the warehouse (the default).' : copy.direction === 'older_first' ? 'Direction: from the table created first, by catalog creation time.' : copy.direction === 'set_by_person' ? 'Direction: set by a person.' : 'Same data in both. Direction unknown: both sources are the same kind and their creation times cannot be compared, so no arrowhead is drawn.'} Found automatically from names, columns, types and row counts; inferred and not verified.</p>
         {props.onCopyAction && <div className="lineage-actions"><Button size="small" disabled={copyBusy} onClick={() => void copyAction(edge.relationshipId, 'flip')}>Flip direction</Button><Button size="small" disabled={copyBusy} onClick={() => void copyAction(edge.relationshipId, 'reject')}>Reject</Button></div>}
         {copyError && <p role="alert" className="error">{copyError}</p>}
       </div>}

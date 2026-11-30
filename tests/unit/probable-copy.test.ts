@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { findingGroup, findingSources, findingText, type Finding } from '../../apps/web/src/findings.js';
-import { columnsMatch, copyDirection, findProbableCopies, rowCountsAgree, typeFamily, type CopyTable } from '@scaleinsyght/profiler';
+import { columnsMatch, copyDifferences, copyDirection, copyExplanation, findProbableCopies, rowCountsAgree, typeFamily, type CopyTable } from '@scaleinsyght/profiler';
 
 /** Decision 76: which tables are probable copies, within what tolerance, and in which direction. Pure, no database. */
 let next = 0;
@@ -75,5 +75,21 @@ describe('probable copies (decision 76)', () => {
     expect(findingText(finding('unknown'))).toMatch(/which is the source is unknown/);
     expect(findingSources(finding('operational_to_warehouse'))).toBe('Keystone · public.patients → Aurora Cloud · RAW.PATIENTS');
     expect(findingGroup('probable_copy')).toBe('Suggestions');
+  });
+
+  it('lists measured differences from both profiles and never compares a tagged column', () => {
+    const measured = (entries: Record<string, Partial<{ tags: string[]; nullRate: number | null; distinctCount: number | null; exactDistinct: boolean; averageLength: number | null }>>) =>
+      new Map(Object.entries(entries).map(([name, value]) => [name, { tags: [], nullRate: null, distinctCount: null, exactDistinct: true, averageLength: null, ...value }]));
+    const from = measured({ id: { nullRate: 0, distinctCount: 500 }, phone: { tags: ['personal'] }, status: { nullRate: 0.142, distinctCount: 4, averageLength: 6.2 }, note: { nullRate: 0.1, distinctCount: 900, exactDistinct: false } });
+    const to = measured({ id: { nullRate: 0, distinctCount: 500 }, phone: { tags: ['personal'] }, status: { nullRate: 0.111, distinctCount: 5, averageLength: 6.3 }, note: { nullRate: 0.102, distinctCount: 950, exactDistinct: false } });
+    const compared = copyDifferences(['id', 'phone', 'status', 'note'], from, to);
+    expect(compared).toEqual({ notCompared: ['phone'], differences: [
+      { column: 'status', measure: 'null rate', from: '14.2%', to: '11.1%' },
+      { column: 'status', measure: 'distinct values', from: '4', to: '5' },
+    ] });
+    expect(copyExplanation(4, { from: '500', to: '500', fromSource: 'Keystone', toSource: 'Lumen' }, compared, 'unknown')).toBe(
+      'Probable copy (same data in both; direction unknown): same table name, the same 4 columns with compatible types, and row counts that agree (500 in Keystone, 500 in Lumen). These columns differ: status null rate 14.2% vs 11.1%; status distinct values 4 vs 5. Not compared (tagged sensitive, so no statistics are collected): phone.');
+    expect(copyExplanation(2, { from: '12', to: '12', fromSource: 'A', toSource: 'B' }, { differences: [], notCompared: [] }, 'operational_to_warehouse')).toBe(
+      'Probable copy: same table name, the same 2 columns with compatible types, and row counts that agree (12 in A, 12 in B). No measured difference in the columns both profiles measure.');
   });
 });

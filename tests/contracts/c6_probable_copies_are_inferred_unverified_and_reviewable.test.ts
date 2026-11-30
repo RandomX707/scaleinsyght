@@ -65,6 +65,15 @@ describe('contract 6 probable copies (decision 76)', () => {
       };
     });
 
+    // Stored profile statistics (decision 76): a null rate that differs on patient_id; name is tagged, so never compared.
+    await withTenant(migratePool, tenantId, async (db) => {
+      for (const [table, column, tags, nullRate] of [['public.patients', 'patient_id', [], 0], ['public.patients', 'name', ['personal'], null], ['RAW.PATIENTS', 'PATIENT_ID', [], 0.031], ['RAW.PATIENTS', 'NAME', ['personal'], null]] as const) {
+        const field = (await db.query<{ asset_id: string }>('SELECT asset_id FROM graph.assets WHERE tenant_id=$1 AND qualified_name=$2', [tenantId, `${table}.${column}`])).rows[0]!.asset_id;
+        await db.query("INSERT INTO graph.asset_versions(tenant_id,asset_id,version,structural_attributes,statistics) VALUES($1,$2,1,'{}'::jsonb,'{}'::jsonb) ON CONFLICT DO NOTHING", [tenantId, field]);
+        await db.query('INSERT INTO profiler.field_profiles(tenant_id,asset_id,profile_version,field_name,data_type,is_nullable,sensitivity_tags,null_rate,distinct_count) VALUES($1,$2,1,$3,$4,true,$5,$6,$7)',
+          [tenantId, field, column, 'text', [...tags], nullRate, nullRate === null ? null : 1000]);
+      }
+    });
     // Inferred when the warehouse is profiled: from PostgreSQL to Snowflake, one table link and one per column.
     expect(await withTenant(workerPool, tenantId, (client) => inferProbableCopies(client, { tenantId, connectionId: sf.connectionId, jobId: ids.sfJob }))).toEqual({ tables: 1, columns: 2 });
     // Running again, or from the other side, records nothing new.
@@ -76,7 +85,14 @@ describe('contract 6 probable copies (decision 76)', () => {
     expect(assertions.rows.every((row) => row.evidence_method === 'inferred' && row.review_status === 'unreviewed' && row.verification === 'unverified' && row.transformation.kind === 'probable_copy' && row.transformation.direction === 'operational_to_warehouse')).toBe(true);
     expect(assertions.rows[0]).toMatchObject({ from_asset_id: ids.pgPatients, to_asset_id: ids.sfPatients });
     const evidence = await withTenant(migratePool, tenantId, (db) => db.query("SELECT safe_metadata FROM graph.evidence WHERE tenant_id=$1 AND evidence_type='probable_copy'", [tenantId]));
-    expect(evidence.rows).toEqual([{ safe_metadata: expect.objectContaining({ from_row_count: 1000, to_row_count: 1003, columns: 2, from_table: 'public.patients', to_table: 'RAW.PATIENTS' }) }]);
+    expect(evidence.rows).toEqual([{ safe_metadata: expect.objectContaining({ from_row_count: 1000, to_row_count: 1003, columns: 2, from_table: 'public.patients', to_table: 'RAW.PATIENTS',
+      differences: [{ column: 'patient_id', measure: 'null rate', from: '0%', to: '3.1%' }], not_compared: ['name'] }) }]);
+    const explained = await withTenant(migratePool, tenantId, (db) => db.query<{ granularity: string; explanation: string }>(
+      'SELECT r.granularity,a.explanation FROM graph.assertions a JOIN graph.relationships r USING(tenant_id,relationship_id) WHERE a.tenant_id=$1 AND a.collector_version=$2 ORDER BY r.granularity,a.explanation', [tenantId, PROBABLE_COPY_COLLECTOR]));
+    expect(explained.rows[0]!.explanation).toMatch(/row counts that agree \(1,000 in Keystone, 1,003 in Aurora Cloud\)\. These columns differ: patient_id null rate 0% vs 3\.1%\. Not compared \(tagged sensitive, so no statistics are collected\): name\.$/);
+    expect(explained.rows.slice(1).map((row) => row.explanation).sort()).toEqual([
+      'Probable copy of the column of the same name; it differs: null rate 0% vs 3.1%.',
+      'Probable copy of the column of the same name; not compared (tagged sensitive, so no statistics are collected).']);
 
     // Shown in Lineage at once (no approval), as inferred, unverified, with its direction.
     const graph = await getLineageGraph(appPool, tenantId);

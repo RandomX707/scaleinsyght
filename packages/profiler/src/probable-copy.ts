@@ -104,6 +104,52 @@ export async function loadCopyTables(client: PoolClient, tenantId: string): Prom
   }));
 }
 
+type Measured = { tags: string[]; nullRate: number | null; distinctCount: number | null; exactDistinct: boolean; averageLength: number | null };
+export type CopyDifference = { column: string; measure: 'null rate' | 'distinct values' | 'average length'; from: string; to: string };
+
+/** Each column's latest stored profile statistics (no source is read), keyed by lower-case column name. */
+async function measuredColumns(client: PoolClient, tenantId: string, datasetId: string): Promise<Map<string, Measured>> {
+  const rows = await client.query<{ name: string; tags: string[] | null; null_rate: string | null; distinct_count: string | null; estimated: boolean | null; sampled: boolean | null; average_length: string | null }>(
+    `SELECT f.qualified_name AS name,p.sensitivity_tags AS tags,p.null_rate::text,p.distinct_count::text,p.statistics_estimated AS estimated,p.distinct_from_sample AS sampled,p.average_length::text
+     FROM graph.relationships c JOIN graph.assets f ON f.tenant_id=c.tenant_id AND f.asset_id=c.to_asset_id
+     JOIN LATERAL(SELECT sensitivity_tags,null_rate,distinct_count,statistics_estimated,distinct_from_sample,average_length FROM profiler.field_profiles WHERE tenant_id=f.tenant_id AND asset_id=f.asset_id ORDER BY profile_version DESC LIMIT 1)p ON true
+     WHERE c.tenant_id=$1 AND c.from_asset_id=$2 AND c.family='structural' AND c.relationship_type='CONTAINS'`, [tenantId, datasetId]);
+  const number = (value: string | null) => (value === null ? null : Number(value));
+  return new Map(rows.rows.map((row) => [row.name.slice(row.name.lastIndexOf('.') + 1).toLowerCase(), {
+    tags: row.tags ?? [], nullRate: number(row.null_rate), distinctCount: number(row.distinct_count), exactDistinct: !row.estimated && !row.sampled, averageLength: number(row.average_length) }]));
+}
+
+const percent = (value: number) => `${(value * 100).toLocaleString('en-US', { maximumFractionDigits: 1 })}%`;
+/**
+ * Measurable differences between two copies' columns, from statistics both profiles already stored (decision 76):
+ * null rate (0.5 percentage points or more apart), exact distinct counts, and average text length (half a character or
+ * more). A column tagged sensitive on either side has no statistics (contract 7) and is listed as not compared.
+ */
+export function copyDifferences(columns: string[], from: Map<string, Measured>, to: Map<string, Measured>): { differences: CopyDifference[]; notCompared: string[] } {
+  const differences: CopyDifference[] = []; const notCompared: string[] = [];
+  for (const column of columns) {
+    const a = from.get(column.toLowerCase()); const b = to.get(column.toLowerCase());
+    if (!a || !b) continue;
+    if (a.tags.length || b.tags.length) { notCompared.push(column); continue; }
+    if (a.nullRate !== null && b.nullRate !== null && Math.abs(a.nullRate - b.nullRate) >= 0.005) differences.push({ column, measure: 'null rate', from: percent(a.nullRate), to: percent(b.nullRate) });
+    if (a.exactDistinct && b.exactDistinct && a.distinctCount !== null && b.distinctCount !== null && a.distinctCount !== b.distinctCount)
+      differences.push({ column, measure: 'distinct values', from: a.distinctCount.toLocaleString('en-US'), to: b.distinctCount.toLocaleString('en-US') });
+    if (a.averageLength !== null && b.averageLength !== null && Math.abs(a.averageLength - b.averageLength) >= 0.5)
+      differences.push({ column, measure: 'average length', from: a.averageLength.toLocaleString('en-US', { maximumFractionDigits: 1 }), to: b.averageLength.toLocaleString('en-US', { maximumFractionDigits: 1 }) });
+  }
+  return { differences, notCompared };
+}
+
+/** The sentence on a probable copy: the same tables and row counts, then what differs, then what could not be compared. */
+export function copyExplanation(columns: number, rows: { from: string; to: string; fromSource: string; toSource: string }, compared: { differences: CopyDifference[]; notCompared: string[] }, direction: CopyDirection): string {
+  const head = `Probable copy${direction === 'unknown' ? ' (same data in both; direction unknown)' : ''}: same table name, the same ${columns} columns with compatible types, and row counts that agree (${rows.from} in ${rows.fromSource}, ${rows.to} in ${rows.toSource}).`;
+  const differ = compared.differences.length
+    ? ` These columns differ: ${compared.differences.map((item) => `${item.column} ${item.measure} ${item.from} vs ${item.to}`).join('; ')}.`
+    : ' No measured difference in the columns both profiles measure.';
+  const skipped = compared.notCompared.length ? ` Not compared (tagged sensitive, so no statistics are collected): ${compared.notCompared.join(', ')}.` : '';
+  return head + differ + skipped;
+}
+
 async function relationship(client: PoolClient, tenantId: string, from: string, to: string, granularity: 'dataset' | 'field'): Promise<string> {
   const inserted = await client.query<{ relationship_id: string }>(
     `INSERT INTO graph.relationships(tenant_id,family,relationship_type,from_asset_id,to_asset_id,granularity) VALUES($1,'data_flow','MAPS_TO',$2,$3,$4)
@@ -130,13 +176,14 @@ async function fieldsOf(client: PoolClient, tenantId: string, datasetIds: string
 /** Records one copy's table and column assertions (one evidence item); returns the table assertion and the column ones. */
 export async function assertCopy(client: PoolClient, tenantId: string, copy: { from: CopyTable; to: CopyTable; direction: CopyDirection; setBy?: string }, evidenceId?: string): Promise<{ tableAssertionId: string; columnAssertionIds: string[] }> {
   const { from, to, direction } = copy;
+  const compared = copyDifferences(from.columns.map((column) => column.name), await measuredColumns(client, tenantId, from.assetId), await measuredColumns(client, tenantId, to.assetId));
   const evidence = evidenceId ?? (await client.query<{ evidence_id: string }>(
     `INSERT INTO graph.evidence(tenant_id,evidence_type,safe_metadata) VALUES($1,'probable_copy',$2::jsonb) RETURNING evidence_id`,
     [tenantId, JSON.stringify({ from_source: from.sourceName, from_table: from.qualifiedName, from_row_count: from.rowCount, to_source: to.sourceName, to_table: to.qualifiedName,
-      to_row_count: to.rowCount, columns: from.columns.length, tolerance: from.rowCountEstimated || to.rowCountEstimated ? 'max(1 row, 5%) (a count is a catalog estimate)' : 'max(1 row, 0.5%)' })])).rows[0]!.evidence_id;
+      to_row_count: to.rowCount, columns: from.columns.length, differences: compared.differences, not_compared: compared.notCompared, tolerance: from.rowCountEstimated || to.rowCountEstimated ? 'max(1 row, 5%) (a count is a catalog estimate)' : 'max(1 row, 0.5%)' })])).rows[0]!.evidence_id;
   const transformation = JSON.stringify({ kind: 'probable_copy', direction, ...(copy.setBy ? { set_by: copy.setBy } : {}) });
   const count = (value: number | null) => value === null ? 'unknown' : value.toLocaleString('en-US');
-  const explanation = `Probable copy: same table name, the same ${from.columns.length} columns with compatible types, and row counts that agree (${count(from.rowCount)} in ${from.sourceName}, ${count(to.rowCount)} in ${to.sourceName}).`;
+  const explanation = copyExplanation(from.columns.length, { from: count(from.rowCount), to: count(to.rowCount), fromSource: from.sourceName, toSource: to.sourceName }, compared, direction);
   const insert = (relationshipId: string, text: string) => client.query<{ assertion_id: string }>(
     `INSERT INTO graph.assertions(tenant_id,relationship_id,evidence_method,review_status,verification,evidence_ids,confidence_score,explanation,transformation,collector_version,valid_from)
      VALUES($1,$2,'inferred','unreviewed','unverified',ARRAY[$3::uuid],0.8,$4,$5::jsonb,$6,clock_timestamp()) RETURNING assertion_id`,
@@ -146,7 +193,12 @@ export async function assertCopy(client: PoolClient, tenantId: string, copy: { f
   const columnAssertionIds: string[] = [];
   for (const column of from.columns) {
     const a = fields.get(from.assetId)?.get(column.name.toLowerCase()); const b = fields.get(to.assetId)?.get(column.name.toLowerCase());
-    if (a && b) columnAssertionIds.push(await insert(await relationship(client, tenantId, a, b, 'field'), 'Probable copy of the column of the same name.'));
+    if (!a || !b) continue;
+    const own = compared.differences.filter((item) => item.column === column.name);
+    const text = own.length ? `Probable copy of the column of the same name; it differs: ${own.map((item) => `${item.measure} ${item.from} vs ${item.to}`).join('; ')}.`
+      : compared.notCompared.includes(column.name) ? 'Probable copy of the column of the same name; not compared (tagged sensitive, so no statistics are collected).'
+      : 'Probable copy of the column of the same name.';
+    columnAssertionIds.push(await insert(await relationship(client, tenantId, a, b, 'field'), text));
   }
   return { tableAssertionId, columnAssertionIds };
 }
