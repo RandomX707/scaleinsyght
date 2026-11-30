@@ -63,14 +63,19 @@ function timeSkipNotes(job: ProfileJob): string[] {
 /** Plain-language reasons with what to do; a code never reaches the screen. */
 export function failureCopy(job: ProfileJob): string {
   if (job.state === 'PARTIAL') return 'The tables and columns were profiled, but relationships and lineage could not be mapped. Retry the profile.';
-  if (job.state === 'CANCELLED') return 'This profile was stopped because the connection was removed.';
+  // Decision 73: a nightly run skipped for a suspended or stopped warehouse also ends as CANCELLED, with its own reason.
+  if (job.state === 'CANCELLED' && job.failure_code !== 'source_warehouse_suspended') return 'This profile was stopped because the connection was removed.';
   switch (job.failure_code) {
     case 'source_ssl_not_supported': return 'The server doesn’t accept encrypted connections. Remove this connection and add it again with SSL mode set to Disable, if your network allows it.';
     case 'source_ssl_required': return 'The server only accepts encrypted connections. Remove this connection and add it again with SSL mode set to Require.';
     case 'source_certificate_rejected': return 'The server’s certificate couldn’t be verified. Ask your database administrator for a trusted certificate, or add the connection again with SSL mode set to Require instead of Verify full.';
     case 'source_login_failed': return 'The database rejected the user name or password. Check the login, then remove and add the connection again.';
     case 'source_database_not_found': return 'The database name wasn’t found on the server. Check the name, then add the connection again.';
-    case 'source_warehouse_suspended': return 'The nightly run was skipped because the Snowflake warehouse was suspended. Allow the nightly run to resume it in Controls, or profile now.';
+    case 'source_warehouse_suspended': return 'The nightly run was skipped because the warehouse was suspended or stopped. Allow the nightly run to resume it in Controls, or profile now.';
+    case 'source_warehouse_starting': return 'The Databricks SQL warehouse was still starting when the connection time limit ran out. Retry in a minute, or raise the connect time limit for this connection.';
+    case 'databricks_connector_role_not_read_only': return 'This Databricks principal can change data, create objects or owns objects in the catalog. Connect with a principal that can only read.';
+    case 'databricks_read_only_unverifiable': return 'The grants on this Hive metastore schema could not be read, so read-only access cannot be confirmed. Turn on table access control, or connect through Unity Catalog.';
+    case 'databricks_catalog_not_found': return 'The Databricks catalog wasn’t found or this principal cannot use it. Check the catalog name, then add the connection again.';
     case 'snowflake_connector_role_not_read_only': return 'This Snowflake role can change data or is an administrator role. Connect with a role that can only read.';
     case 'snowflake_key_invalid': return 'The Snowflake private key could not be read. Check the PEM and its passphrase, then add the connection again.';
     case 'source_unreachable': return 'The server couldn’t be reached. Check the host, the port and that the server allows connections from this network, then retry.';

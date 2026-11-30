@@ -90,6 +90,23 @@ test('phase1_connector_add_offers_snowflake_with_key_pair_or_password',async({pa
  expect(refused).toEqual({status:400,body:{error:'snowflake_credentials_invalid'}});
 });
 
+test('phase1_connector_add_offers_databricks_with_a_token_or_oauth_client',async({page})=>{
+ // Decision 73: the form only. No Databricks workspace is reached; a malformed credential is refused before it is stored.
+ await signIn(page,'phase1-profile@synthetic.example');
+ await page.getByRole('link',{name:/Connectors/}).click();
+ await page.locator('.page-heading').getByRole('button',{name:/Add connector/}).click();
+ await page.getByLabel('Source type').selectOption('databricks');
+ await expect(page.getByRole('heading',{name:'Add a Databricks source'})).toBeVisible();
+ for(const label of ['Server hostname','HTTP path','Catalog','Schemas (optional)','Authentication','Access token'])await expect(page.getByLabel(label,{exact:true})).toBeVisible();
+ await expect(page.getByLabel('Host',{exact:true})).toHaveCount(0);
+ await expect(page.getByText('Profiling runs on this SQL warehouse and uses its compute.',{exact:false})).toBeVisible();
+ await page.getByLabel('Authentication').selectOption('oauth_m2m');
+ for(const label of ['Client ID','Client secret'])await expect(page.getByLabel(label,{exact:true})).toBeVisible();
+ await expect(page.getByLabel('Access token')).toHaveCount(0);
+ const refused=await page.evaluate(async()=>{const response=await fetch('/api/connections',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({connectorType:'databricks',displayName:'Harbor lakehouse',databricks:{host:'adb-1.2.azuredatabricks.net',httpPath:'/sql/1.0/warehouses/wh1; DROP',catalog:'harbor',authMethod:'pat',token:'not-a-real-token'}})});return {status:response.status,body:await response.json()};});
+ expect(refused).toEqual({status:400,body:{error:'databricks_credentials_invalid'}});
+});
+
 test('empty_home_never_starts_an_answer_or_returns_fixture_data',async({page})=>{
  await signIn(page,'phase1-search@synthetic.example');
  await expect(page.getByRole('heading',{name:'Connect a source to get started'})).toBeVisible();

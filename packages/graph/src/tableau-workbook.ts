@@ -9,9 +9,9 @@ export type TableauImportSummary = {
 };
 
 const COLLECTOR = 'tableau-twb-v1';
-const DIALECTS: Record<string, LineageDialect> = { postgres: 'postgres', sql_server: 'sql_server', snowflake: 'snowflake' };
+const DIALECTS: Record<string, LineageDialect> = { postgres: 'postgres', sql_server: 'sql_server', snowflake: 'snowflake', databricks: 'databricks' };
 /** Tableau's connection class for each warehouse type the product connects to. */
-const TABLEAU_CLASS: Record<string, string> = { postgres: 'postgres', sql_server: 'sqlserver', snowflake: 'snowflake' };
+const TABLEAU_CLASS: Record<string, string> = { postgres: 'postgres', sql_server: 'sqlserver', snowflake: 'snowflake', databricks: 'databricks' };
 const DEFAULT_SCHEMA: Partial<Record<LineageDialect, string>> = { postgres: 'public', sql_server: 'dbo' };
 
 /** Graph names split a field from its table at the last dot, so dots inside Tableau captions become a one-dot leader. */

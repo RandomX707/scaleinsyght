@@ -37,3 +37,9 @@ export function sqlServerIdSampleCondition(text: string): string {
 export function snowflakeIdSampleCondition(text: string): string {
   return `(CASE WHEN ${text} = '0' THEN TRUE WHEN REGEXP_LIKE(${text}, '^[1-9][0-9]{0,17}$') THEN MOD(CAST(${text} AS NUMBER(38,0)), ${ID_SAMPLE_MODULUS}) = 0 ELSE LEFT(MD5(${text}), 1) = '0' END)`;
 }
+
+/** The same rule in Databricks SQL, over a STRING expression. Databricks' md5 hashes the UTF-8 bytes and returns lower-case
+ * hex, so it matches the code exactly; the rule is still checked again in code. */
+export function databricksIdSampleCondition(text: string): string {
+  return `(CASE WHEN ${text} = '0' THEN TRUE WHEN ${text} RLIKE '^[1-9][0-9]{0,17}$' THEN CAST(${text} AS DECIMAL(38,0)) % ${ID_SAMPLE_MODULUS} = 0 ELSE substr(md5(${text}), 1, 1) = '0' END)`;
+}

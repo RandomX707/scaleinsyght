@@ -62,7 +62,7 @@ export function readDbtArtifacts(manifest: unknown, catalog: unknown) {
  * warehouse connection does not expose ends in an explicit gap. */
 export async function importDbtArtifacts(pool: Pool, input: { tenantId: string; dbtConnectionId: string; warehouseConnectionId: string; warehouseType: string; manifest: unknown; catalog: unknown }): Promise<DbtImportSummary> {
   const artifacts = readDbtArtifacts(input.manifest, input.catalog);
-  const dialect: LineageDialect | undefined = ({ postgres: 'postgres', sql_server: 'sql_server', snowflake: 'snowflake' } as Record<string, LineageDialect>)[input.warehouseType];
+  const dialect: LineageDialect | undefined = ({ postgres: 'postgres', sql_server: 'sql_server', snowflake: 'snowflake', databricks: 'databricks' } as Record<string, LineageDialect>)[input.warehouseType];
   if (!dialect) throw new Error('dbt_warehouse_unsupported');
   const parsed = new Map<string, StatementLineage | string>();
   for (const model of artifacts.models) {

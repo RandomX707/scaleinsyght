@@ -63,7 +63,7 @@ export function registerControlsRoutes(app:FastifyInstance,pool:Pool,session:(re
     if(!current)return reply.code(401).send({error:'unauthorized'});
     const {rows:[limits]}=await withTenant(pool,current.tenantId,db=>db.query<Limits>(
       `SELECT connect_timeout_ms AS "connectMs",profile_query_timeout_ms AS "profileMs",analytic_query_timeout_ms AS "analyticMs" FROM registry.connections
-       WHERE tenant_id=$1 AND connection_id=$2 AND status IN ('draft','active') AND connector_type IN ('postgres','sql_server','snowflake','excel')`,
+       WHERE tenant_id=$1 AND connection_id=$2 AND status IN ('draft','active') AND connector_type IN ('postgres','sql_server','snowflake','databricks','excel')`,
       [current.tenantId,request.params.connectionId]));
     return limits ? limitsResponse(limits) : reply.code(404).send({error:'connection_not_found'});
   });
@@ -79,7 +79,7 @@ export function registerControlsRoutes(app:FastifyInstance,pool:Pool,session:(re
         if(!allowed.rowCount)return reply.code(403).send({error:'tenant_admin_required'});
         const {rows:[limits]}=await db.query<Limits>(
           `UPDATE registry.connections SET connect_timeout_ms=$3,profile_query_timeout_ms=$4,analytic_query_timeout_ms=$5
-           WHERE tenant_id=$1 AND connection_id=$2 AND status IN ('draft','active') AND connector_type IN ('postgres','sql_server','snowflake','excel')
+           WHERE tenant_id=$1 AND connection_id=$2 AND status IN ('draft','active') AND connector_type IN ('postgres','sql_server','snowflake','databricks','excel')
            RETURNING connect_timeout_ms AS "connectMs",profile_query_timeout_ms AS "profileMs",analytic_query_timeout_ms AS "analyticMs"`,
           [current.tenantId,request.params.connectionId,request.body.connectMs,request.body.profileMs,request.body.analyticMs]);
         return limits ? limitsResponse(limits) : reply.code(404).send({error:'connection_not_found'});

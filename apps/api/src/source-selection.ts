@@ -15,6 +15,7 @@ const typeAliases: Record<string, string[]> = {
   postgres: ['postgres', 'postgresql'],
   sql_server: ['sql server', 'sqlserver', 'mssql'],
   snowflake: ['snowflake'],
+  databricks: ['databricks', 'delta lake', 'lakehouse'],
   excel: ['excel', 'workbook', 'spreadsheet'],
 };
 

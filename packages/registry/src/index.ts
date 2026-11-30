@@ -8,7 +8,7 @@ export const CONNECTOR_AGENT_CAPABILITIES = ['analytic.read', 'profile.read'] as
 export const ID_AGENT_CAPABILITIES = ['id.detect', 'id.fingerprint', 'id.match'] as const;
 export const ID_TRACE_AGENT_CAPABILITIES = ['id.trace', 'id.lookup'] as const;
 
-export type ConnectorType = 'sql_server' | 'postgres' | 'snowflake' | 'excel' | 'dbt' | 'tableau' | 'power_bi' | 'lake' | 'crm';
+export type ConnectorType = 'sql_server' | 'postgres' | 'snowflake' | 'databricks' | 'excel' | 'dbt' | 'tableau' | 'power_bi' | 'lake' | 'crm';
 
 export interface ActivateConnectionInput {
   tenantId: string;

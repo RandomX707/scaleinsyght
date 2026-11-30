@@ -1,6 +1,6 @@
 import type { Pool } from 'pg';
 import type { EncryptedArtifactStore } from '@scaleinsyght/artifacts';
-import { connectionConnectTimeout, connectionQueryTimeout, createExcelConnector, createPostgresConnector, createSnowflakeConnector, createSqlServerConnector, decryptConnectionSecret, type ReadOnlyConnector, type SnowflakeCredential } from '@scaleinsyght/connectors';
+import { connectionConnectTimeout, connectionQueryTimeout, createExcelConnector, createPostgresConnector, createSnowflakeConnector, createDatabricksConnector, createSqlServerConnector, decryptConnectionSecret, type ReadOnlyConnector, type SnowflakeCredential, type DatabricksCredential } from '@scaleinsyght/connectors';
 import { withTenant } from '@scaleinsyght/db';
 import { readWorkbook } from './index.js';
 
@@ -21,8 +21,12 @@ export async function connectorForConnection(pool: Pool, tenantId: string, conne
     const artifactId = latest.rows[0]?.artifact_id; if (!artifactId) throw new Error('excel_workbook_not_uploaded');
     return createExcelConnector({ connectTimeoutMs, statementTimeoutMs, id: connectionId, name: row.display_name || 'Workbook', workbook: await readWorkbook(pool, artifactStore, { tenantId, connectionId, artifactId }) });
   }
-  if (!['postgres', 'sql_server', 'snowflake'].includes(row.connector_type) || !row.ciphertext || !row.nonce || !row.auth_tag) throw new Error('source_connection_requires_credentials');
+  if (!['postgres', 'sql_server', 'snowflake', 'databricks'].includes(row.connector_type) || !row.ciphertext || !row.nonce || !row.auth_tag) throw new Error('source_connection_requires_credentials');
   const sealed = { version: 1 as const, ciphertext: row.ciphertext.toString('base64'), nonce: row.nonce.toString('base64'), authTag: row.auth_tag.toString('base64') };
+  if (row.connector_type === 'databricks') {
+    // Decision 73: decrypted only here, immediately before use.
+    return createDatabricksConnector({ ...decryptConnectionSecret<DatabricksCredential>(sealed), connectTimeoutMs, statementTimeoutMs, id: connectionId, name: row.display_name || 'Databricks source', maxRows: 1_000 });
+  }
   if (row.connector_type === 'snowflake') {
     // Decision 73: decrypted only here, immediately before use.
     return createSnowflakeConnector({ ...decryptConnectionSecret<SnowflakeCredential>(sealed), connectTimeoutMs, statementTimeoutMs, id: connectionId, name: row.display_name || 'Snowflake source', maxRows: 1_000 });

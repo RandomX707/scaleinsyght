@@ -49,7 +49,7 @@ var data=JSON.parse(document.getElementById('dictionary-data').textContent);
 var KIND={table:'Table',view:'View',materialized_view:'Materialized view',procedure:'Stored procedure',function:'Function',package:'SSIS package',sheet:'Sheet',model:'dbt model',source:'dbt source',datasource:'Data source',worksheet:'Worksheet',calculated_field:'Calculated field'};
 var PROCKIND={fact_loader:'Fact loaders',report:'Report procedures',data_check:'Data checks',archive:'Archive',utility:'Utilities'};
 var HOW={'truncate-insert':'TRUNCATE + INSERT',merge:'MERGE',insert:'INSERT',update:'UPDATE','delete':'DELETE'};
-var TYPE={postgres:'PostgreSQL',sql_server:'SQL Server',snowflake:'Snowflake',excel:'Excel',dbt:'dbt',tableau:'Tableau',power_bi:'Power BI'};
+var TYPE={postgres:'PostgreSQL',sql_server:'SQL Server',snowflake:'Snowflake',databricks:'Databricks',excel:'Excel',dbt:'dbt',tableau:'Tableau',power_bi:'Power BI'};
 var DEFAULT={dbo:1,public:1,PUBLIC:1};
 function el(tag,attrs,children){var n=document.createElement(tag);for(var k in attrs||{}){var v=attrs[k];if(v===null||v===undefined||v===false)continue;if(k==='text')n.textContent=v;else if(k.indexOf('on')===0)n.addEventListener(k.slice(2),v);else n.setAttribute(k,v===true?'':v);}(children||[]).forEach(function(c){if(c!==null&&c!==undefined&&c!==false)n.appendChild(typeof c==='string'?document.createTextNode(c):c);});return n;}
 function num(v){return Number(v).toLocaleString('en-US');}

@@ -289,3 +289,13 @@ test('schema-level option does not loosen the object list when both are given', 
     assert(!r.safe, 'sales is in neither list');
     assert(guardSql('SELECT * FROM ref.anything', ['ref.codes'], 'snowflake', { requireAllowlist: true, allowedSchemas: ['ref'] }).safe);
 });
+
+// Scale Insyght adaptation (30 Nov 2026, decision 73): `databricks` maps to the Hive dialect, as at INSYGHT main e9279e0.
+test('databricks: a backtick-quoted SELECT on an allowed object passes and a write is refused', () => {
+    const opts = { requireAllowlist: true, defaultLimit: 100, maxLimit: 100 };
+    assert(guardSql('SELECT COUNT(*) AS `value` FROM `sales`.`orders` WHERE `status` = \'open\'', ['sales.orders'], 'databricks', opts).safe);
+    assert(!guardSql('SELECT * FROM `sales`.`secret`', ['sales.orders'], 'databricks', opts).safe);
+    const write = guardSql('DELETE FROM `sales`.`orders`', ['sales.orders'], 'databricks', opts);
+    assert(!write.safe && write.error.includes('DELETE'), 'DELETE is refused by name');
+    assert(!guardSql('SELECT 1 FROM `sales`.`orders`; DROP TABLE `sales`.`orders`', ['sales.orders'], 'databricks', opts).safe);
+});

@@ -447,7 +447,7 @@ export async function runProfile(
   };
 }
 
-const LINEAGE_DIALECTS: Partial<Record<string, LineageDialect>> = { postgres: 'postgres', sql_server: 'sql_server', snowflake: 'snowflake' };
+const LINEAGE_DIALECTS: Partial<Record<string, LineageDialect>> = { postgres: 'postgres', sql_server: 'sql_server', snowflake: 'snowflake', databricks: 'databricks' };
 
 /** Parses every in-scope view's SQL with the SQLGlot service and writes table and column data flow with parsed evidence.
  * A view whose SQL is hidden, unparseable, or reads something the connection does not expose gets an explicit gap. */

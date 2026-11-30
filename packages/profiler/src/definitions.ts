@@ -170,7 +170,7 @@ export function analyseDefinition(input: { name: string; text: string | null; de
   return { writes: writeTables.sort().map((table) => ({ table, mode: writes.get(table)! })), reads, calls, ...(unresolved.size ? { unresolved: [...unresolved].sort() } : {}), steps, kind };
 }
 
-const DEFAULT_SCHEMA: Record<string, string> = { sql_server: 'dbo', postgres: 'public', snowflake: 'PUBLIC' };
+const DEFAULT_SCHEMA: Record<string, string> = { sql_server: 'dbo', postgres: 'public', snowflake: 'PUBLIC', databricks: 'default' };
 type DefinitionRow = { qualifiedName: string; kind: 'view' | 'procedure' | 'function'; text: string | null; encrypted: boolean; parameters: unknown[]; returns: unknown[] };
 
 /**

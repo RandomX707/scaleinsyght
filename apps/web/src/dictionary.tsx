@@ -54,7 +54,7 @@ const KIND_LABEL: Record<string, string> = { table: 'Table', view: 'View', mater
 const PROCEDURE_KIND: Record<string, string> = { fact_loader: 'Fact loaders', report: 'Report procedures', data_check: 'Data checks', archive: 'Archive', utility: 'Utilities' };
 const HOW: Record<string, string> = { 'truncate-insert': 'TRUNCATE + INSERT', merge: 'MERGE', insert: 'INSERT', update: 'UPDATE', delete: 'DELETE' };
 const DEFAULT_SCHEMAS = new Set(['dbo', 'public', 'PUBLIC']);
-const TYPE_LABEL: Record<string, string> = { postgres: 'PostgreSQL', sql_server: 'SQL Server', snowflake: 'Snowflake', excel: 'Excel', dbt: 'dbt', tableau: 'Tableau', power_bi: 'Power BI' };
+const TYPE_LABEL: Record<string, string> = { postgres: 'PostgreSQL', sql_server: 'SQL Server', snowflake: 'Snowflake', databricks: 'Databricks', excel: 'Excel', dbt: 'dbt', tableau: 'Tableau', power_bi: 'Power BI' };
 const number = (value: number) => value.toLocaleString('en-US');
 
 async function get<T>(url: string): Promise<T> {
