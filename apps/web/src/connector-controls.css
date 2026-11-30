@@ -47,3 +47,5 @@
 .control-card .ui-table caption { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .controls-heading > div > p { margin: 6px 0 10px; color: var(--muted); }
 .view label.controls-picker { flex-direction: row; align-items: center; gap: 10px; color: var(--faint); font-size: 13px; font-weight: 400; }
+/* Decision 75: a login connected after the write-capable warning. */
+.control-boundary--warn { align-items: center; background: var(--warn-tint); color: var(--ink); }

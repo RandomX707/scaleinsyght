@@ -7,7 +7,7 @@ import { CATALOG, EMAILS, catalogHandler, fakeSnowflake, type Answer } from '../
 /**
  * Decision 73 and non-negotiable 3, contracts 6 and 7, for the Snowflake connector against a faked driver: every
  * statement it sends either passes INSYGHT's SQL guard or is one of the pinned constants; it has no write path; a role
- * that can write is refused; tagged columns get no statistics and samples never leave the connector; K11 skips unchanged
+ * that can write is reported as a warning to accept (decision 75); tagged columns get no statistics and samples never leave the connector; K11 skips unchanged
  * tables; a suspended warehouse is never resumed by a nightly run unless Controls allows it; a timeout marks the object.
  */
 const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs8', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } });
@@ -77,10 +77,15 @@ describe('Snowflake connector (decision 73)', () => {
     expect(sdk.record.statements.map((item) => item.sqlText).join('\n')).not.toMatch(/SECRET|DROP/);
   });
 
-  it('c7_snowflake_test_refuses_administrative_or_writing_roles', async () => {
-    await expect(base(fakeSnowflake(catalogHandler([[/FROM INFORMATION_SCHEMA\.ENABLED_ROLES$/, [{ ROLE_NAME: 'SYSADMIN' }]]]))).test()).rejects.toThrow('snowflake_connector_role_not_read_only');
-    await expect(base(fakeSnowflake(catalogHandler([[/INFORMATION_SCHEMA\.OBJECT_PRIVILEGES/, [{ N: 1 }]]]))).test()).rejects.toThrow('snowflake_connector_role_not_read_only');
-    await expect(base(fakeSnowflake(catalogHandler([[/INFORMATION_SCHEMA\.TABLE_PRIVILEGES/, [{ N: 2 }]]]))).test()).rejects.toThrow('snowflake_connector_role_not_read_only');
+  it('c7_snowflake_test_warns_about_administrative_or_writing_roles', async () => {
+    // Decision 75: a warning the person accepts ("Connect anyway"), never a refusal; the guard applies either way.
+    const warned = (reason: string) => ({ ok: true, capabilities: ['discover', 'profile'], readOnly: false, writeAccess: { reason } });
+    await expect(base(fakeSnowflake(catalogHandler([[/FROM INFORMATION_SCHEMA\.ENABLED_ROLES$/, [{ ROLE_NAME: 'SYSADMIN' }]]]))).test()).resolves.toEqual(warned('administrative_role'));
+    await expect(base(fakeSnowflake(catalogHandler([[/CURRENT_ROLE\(\)/, [{ ROLE_NAME: 'ACCOUNTADMIN' }]]]))).test()).resolves.toEqual(warned('administrative_role'));
+    await expect(base(fakeSnowflake(catalogHandler([[/INFORMATION_SCHEMA\.OBJECT_PRIVILEGES/, [{ N: 1 }]]]))).test()).resolves.toEqual(warned('write_privileges'));
+    const writer = fakeSnowflake(catalogHandler([[/INFORMATION_SCHEMA\.TABLE_PRIVILEGES/, [{ N: 2 }]]]));
+    await expect(base(writer).test()).resolves.toEqual(warned('write_privileges'));
+    assertGuarded(writer.record.statements);
     const sdk = fakeSnowflake(catalogHandler());
     await expect(base(sdk).test()).resolves.toEqual({ ok: true, capabilities: ['discover', 'profile'], readOnly: true });
     const privileges = sdk.record.statements.find((item) => /OBJECT_PRIVILEGES/.test(item.sqlText))!;

@@ -61,7 +61,8 @@ describe('Snowflake sessions (ported)', () => {
 
   it('snowflake_login_failures_are_reduced_to_a_code_without_account_or_key_text', async () => {
     const sdk = fakeSnowflake(catalogHandler(), { connectError: sdkError(`JWT token is invalid for account myorg-myaccount key ${plainPem.slice(0, 30)}`, '390144') });
-    await expect(createSnowflakeConnector({ ...credential, sdk }).test()).rejects.toSatisfy((error: Error) => error.message === 'source_login_failed' && !/myorg|JWT|BEGIN/.test(error.message));
+    // Decision 75: the specific reason, and a log cause without the account or any key text.
+    await expect(createSnowflakeConnector({ ...credential, sdk }).test()).rejects.toSatisfy((error: Error & { logReason?: string }) => error.message === 'snowflake_key_pair_refused' && !/myorg|BEGIN|PRIVATE/i.test(`${error.message} ${error.logReason}`));
     const unreachable = fakeSnowflake(catalogHandler(), { connectError: sdkError('Request to Snowflake failed.', '401002') });
     await expect(createSnowflakeConnector({ ...credential, sdk: unreachable }).test()).rejects.toThrow('source_unreachable');
   });
@@ -69,7 +70,7 @@ describe('Snowflake sessions (ported)', () => {
   it('snowflake_a_hung_statement_is_cancelled_at_the_deadline', async () => {
     const sdk = fakeSnowflake(catalogHandler([[/ENABLED_ROLES/, 'hang']]));
     const started = Date.now();
-    await expect(createSnowflakeConnector({ ...credential, statementTimeoutMs: 200, sdk }).test()).rejects.toThrow('source_query_timeout');
+    await expect(createSnowflakeConnector({ ...credential, statementTimeoutMs: 200, sdk }).test()).rejects.toMatchObject({ message: 'source_timeout', step: 'checking_role' });
     expect(Date.now() - started).toBeLessThan(2_000);
     expect(sdk.record.cancelled).toBe(1);
     expect(sdk.record.destroyed).toBe(1);

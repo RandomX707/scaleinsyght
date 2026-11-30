@@ -90,3 +90,7 @@
 .catalogue-question ul { max-height: 240px; overflow: auto; }
 .actions { display: flex; gap: 8px; flex-wrap: wrap; }
 @media (max-width: 680px) { .catalogue-question form { align-items: stretch; flex-direction: column; } }
+
+/* A modal's secondary action (Cancel) stays a secondary button; `.actions button` above fills every other button. */
+.ui-modal .actions .ui-button--secondary { background: var(--surface); border-color: var(--line); color: var(--ink); font-weight: 500; }
+.ui-modal .actions .ui-button--secondary:hover:not(:disabled) { border-color: var(--primary); color: var(--primary-ink); }

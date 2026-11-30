@@ -41,6 +41,7 @@ import { CATALOG_ROW_LIMIT, sourceTimeouts, withSourceDeadline, type SourceTimeo
 import { inIdSample, snowflakeIdSampleCondition } from './id-sample.js';
 import { compileJoinProjection, decodeHexProjection, projectionGroup, type JoinProjection } from './join-source.js';
 import { DEFAULT_SAMPLING, SENSITIVITY_MIN_VALUES, SENSITIVITY_VALUES, type SamplingLimits, catalogEstimate, samplePercent } from './sampling.js';
+import { connectionTestFailure, type ConnectionTestFailure, type ConnectionTestResult, type ConnectionTestStep, type WriteAccessReason } from './test-result.js';
 import { UNMEASURED, type ColumnStatistics, type ConnectorScope, type DiscoveredObject, type DiscoveryResult, type ObjectOrigin, type ObjectProfile, type ReadOnlyConnector, type Routine } from './index.js';
 
 /** The parts of snowflake-sdk this connector uses (the package ships no type declarations). */
@@ -131,19 +132,61 @@ export function classifyQueryError(error: unknown, timeoutMs: number) {
   return typedError('snowflake_query_failed', `Snowflake could not run the query: ${reason}`, { kind, reason, retryable: true });
 }
 
-/** Profiling and discovery speak in the platform's source codes (bug 6): a code, never a driver message. */
+/** Profiling and discovery speak in the platform's source codes (bug 6): a code, never a driver message. The driver's
+ *  error stays on `cause` (never serialized) so a connection test can say exactly what went wrong. */
 function sourceError(error: unknown): Error {
   const failure = error as { message?: unknown; code?: unknown } | null;
   const code = String(failure?.code ?? '');
   const message = String(failure?.message ?? '');
+  const typed = (value: string, name = value) => Object.defineProperty(typedError(value === 'source_query_timeout' ? 'SOURCE_QUERY_TIMEOUT' : name, value), 'cause', { value: error, enumerable: false });
   if (/^(source_|snowflake_)[a-z_]+$/.test(message)) return error as Error;
-  if (message === 'statement timeout' || code === STATEMENT_TIMEOUT_CODE) return typedError('SOURCE_QUERY_TIMEOUT', 'source_query_timeout');
-  if (['390100', '390144', '390318', '390422'].includes(code)) return typedError('source_login_failed', 'source_login_failed');
-  if (CONNECTION_CODE.test(code) || message === 'connect timeout') return typedError('source_unreachable', 'source_unreachable');
-  if (code === '002003') return typedError('source_object_missing', 'source_object_missing');
-  if (code === '003001') return typedError('source_permission_denied', 'source_permission_denied');
-  if (isStatementError(error)) return typedError('source_object_unreadable', 'source_object_unreadable');
-  return typedError('source_unreachable', 'source_unreachable');
+  if (message === 'statement timeout' || code === STATEMENT_TIMEOUT_CODE) return typed('source_query_timeout');
+  if (['390100', '390144', '390318', '390422'].includes(code)) return typed('source_login_failed');
+  if (CONNECTION_CODE.test(code) || message === 'connect timeout') return typed('source_unreachable');
+  if (code === '002003') return typed('source_object_missing');
+  if (code === '003001') return typed('source_permission_denied');
+  if (isStatementError(error)) return typed('source_object_unreadable');
+  return typed('source_unreachable');
+}
+
+const NETWORK_CODES = ['ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH', 'ECONNRESET', 'EAI_AGAIN', 'EPIPE', 'ECONNABORTED'];
+const TIMEOUT_CODES = ['ETIMEDOUT', 'ESOCKETTIMEDOUT', 'ECONNABORTED_TIMEOUT', 'UND_ERR_CONNECT_TIMEOUT'];
+
+/**
+ * A connection test failure in plain terms (decision 75). The person sees one specific reason; anything unexpected names
+ * the step that failed, and its sanitized cause goes to the server log. Codes from snowflake-sdk 3.4.1: 390100
+ * (incorrect user name or password), 390144 (key pair JWT refused), 390422 (network policy), 390189 (role not granted),
+ * 401001 (could not reach Snowflake; the network cause is on `cause`), 401002 and 401003 (HTTP failure or an unreadable
+ * response; 403 and 404 mean the account does not exist), 000606 (no warehouse in the session), 002003 (object does not exist or not authorized), 90105 (no
+ * current database). MFA and authentication-policy refusals are recognised by their message as well as their code range.
+ */
+export function classifyTestFailure(error: unknown, step: ConnectionTestStep, credential: Pick<SnowflakeCredential, 'account' | 'username' | 'authMethod'> & Partial<Pick<SnowflakeCredential, 'password' | 'passphrase'>>): ConnectionTestFailure {
+  const outer = error as { message?: unknown; cause?: unknown } | null;
+  const raw = (outer?.cause && /^(source_|SOURCE_)/.test(String((outer as { code?: unknown }).code ?? outer.message ?? '')) ? outer.cause : error) as
+    { message?: unknown; code?: unknown; sqlState?: unknown; response?: { statusCode?: unknown }; cause?: { code?: unknown; message?: unknown } } | null;
+  const message = String(raw?.message ?? '');
+  const code = String(raw?.code ?? '');
+  const network = String(raw?.cause?.code ?? (raw as { errno?: unknown } | null)?.errno ?? '');
+  const status = Number(raw?.response?.statusCode ?? 0);
+  // Key material first (a PEM fragment may be cut off), then the configured secrets and identifiers, in any case.
+  const withoutKeys = message.replace(/-----BEGIN[\s\S]*?(?:-----END[^-]*-----|$)/g, '[key]');
+  let logReason = sanitizeReason(`${code ? `${code} ` : ''}${network ? `${network} ` : ''}${status ? `HTTP ${status} ` : ''}${withoutKeys}`);
+  for (const secret of [credential.password, credential.passphrase, credential.account, credential.username]) if (secret) logReason = logReason.replace(new RegExp(secret.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), '[redacted]');
+  const fail = (value: string) => connectionTestFailure(value, step, logReason);
+  if (/^snowflake_(key_invalid|credentials_invalid|query_denied)$/.test(code)) return fail(code);
+  if (message === 'connect timeout' || message === 'statement timeout' || code === STATEMENT_TIMEOUT_CODE || TIMEOUT_CODES.includes(network)) return fail('source_timeout');
+  if (/multi-?factor|\bMFA\b|\bDuo\b|passcode/i.test(message) || /^394\d{3}$/.test(code)) return fail('snowflake_mfa_required');
+  if (/authentication polic|password.{0,60}(not allowed|disabled|blocked|not permitted)|single-factor/i.test(message)) return fail('snowflake_password_sign_in_refused');
+  if (code === '390422' || /network policy|IP .{0,60}not allowed/i.test(message)) return fail('snowflake_network_policy_refused');
+  if (code === '390189' || /role .{0,80}(is not granted|not authorized|does not exist)/i.test(message)) return fail('snowflake_role_not_granted');
+  if (code === '390100') return fail(credential.authMethod === 'password' ? 'snowflake_password_sign_in_refused' : 'snowflake_key_pair_refused');
+  if (code === '390144' || /JWT token is invalid/i.test(message)) return fail('snowflake_key_pair_refused');
+  if (code === '401001' && network === 'ENOTFOUND') return fail('snowflake_account_not_found');
+  if (code === '401002' && (status === 403 || status === 404)) return fail('snowflake_account_not_found');
+  if (['401001', '401002', '401003'].includes(code) || NETWORK_CODES.includes(network) || NETWORK_CODES.includes(code)) return fail('source_unreachable');
+  if (code === '000606' || /warehouse.{0,80}(does not exist|not authorized)|no active warehouse/i.test(message)) return fail('snowflake_warehouse_unavailable');
+  if (code === '90105' || /database.{0,80}(does not exist|not authorized)|does not have a current database/i.test(message)) return fail('snowflake_database_not_visible');
+  return fail(`connection_test_failed_${step}`);
 }
 
 /** Parses (and, if needed, decrypts) the PEM and re-exports it as unencrypted PKCS#8. Never includes key material in errors. */
@@ -292,16 +335,33 @@ export class SnowflakeConnector implements ReadOnlyConnector {
     return this.send(sql);
   }
 
-  async test(): Promise<{ ok: true; capabilities: ['discover', 'profile']; readOnly: true }> {
-    const roles = (await this.run({ sql: 'SELECT ROLE_NAME FROM INFORMATION_SCHEMA.ENABLED_ROLES', allow: ['information_schema.enabled_roles'], data: false })).map((row) => String(row.ROLE_NAME ?? '').toUpperCase());
-    const current = (await this.run({ sql: 'SELECT CURRENT_ROLE() AS ROLE_NAME', allow: [], data: false }))[0]?.ROLE_NAME;
-    if ([...roles, String(current ?? '').toUpperCase()].some((role) => ADMIN_ROLES.includes(role))) throw new Error('snowflake_connector_role_not_read_only');
-    const list = WRITE_PRIVILEGES.map(() => '?').join(', ');
-    const writes = await this.run({ sql: `SELECT COUNT(*) AS N FROM INFORMATION_SCHEMA.OBJECT_PRIVILEGES WHERE PRIVILEGE_TYPE IN (${list}) AND GRANTEE IN (SELECT ROLE_NAME FROM INFORMATION_SCHEMA.ENABLED_ROLES)`, binds: WRITE_PRIVILEGES, allow: ['information_schema.object_privileges', 'information_schema.enabled_roles'], data: false });
-    const tableWrites = await this.run({ sql: `SELECT COUNT(*) AS N FROM INFORMATION_SCHEMA.TABLE_PRIVILEGES WHERE PRIVILEGE_TYPE IN (${list}) AND GRANTEE IN (SELECT ROLE_NAME FROM INFORMATION_SCHEMA.ENABLED_ROLES)`, binds: WRITE_PRIVILEGES, allow: ['information_schema.table_privileges', 'information_schema.enabled_roles'], data: false });
-    if (Number(writes[0]?.N ?? 0) !== 0 || Number(tableWrites[0]?.N ?? 0) !== 0) throw new Error('snowflake_connector_role_not_read_only');
-    await this.run({ sql: 'SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES LIMIT 1', allow: ['information_schema.tables'], data: false });
-    return { ok: true, capabilities: ['discover', 'profile'], readOnly: true };
+  /**
+   * Connecting, then the session's warehouse and database, then the role, then one catalog read. A role that can write,
+   * own or administer is a warning the person can accept (decision 75), never a refusal; nothing here runs outside the
+   * SQL guard except the constant session settings. Each failure is classified by step (classifyTestFailure).
+   */
+  async test(): Promise<ConnectionTestResult> {
+    const step = async <T>(name: ConnectionTestStep, work: () => Promise<T>): Promise<T> => {
+      try { return await work(); } catch (error) { throw classifyTestFailure(error, name, this.credential); }
+    };
+    const context = await step('connecting', async () => {
+      await this.open();
+      return (await this.run({ sql: 'SELECT CURRENT_WAREHOUSE() AS WAREHOUSE_NAME, CURRENT_DATABASE() AS DATABASE_NAME', allow: [], data: false }))[0];
+    });
+    // Snowflake signs in even when the warehouse or database is missing or not granted; the session then has none.
+    if (!context?.WAREHOUSE_NAME) throw connectionTestFailure('snowflake_warehouse_unavailable', 'connecting', 'the session has no current warehouse');
+    if (!context?.DATABASE_NAME) throw connectionTestFailure('snowflake_database_not_visible', 'connecting', 'the session has no current database');
+    const reason = await step('checking_role', async (): Promise<WriteAccessReason | null> => {
+      const roles = (await this.run({ sql: 'SELECT ROLE_NAME FROM INFORMATION_SCHEMA.ENABLED_ROLES', allow: ['information_schema.enabled_roles'], data: false })).map((row) => String(row.ROLE_NAME ?? '').toUpperCase());
+      const current = (await this.run({ sql: 'SELECT CURRENT_ROLE() AS ROLE_NAME', allow: [], data: false }))[0]?.ROLE_NAME;
+      if ([...roles, String(current ?? '').toUpperCase()].some((role) => ADMIN_ROLES.includes(role))) return 'administrative_role';
+      const list = WRITE_PRIVILEGES.map(() => '?').join(', ');
+      const writes = await this.run({ sql: `SELECT COUNT(*) AS N FROM INFORMATION_SCHEMA.OBJECT_PRIVILEGES WHERE PRIVILEGE_TYPE IN (${list}) AND GRANTEE IN (SELECT ROLE_NAME FROM INFORMATION_SCHEMA.ENABLED_ROLES)`, binds: WRITE_PRIVILEGES, allow: ['information_schema.object_privileges', 'information_schema.enabled_roles'], data: false });
+      const tableWrites = await this.run({ sql: `SELECT COUNT(*) AS N FROM INFORMATION_SCHEMA.TABLE_PRIVILEGES WHERE PRIVILEGE_TYPE IN (${list}) AND GRANTEE IN (SELECT ROLE_NAME FROM INFORMATION_SCHEMA.ENABLED_ROLES)`, binds: WRITE_PRIVILEGES, allow: ['information_schema.table_privileges', 'information_schema.enabled_roles'], data: false });
+      return Number(writes[0]?.N ?? 0) !== 0 || Number(tableWrites[0]?.N ?? 0) !== 0 ? 'write_privileges' : null;
+    });
+    await step('reading_catalog', () => this.run({ sql: 'SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES LIMIT 1', allow: ['information_schema.tables'], data: false }));
+    return reason ? { ok: true, capabilities: ['discover', 'profile'], readOnly: false, writeAccess: { reason } } : { ok: true, capabilities: ['discover', 'profile'], readOnly: true };
   }
 
   /** Decision 73: is the connection's warehouse suspended? Metadata only; it never resumes the warehouse. */
