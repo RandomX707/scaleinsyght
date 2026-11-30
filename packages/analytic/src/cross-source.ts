@@ -211,7 +211,13 @@ export async function runCrossSourceJoin(input: Request): Promise<Outcome> {
     }
   };
   try {
-    const [left, right] = await Promise.all([read('left'), read('right')]);
+    const leftRead = read('left');
+    const rightRead = read('right').catch(async error => {
+      // An explicitly requested independent result can still be disclosed when the right read fails first.
+      if (input.retainLeftCount) await leftRead.catch(() => undefined);
+      throw error;
+    });
+    const [left, right] = await Promise.all([leftRead, rightRead]);
     const cells = await isolatedWorker({ id: randomUUID(), kind: input.kind, metric: input.metric, limits: input.limits,
       minimumCellSize: input.minimumCellSize, left, right }, controller.signal, input.observeWorker);
     return { state: 'COMPLETED', cells, attempts, independentEvidence: independent };
