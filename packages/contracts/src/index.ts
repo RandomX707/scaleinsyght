@@ -83,13 +83,72 @@ export const JoinKeySchema = z.object({
   assertion_id: Uuid,
 }).strict();
 
+export const CrossSourceEndpointSchema = z.object({
+  source_id: Uuid,
+  field_id: Uuid,
+  column: z.string().min(1).max(500),
+}).strict();
+
+export const CrossSourceJoinSchema = z.object({
+  version: z.literal(1),
+  kind: z.enum(['inner','left']),
+  metric: z.enum(['right_totals','matched_left_keys','unmatched_left']),
+  key_type: z.enum(['text','integer']),
+  left: CrossSourceEndpointSchema,
+  right: CrossSourceEndpointSchema,
+  assertion_id: Uuid,
+  probable: z.boolean(),
+  confidence: z.number().min(0).max(1).nullable(),
+  left_group: z.string().min(1).max(500).nullable(),
+  right_group: z.string().min(1).max(500).nullable(),
+  right_amount: z.string().min(1).max(500).nullable(),
+  retain_left_count: z.boolean().optional(),
+  limits: z.object({
+    input_rows: z.number().int().min(1).max(1_250_000),
+    input_bytes: z.number().int().min(1).max(192 * 1024 * 1024),
+    groups: z.number().int().min(1).max(1_250_000),
+    intermediate_rows: z.number().int().min(1).max(2_000_000),
+    cells: z.number().int().min(1).max(2000),
+    memory_mib: z.number().int().min(1).max(1024),
+    attempt_ms: z.number().int().min(1).max(30_000),
+  }).strict(),
+}).strict().superRefine((join,ctx) => {
+  if (join.left.source_id === join.right.source_id || join.left.field_id === join.right.field_id) {
+    ctx.addIssue({code:'custom',message:'cross_source_distinct_sources_required'});
+  }
+  if (join.metric === 'unmatched_left' && join.kind !== 'left') ctx.addIssue({code:'custom',message:'unmatched_left_requires_left_join'});
+  if (join.metric !== 'right_totals' && join.right_amount !== null) ctx.addIssue({code:'custom',message:'cross_source_unused_amount'});
+  if (join.metric === 'unmatched_left' && join.right_group !== null) ctx.addIssue({code:'custom',message:'cross_source_unused_dimension'});
+  if ([join.left_group,join.right_group,join.right_amount].some(column => column === join.left.column || column === join.right.column)) {
+    ctx.addIssue({code:'custom',message:'cross_source_key_is_read_only'});
+  }
+});
+export type CrossSourceJoin = z.infer<typeof CrossSourceJoinSchema>;
+
+export const CrossSourceProjectionSchema = z.object({
+  side: z.enum(['left','right']),
+  key: z.string().min(1).max(500),
+  group: z.string().min(1).max(500).nullable(),
+  amount: z.string().min(1).max(500).nullable(),
+}).strict();
+
 export const PlanCombineSchema = z.object({
   level: z.enum(['group', 'cross_group']),
   collating_agent_id: Uuid.nullable(),
   inputs: z.array(Uuid).min(1),
   join_keys: z.array(JoinKeySchema),
+  cross_source_join: CrossSourceJoinSchema.optional(),
   output_schema: z.record(z.string(), z.unknown()),
-}).strict();
+}).strict().superRefine((combine,ctx) => {
+  const join=combine.cross_source_join;
+  if (!join) return;
+  const [key] = combine.join_keys;
+  if (combine.inputs.length !== 2 || new Set(combine.inputs).size !== 2 || combine.join_keys.length !== 1 ||
+      key?.left !== join.left.column || key.right !== join.right.column || key.assertion_id !== join.assertion_id ||
+      (combine.level === 'group' ? combine.collating_agent_id === null : combine.collating_agent_id !== null)) {
+    ctx.addIssue({code:'custom',message:'cross_source_combine_mismatch'});
+  }
+});
 
 export const AnalyticPlanSchema = z.object({
   plan_id: Uuid,
@@ -109,7 +168,27 @@ export const AnalyticPlanSchema = z.object({
     max_tokens: z.number().int().min(0).max(100_000),
     max_source_queries: z.number().int().positive().max(1000),
   }).strict(),
-}).strict();
+}).strict().superRefine((plan,ctx) => {
+  const cross = plan.combine.filter(combine => combine.cross_source_join !== undefined);
+  const reads = plan.steps.filter(step => Object.hasOwn(step.inputs,'cross_source_projection'));
+  if (!cross.length && !reads.length) return;
+  const combine = cross[0];
+  const join = combine?.cross_source_join;
+  const mismatch = () => ctx.addIssue({code:'custom',message:'cross_source_step_binding_mismatch'});
+  if (cross.length !== 1 || !combine || !join || reads.length !== 2 || plan.steps.length !== 2 || plan.version !== 2 ||
+    plan.scope.source_ids.length !== 2 || plan.budgets.max_source_queries < 2) { mismatch(); return; }
+  for (const [index,side] of (['left','right'] as const).entries()) {
+    const step = reads.find(item => item.step_id === combine.inputs[index]);
+    const endpoint = join[side];
+    const projection = CrossSourceProjectionSchema.safeParse(step?.inputs.cross_source_projection);
+    if (!step || step.source_id !== endpoint.source_id || !plan.scope.source_ids.includes(endpoint.source_id) ||
+      Object.keys(step.inputs).length !== 1 || step.depends_on.length || !projection.success ||
+      projection.data.side !== side || projection.data.key !== endpoint.column ||
+      projection.data.group !== (side === 'left' ? join.left_group : join.right_group) ||
+      projection.data.amount !== (side === 'left' ? null : join.right_amount) ||
+      (combine.level === 'group' && step.via_collating_agent_id !== combine.collating_agent_id)) mismatch();
+  }
+});
 export type AnalyticPlan = z.infer<typeof AnalyticPlanSchema>;
 
 export const ClaimSchema = z.object({

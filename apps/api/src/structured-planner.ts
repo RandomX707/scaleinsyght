@@ -1,4 +1,5 @@
-import { QueryIntentSchema, type QueryIntent } from '@scaleinsyght/contracts';
+import { crossSourceResponseSchema, decodeCrossSourceJoin, type CrossSourceCandidate } from './cross-source-planner.js';
+import { QueryIntentSchema, type QueryIntent, type CrossSourceJoin } from '@scaleinsyght/contracts';
 
 type Column = {name: string; label?: string; sensitivity_tags?: string[]};
 export type PlannerCatalog = Array<{name?: string; assets: Array<{qualified_name: string; columns: Column[]}>}>;
@@ -39,7 +40,7 @@ export function normalizeCatalogMentions(question: string, catalog: PlannerCatal
 
 /** The response schema. Besides the executable fields, the model declares what the question asks for (decision 44):
  * once for the question, and per source step. The decoder checks the executable plan against those declarations. */
-export function plannerSchema(catalog: PlannerCatalog, joins: PlannerJoin[], lineageExtras: string[][] = []): Schema {
+export function plannerSchema(catalog: PlannerCatalog, joins: PlannerJoin[], lineageExtras: string[][] = [], crossSource?: readonly CrossSourceCandidate[]): Schema {
   const branches = catalog.flatMap(({assets}, sourceIndex) => {
     const connections = joins.filter(join => join.source_index === sourceIndex);
     const tables = assets.map(asset => asset.qualified_name);
@@ -83,6 +84,7 @@ export function plannerSchema(catalog: PlannerCatalog, joins: PlannerJoin[], lin
   // code can refuse on the tag whatever else the response says (decoder, below).
   const allPaths = [...new Set(catalog.flatMap(source => source.assets.flatMap(asset => asset.columns.map(column => asset.qualified_name + '.' + column.name))))];
   return object({
+    ...(crossSource ? {cross_source_join:crossSourceResponseSchema(catalog,crossSource)} : {}),
     privacy_refusal: sensitivePaths.length ? nullable(literal(sensitivePaths, 'Sensitive column the question asks to expose or group by. Set answerable false and leave intents empty. Otherwise null.')) : {type:'null'},
     lineage: lineageBranches.length ? nullable({anyOf:lineageBranches}) : {type:'null'},
     declaration: object({
@@ -122,8 +124,8 @@ const sameSet = (left: string[], right: string[]) => new Set(left).size === new 
 
 /** Decodes the structured response into typed intents and checks the executable plan against the declared intent.
  * No pattern matching over the user's question: the declaration is the contract the plan must meet. */
-export function decodePlannerOutput(text: string, catalog: PlannerCatalog, joins: PlannerJoin[], facts: PlannerFacts = [], lineageExtras: string[][] = []): {declaration: PlanDeclaration; steps: DecodedStep[]; lineage?: LineageRequest} {
-  const parsed = JSON.parse(text) as {privacy_refusal?: unknown; declaration?: PlanDeclaration; intents?: Array<Record<string, unknown>>; lineage?: {source_index?: unknown; asset?: unknown; direction?: unknown} | null};
+export function decodePlannerOutput(text: string, catalog: PlannerCatalog, joins: PlannerJoin[], facts: PlannerFacts = [], lineageExtras: string[][] = [], crossSource?: readonly CrossSourceCandidate[]): {declaration: PlanDeclaration; steps: DecodedStep[]; lineage?: LineageRequest; crossSourceJoin?: CrossSourceJoin} {
+  const parsed = JSON.parse(text) as {cross_source_join?: unknown; privacy_refusal?: unknown; declaration?: PlanDeclaration; intents?: Array<Record<string, unknown>>; lineage?: {source_index?: unknown; asset?: unknown; direction?: unknown} | null};
   const declaration = parsed.declaration;
   if (!declaration || typeof declaration.answerable !== 'boolean' || typeof declaration.comparison !== 'boolean') throw new Error('missing_declaration');
   if (!Array.isArray(parsed.intents)) throw new Error('invalid_source_list');
@@ -158,12 +160,16 @@ export function decodePlannerOutput(text: string, catalog: PlannerCatalog, joins
   // A declared breakdown must name its column, so a question is never dropped as unsupported without being resolved.
   if (declaration.grouping != null && !exposed.length) throw new Error('declared_grouping_without_exposed_column: name the catalog column the answer is broken down by in exposed_columns');
   if (parsed.privacy_refusal != null) {
-    if (declaration.answerable || parsed.intents.length || parsed.lineage != null) throw new Error('privacy_refusal_with_plan');
+    if (declaration.answerable || parsed.intents.length || parsed.lineage != null || parsed.cross_source_join != null) throw new Error('privacy_refusal_with_plan');
     const [table, name] = field(parsed.privacy_refusal);
     const column = catalog.flatMap(source => source.assets).filter(asset => asset.qualified_name === table)
       .flatMap(asset => asset.columns).find(column => column.name === name && column.sensitivity_tags?.length);
     if (!column) throw new Error('privacy_refusal_column_not_sensitive');
     throw new Error(`grouping_by_a_sensitive_column_is_not_allowed: ${table}.${name} is tagged ${column.sensitivity_tags!.join(', ')}`);
+  }
+  if (parsed.cross_source_join != null) {
+    if (!crossSource || parsed.lineage != null || parsed.intents.length || !declaration.answerable) throw new Error('cross_source_invalid_plan');
+    return {declaration,steps:[],crossSourceJoin:decodeCrossSourceJoin(parsed.cross_source_join,declaration,catalog,crossSource)};
   }
   if (parsed.lineage != null) {
     // Lineage is read from recorded evidence, never computed from source data: no query intents go with it.

@@ -151,6 +151,10 @@ export function refusalCopy(reason: string | undefined, objects: string[] | unde
         alternative: { label: 'Try a count or a breakdown', kind: 'ask', question: 'How many records are there, by one column?' } };
     case 'model_budget_exhausted': case 'daily_budget_exceeded':
       return { title: 'Daily budget reached', explanation: 'Today\'s model budget for your workspace or for you is used up, so this question was not planned.', alternative: null };
+    case 'cross_source_many_to_many':
+      return { title:'Many-to-many join refused', explanation:'Both sources have multiple groups for a shared key. Joining them could multiply the reported totals.', alternative:null };
+    case 'cross_source_historical_snapshot_unsupported':
+      return { title:'Historical cross-source join refused', explanation:'Cross-source joins use current reads. This question asks for a past point in time.', alternative:null };
     case 'source_timeout': case 'source_query_executor_unavailable':
       return { title: 'The source did not respond', explanation: 'The source could not be reached or took too long. Nothing was changed.', alternative: { label: 'Try again', kind: 'retry' } };
     default:

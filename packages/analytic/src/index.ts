@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { AnalyticPlanSchema, hashPlan, parseQueryIntent, type AnalyticPlan, type QueryIntent } from '@scaleinsyght/contracts';
+import { CrossSourceProjectionSchema, AnalyticPlanSchema, hashPlan, parseQueryIntent, type AnalyticPlan, type CrossSourceJoin, type QueryIntent } from '@scaleinsyght/contracts';
 import { withTenant } from '@scaleinsyght/db';
 import type { Pool } from 'pg';
 
@@ -51,6 +51,33 @@ export async function createAnalyticPlan(input: { question: string; runId: strin
   return AnalyticPlanSchema.parse(parsed);
 }
 
+/** Builds the versioned compute handoff. The ordinary single-source runner must not schedule these ephemeral reads. */
+export async function createCrossSourceAnalyticPlan(input: {
+  question: string; runId: string; sources: [AnalyticSource,AnalyticSource]; join: CrossSourceJoin;
+}): Promise<AnalyticPlan> {
+  const base = await createAnalyticPlan(input);
+  const [left,right] = base.steps;
+  const sameGroup = input.sources[0].groupId === input.sources[1].groupId;
+  if (!left || !right || left.source_id !== input.join.left.source_id || right.source_id !== input.join.right.source_id) {
+    throw new Error('cross_source_step_binding_mismatch');
+  }
+  const join = input.join;
+  const parsed = AnalyticPlanSchema.parse({
+    ...base, version:2,
+    steps:[
+      {...left,inputs:{cross_source_projection:{side:'left',key:join.left.column,group:join.left_group,amount:null}}},
+      {...right,inputs:{cross_source_projection:{side:'right',key:join.right.column,group:join.right_group,amount:join.right_amount}}},
+    ],
+    combine:[{
+      level:sameGroup?'group':'cross_group',collating_agent_id:sameGroup?left.via_collating_agent_id:null,
+      inputs:[left.step_id,right.step_id],join_keys:[{left:join.left.column,right:join.right.column,assertion_id:join.assertion_id}],
+      cross_source_join:join,output_schema:{type:'object'},
+    }],
+  });
+  parsed.plan_hash = await planDigest(parsed);
+  return parsed;
+}
+
 export { MINIMUM_ANALYTIC_CELL_SIZE, collateGroupResults, criticCheck, finalizeAnalyticRun, type StructuredAnswer, type StructuredResult } from './executor.js';
 export { applyPersonalContext, type PersonalizedAnswer } from './personal-context.js';
 export { submitFeedback, type SafeCorrection } from './feedback.js';
@@ -71,6 +98,7 @@ function validatePlanGraph(plan: AnalyticPlan): void {
     if('question_hash'in step.inputs){if(!/^[a-f0-9]{64}$/.test(String(step.inputs.question_hash)))throw new Error('analytic_plan_invalid');}
     else if('query_intent'in step.inputs)parseQueryIntent(step.inputs.query_intent);
     else if('lineage_request'in step.inputs)parseLineageRequest(step.inputs.lineage_request);
+    else if('cross_source_projection' in step.inputs)CrossSourceProjectionSchema.parse(step.inputs.cross_source_projection);
     else throw new Error('analytic_plan_invalid');
   }
 }
@@ -126,6 +154,38 @@ export async function validateAnalyticPlan(pool: Pool, input: { tenantId: string
     );
     if (!entitlement.rows.some((row) => row.resource_id === null)
       && plan.scope.source_ids.some((sourceId) => !entitlement.rows.some((row) => row.resource_id === sourceId))) throw new Error('principal_not_entitled');
+    const combine = plan.combine.find(item => item.cross_source_join !== undefined);
+    const join = combine?.cross_source_join;
+    if (join) {
+      const left = byId.get(join.left.source_id)!;
+      const right = byId.get(join.right.source_id)!;
+      if ((left.source_group_id === right.source_group_id) !== (combine.level === 'group')) throw new Error('cross_source_group_mismatch');
+      const assertion = await client.query<{ verification: string; confidence_score: string|null }>(
+        `SELECT a.verification,a.confidence_score FROM graph.assertions a JOIN graph.relationships r USING(tenant_id,relationship_id)
+         JOIN graph.assets l ON l.tenant_id=r.tenant_id AND l.asset_id=r.from_asset_id
+         JOIN graph.assets rr ON rr.tenant_id=r.tenant_id AND rr.asset_id=r.to_asset_id
+         WHERE a.tenant_id=$1 AND a.assertion_id=$2 AND a.valid_to IS NULL AND a.review_status IN ('accepted','unreviewed')
+           AND r.relationship_type='SAME_AS' AND l.active AND rr.active AND l.asset_type='field' AND rr.asset_type='field'
+           AND ((l.asset_id=$3 AND l.source_id=$4 AND l.qualified_name=$5 AND rr.asset_id=$6 AND rr.source_id=$7 AND rr.qualified_name=$8)
+             OR (rr.asset_id=$3 AND rr.source_id=$4 AND rr.qualified_name=$5 AND l.asset_id=$6 AND l.source_id=$7 AND l.qualified_name=$8))`,
+        [input.tenantId,join.assertion_id,join.left.field_id,join.left.source_id,join.left.column,
+          join.right.field_id,join.right.source_id,join.right.column]);
+      const proof = assertion.rows[0];
+      if (!proof || join.probable !== (proof.verification==='unverified') ||
+        join.confidence !== (proof.confidence_score===null ? null : Number(proof.confidence_score))) throw new Error('cross_source_join_unasserted');
+      for (const [endpoint, paths] of [[join.left,[join.left_group]], [join.right,[join.right_group,join.right_amount]]] as const) {
+        const projections = [...new Set(paths.filter((path):path is string=>path!==null))];
+        if (!projections.length) continue;
+        const projected = await client.query(
+          `SELECT 1 FROM graph.assets f JOIN LATERAL (
+            SELECT sensitivity_tags FROM profiler.field_profiles WHERE tenant_id=f.tenant_id AND asset_id=f.asset_id
+            ORDER BY profile_version DESC LIMIT 1
+           ) p ON true WHERE f.tenant_id=$1 AND f.source_id=$2 AND f.active AND f.asset_type='field'
+             AND f.qualified_name=ANY($3::text[]) AND cardinality(p.sensitivity_tags)=0`,
+          [input.tenantId,endpoint.source_id,projections]);
+        if (projected.rowCount!==projections.length) throw new Error('cross_source_projection_not_allowed');
+      }
+    }
     for(const step of plan.steps)if('query_intent'in step.inputs)await validateIntentAssets(client,step.source_id,parseQueryIntent(step.inputs.query_intent));
     for(const step of plan.steps)if('lineage_request'in step.inputs){const request=parseLineageRequest(step.inputs.lineage_request);
       const found=await client.query(`SELECT 1 FROM graph.assets WHERE tenant_id=current_setting('app.tenant_id') AND qualified_name=$2 AND active AND asset_type IN ('dataset','field')
@@ -221,7 +281,9 @@ export async function startAnalyticRun(pool: Pool, input: { tenantId: string; pr
       await event('plan_proposed', { count: plan.steps.length });
       const validatedState = await setState('PLAN_VALIDATED');
       await event('plan_validated', { state: 'PLAN_VALIDATED', state_version: validatedState.rows[0]!.state_version, count: plan.steps.length });
-      for (const [index, step] of plan.steps.entries()) {
+      // Two logical source projections share one fenced worker claim and one ephemeral process.
+      const scheduledSteps = plan.combine.some(combine => combine.cross_source_join) ? plan.steps.slice(0,1) : plan.steps;
+      for (const [index, step] of scheduledSteps.entries()) {
         const group = await client.query<{ source_group_id: string }>('SELECT source_group_id FROM registry.connections WHERE tenant_id=$1 AND connection_id=$2', [input.tenantId, step.source_id]);
         await client.query(`INSERT INTO runs.steps(tenant_id,run_id,step_id,step_order,capability_id,capability_version,agent_id,state,idempotency_key,source_group_id,source_group_version)
           VALUES($1,$2,$3,$4,$5,$6,$7,'PENDING',$8,$9,$10)`, [input.tenantId, runId, step.step_id, index+1, step.capability_id, step.capability_version, step.agent_id, step.idempotency_key, group.rows[0]!.source_group_id, step.group_version]);
