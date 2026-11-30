@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { config } from 'dotenv';
 import { randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
@@ -32,7 +32,10 @@ const age = (tenantId: string, connectionId: string, hours: number) => withTenan
 const rows = (tenantId: string) => withTenant(migratePool, tenantId, async (db) => (await db.query<{ connection_id: string; status: string; secrets: number }>('SELECT c.connection_id,c.status,(SELECT count(*)::int FROM registry.connection_secrets s WHERE s.tenant_id=c.tenant_id AND s.connection_id=c.connection_id) AS secrets FROM registry.connections c WHERE c.tenant_id=$1', [tenantId])).rows);
 
 describe('contract 2 unactivated drafts', () => {
-  afterAll(async () => { await appPool.end(); await workerPool.end(); await migratePool.end(); });
+  // Credentialed drafts are encrypted; CI has no key of its own, so the test sets a throwaway one (as the testbed tests do).
+  const savedKey = process.env.CONNECTION_SECRET_KEY;
+  beforeAll(() => { process.env.CONNECTION_SECRET_KEY = Buffer.alloc(32, 61).toString('base64'); });
+  afterAll(async () => { if (savedKey === undefined) delete process.env.CONNECTION_SECRET_KEY; else process.env.CONNECTION_SECRET_KEY = savedKey; await appPool.end(); await workerPool.end(); await migratePool.end(); });
 
   it('c2_a_retry_reuses_its_draft_and_never_an_activated_connection', async () => {
     const { tenantId, email, userId } = await tenant('draft-reuse');
