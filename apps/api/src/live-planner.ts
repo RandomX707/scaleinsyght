@@ -51,7 +51,7 @@ export async function planLiveQuestion(pool:Pool, tenantId:string, question:stri
   const linked=await withTenant(pool,tenantId,client=>client.query<{source_ref:string;qualified_name:string}>(`SELECT c.source_ref,a.qualified_name FROM registry.connections c JOIN graph.assets a ON a.tenant_id=c.tenant_id AND a.source_id=c.connection_id AND a.active AND a.asset_type IN ('dataset','field')
     WHERE c.tenant_id=$1 AND c.connector_type='dbt' AND c.status='active' AND c.source_ref=ANY($2::text[]) ORDER BY 2`,[tenantId,candidates.map(row=>`warehouse:${row.source_id}`)]));
   const lineageExtras=candidates.map(row=>linked.rows.filter(item=>item.source_ref===`warehouse:${row.source_id}`).map(item=>item.qualified_name));
-  const crossCandidates: CrossSourceCandidate[] | undefined = process.env.CROSS_SOURCE_JOIN_ENABLED==='true' && candidates.length>1
+  const crossCandidates: CrossSourceCandidate[] | undefined = process.env.CROSS_SOURCE_JOIN_ENABLED!=='false' && candidates.length>1
     ? await withTenant(pool,tenantId,async(client)=>(await client.query<CrossSourceCandidate>(
       `SELECT a.assertion_id, 'SAME_AS' AS relationship_type, a.review_status,a.verification,a.confidence_score::float8 AS confidence,
           true AS current,

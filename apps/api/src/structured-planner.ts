@@ -427,16 +427,15 @@ export function describePlan(steps: DecodedStep[], catalog: PlannerCatalog): str
     if (plan.rightTable) parts.push(`joined to ${String(plan.rightTable)}`);
     if (plan.groupBy) {
       const groupTable = plan.groupByTable === 'right' ? String(plan.rightTable) : subject;
-      parts.push(`for each ${label(index, groupTable, String(plan.groupBy))}`);
-      // K16: a group key means the query groups by that key and only shows the grouped column, so records that share a
-      // name are never merged. The model may set the key itself, or code attaches it when the name is unique and
-      // complete in its table (decision 45, attachEntityKey). Without saying so the verifier objected to shared names.
+      // K16, K18: a group key means the query groups by that key and shows the grouped column as each group's label.
+      // Said plainly, with no claim the verifier cannot check: when the model chose the key, nothing it is given shows
+      // the label is unique, so two groups may show the same label; when code attached the key (decision 45), the
+      // profile showed the label unique and complete in its table, so it is not mentioned.
       const executed = intent as unknown as {groupKey?: string; groupBy?: string};
       const key = plan.groupKey ?? (executed.groupBy === plan.groupBy ? executed.groupKey : undefined);
-      if (key && key !== plan.groupBy) {
-        const shown = label(index, groupTable, String(plan.groupBy));
-        parts.push(`grouped by ${groupTable}.${String(key)} and shown by ${shown}, so records with the same ${shown} are never merged${plan.groupKey ? '' : ` (the profile shows each ${shown} names exactly one ${groupTable} record)`}`);
-      }
+      const shown = label(index, groupTable, String(plan.groupBy));
+      if (key && key !== plan.groupBy) parts.push(`grouped by ${groupTable}.${String(key)}; ${shown} is shown as each group's label${plan.groupKey ? `, so two groups may show the same ${shown}` : ''}`);
+      else parts.push(`for each ${shown}`);
     }
     if ((intent as {emptyGroups?: string}).emptyGroups === 'zero') parts.push(`including every ${String((intent as {rightTable: string}).rightTable)} record with none, counted as 0`);
     const conditions = [...(plan.kind === 'filtered_count' ? [plan] : []), ...(Array.isArray(plan.filters) ? plan.filters as Array<Record<string, unknown>> : [])]
