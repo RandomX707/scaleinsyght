@@ -279,16 +279,16 @@ export async function runProfile(
         // Measured statistics are part of the field version: a changed measurement writes a new version and profile row,
         // never overwriting history. Unmeasured and tagged columns keep an empty statistics object.
         const measured = column.statistics.distinctCount === null && column.statistics.nullRate === null ? {}
-          : { null_rate: column.statistics.nullRate, distinct_count: column.statistics.distinctCount, average_length: column.statistics.averageLength ?? null, ...(column.statistics.estimated ? { estimated: true } : {}) };
+          : { null_rate: column.statistics.nullRate, distinct_count: column.statistics.distinctCount, average_length: column.statistics.averageLength ?? null, ...(column.statistics.estimated ? { estimated: true } : {}), ...(column.statistics.distinctFromSample ? { distinct_from_sample: true } : {}) };
         const fieldVersion = await ensureAssetVersion(client, input.tenantId, fieldAssetId, fieldStructural, measured);
         if (fieldVersion.created) createdVersions += 1;
         await client.query(
-          `INSERT INTO profiler.field_profiles(tenant_id,asset_id,profile_version,field_name,data_type,is_nullable,sensitivity_tags,null_rate,distinct_count,display_name,sensitivity_evidence,average_length,statistics_estimated)
-           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12,$13)
+          `INSERT INTO profiler.field_profiles(tenant_id,asset_id,profile_version,field_name,data_type,is_nullable,sensitivity_tags,null_rate,distinct_count,display_name,sensitivity_evidence,average_length,statistics_estimated,distinct_from_sample)
+           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12,$13,$14)
            ON CONFLICT(tenant_id,asset_id,profile_version,field_name) DO NOTHING`,
           [input.tenantId, fieldAssetId, fieldVersion.version, column.name, column.dataType, column.isNullable,
             tags, column.statistics.nullRate, column.statistics.distinctCount,
-            column.label && column.label !== column.name ? column.label : null, JSON.stringify(evidence.filter((item) => keep(item.tag))), column.statistics.averageLength ?? null, column.statistics.estimated === true],
+            column.label && column.label !== column.name ? column.label : null, JSON.stringify(evidence.filter((item) => keep(item.tag))), column.statistics.averageLength ?? null, column.statistics.estimated === true, column.statistics.distinctFromSample === true],
         );
         await client.query(
           `INSERT INTO graph.relationships(tenant_id,family,relationship_type,from_asset_id,to_asset_id,granularity)

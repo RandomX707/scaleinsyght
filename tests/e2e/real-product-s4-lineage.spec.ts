@@ -70,6 +70,15 @@ test('s4_dbt_upload_view_sql_and_lineage_graph_columns_gaps_and_chat_answers_mat
   await expect(page.locator('.lineage-tiles div').filter({ hasText: 'probable or missing links' }).locator('b')).toHaveText(String(truth.dbt.gaps.length));
   await expect(page.getByRole('button', { name: /^Missing/ })).toContainText(String(truth.dbt.gaps.length));
   await page.screenshot({ path: 'docs/acceptance/s4/lineage-graph.png', fullPage: true });
+  // Finding 5: a long name is cut with an ellipsis before its type label ("dbt model", "view"), never drawn under it.
+  const overlaps = await page.locator('g.lnode2').evaluateAll((nodes) => nodes.flatMap((node) => {
+    const name = node.querySelector('text.nl') as SVGTextElement | null; const meta = node.querySelector('text.nm') as SVGTextElement | null;
+    if (!name || !meta) return [];
+    const a = name.getBBox(); const b = meta.getBBox();
+    return a.x + a.width > b.x - 2 ? [`${name.textContent} | ${meta.textContent}`] : [];
+  }));
+  expect(overlaps).toEqual([]);
+  expect(await page.locator('g.lnode2 text.nl').allTextContents()).toContainEqual(expect.stringMatching(/…/));
 
   // A dbt model: its direct inputs are exactly the dependencies dbt declares, each labelled Declared.
   await page.getByRole('button', { name: 'analytics.mart_department_orders, show columns' }).click();

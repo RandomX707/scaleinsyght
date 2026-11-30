@@ -117,6 +117,7 @@ test('connector_test_gives_a_specific_reason_and_a_write_capable_login_needs_con
  let activated:unknown=null;
  await page.route('**/api/connections',async(route)=>{if(route.request().method()==='POST')await route.fulfill({status:201,json:{connectionId:id,status:'draft',connectorType:'snowflake',sourceName:'Harbor cloud'}});else await route.fallback();});
  await page.route(`**/api/connections/${id}/test`,route=>route.fulfill({status:test.status,json:test.body}));
+ await page.route(`**/api/connections/${id}/catalog`,route=>route.fulfill({status:200,json:{objects:[{qualifiedName:'FINANCE.LEDGER',type:'table'},{qualifiedName:'SALES.CUSTOMERS',type:'table'},{qualifiedName:'SALES.ORDERS',type:'table'}]}}));
  await page.route(`**/api/connections/${id}/activate`,async(route)=>{activated=route.request().postDataJSON();await route.fulfill({status:409,json:{error:'connection_write_capable_unconfirmed'}});});
  await page.getByRole('link',{name:/Connectors/}).click();
  await page.locator('.page-heading').getByRole('button',{name:/Add connector/}).click();
@@ -140,14 +141,73 @@ test('connector_test_gives_a_specific_reason_and_a_write_capable_login_needs_con
  await expect(page.getByText('The role is an administrative role.',{exact:false})).toBeVisible();
  expect(await fill('Cancel')).toBe('rgb(255, 255, 255)');
  await page.getByRole('button',{name:'Connect anyway'}).click();
+ // The scope step lists the catalog (bug: it showed one unticked box that nothing read, and profiled everything).
+ await expect(page.getByRole('radiogroup',{name:'Scope for SALES'})).toBeVisible();
+ await expect(page.locator('.scope-step__totals')).toHaveText('3 to profile · 0 list only · 0 excluded');
+ await page.getByRole('radiogroup',{name:'Scope for SALES'}).getByRole('radio',{name:'List only'}).click();
+ await page.getByRole('button',{name:/SALES/}).click();
+ await page.getByRole('radiogroup',{name:'Scope for SALES.ORDERS'}).getByRole('radio',{name:'Profile and query'}).click();
+ await expect(page.locator('.scope-step__totals')).toHaveText('2 to profile · 1 list only · 0 excluded');
  await page.getByRole('button',{name:'Start profiling'}).click();
- await expect.poll(()=>activated).toEqual({scope:[],connectAnyway:true});
+ await expect.poll(()=>activated).toEqual({scope:[{qualifiedName:'SALES.CUSTOMERS',objectType:'table',scopeMode:'list_only'}],connectAnyway:true});
  await page.keyboard.press('Escape');
  // The connector card shows the choice.
  await page.route('**/api/connections',async(route)=>{if(route.request().method()!=='GET')return route.fallback();const response=await route.fetch();const body=await response.json() as {connections:Array<Record<string,unknown>>};
   await route.fulfill({response,json:{...body,connections:[{connectionId:id,connectorType:'snowflake',status:'active',displayName:'Harbor cloud',agentId:'00000000-0000-4000-8000-000000000076',lastJobState:'COMPLETED',lastJobAt:new Date().toISOString(),writeCapableLogin:'administrative_role'},...body.connections]}});});
  await page.reload();
  await expect(page.locator('.connector-card-status').getByText('Write-capable login',{exact:true}).first()).toBeVisible();
+});
+
+test('scope_step_never_profiles_what_is_not_chosen',async({page})=>{
+ // The add flow's scope step: excluding everything connects and lists names only, never "Start profiling".
+ await signIn(page,'phase1-profile@synthetic.example');
+ const id='00000000-0000-4000-8000-000000000077';
+ let activated:unknown=null;
+ await page.route('**/api/connections',async(route)=>{if(route.request().method()==='POST')await route.fulfill({status:201,json:{connectionId:id,status:'draft',connectorType:'postgres',sourceName:'Keystone'}});else await route.fallback();});
+ await page.route(`**/api/connections/${id}/test`,route=>route.fulfill({status:200,json:{ok:true,capabilities:['discover','profile'],readOnly:true}}));
+ await page.route(`**/api/connections/${id}/catalog`,route=>route.fulfill({status:200,json:{objects:[{qualifiedName:'public.encounters',type:'table'},{qualifiedName:'public.patients',type:'table'},{qualifiedName:'public.v_census',type:'view'}]}}));
+ await page.route(`**/api/connections/${id}/activate`,async(route)=>{activated=route.request().postDataJSON();await route.fulfill({status:409,json:{error:'connection_retired'}});});
+ await page.getByRole('link',{name:/Connectors/}).click();
+ await page.locator('.page-heading').getByRole('button',{name:/Add connector/}).click();
+ await page.getByLabel('Connection name').fill('Keystone');
+ for(const [label,value] of [['Host','127.0.0.1'],['Port','5432'],['Database','keystone'],['Username','reader'],['Password','not-a-real-password']] as const)await page.getByLabel(label,{exact:true}).fill(value);
+ await page.getByRole('button',{name:'Test connection'}).click();
+ await expect(page.getByRole('heading',{name:'Choose scope'})).toBeVisible();
+ await expect(page.getByText('2 tables · 1 view',{exact:true})).toBeVisible();
+ await expect(page.getByRole('checkbox')).toHaveCount(0);
+ await page.getByRole('radiogroup',{name:'Scope for public'}).getByRole('radio',{name:'Exclude'}).click();
+ await expect(page.getByRole('button',{name:'Start profiling'})).toHaveCount(0);
+ await page.getByRole('button',{name:'Connect and list names only'}).click();
+ await expect.poll(()=>(activated as {scope?:unknown[]}|null)?.scope?.length).toBe(3);
+ expect((activated as {scope:Array<{scopeMode:string}>}).scope.every(rule=>rule.scopeMode==='exclude')).toBe(true);
+});
+
+test('connector_card_refreshes_a_queued_profile_and_always_offers_run_profile_now',async({page})=>{
+ // Finding 2: the card read the job list once and kept showing "Profile queued" after the profile completed.
+ await signIn(page,'phase1-profile@synthetic.example');
+ const id='00000000-0000-4000-8000-000000000078';
+ let state='QUEUED';
+ await page.route('**/api/connections',async(route)=>{if(route.request().method()!=='GET')return route.fallback();const response=await route.fetch();const body=await response.json() as {connections:Array<Record<string,unknown>>};
+  const at=new Date().toISOString();
+  await route.fulfill({response,json:{...body,connections:[{connectionId:id,connectorType:'snowflake',status:'active',displayName:'Harbor cloud',agentId:'00000000-0000-4000-8000-000000000079',lastJobState:state,lastJobAt:at,lastCompletedAt:state==='QUEUED'?null:at},...body.connections]}});});
+ await page.getByRole('link',{name:/Connectors/}).click();
+ const card=page.locator('article').filter({hasText:'Harbor cloud'});
+ await expect(card).toContainText('Profile queued');
+ await expect(card.getByRole('button',{name:'Run profile now'})).toBeVisible();
+ state='COMPLETED';
+ await expect(card).toContainText('Profiled',{timeout:15_000});
+ await expect(card).toContainText('Last profile: completed');
+ await expect(card.getByRole('button',{name:'Run profile now'})).toBeVisible();
+ // A nightly run skipped on a suspended warehouse says so, with the last completed profile.
+ state='CANCELLED';
+ await page.route('**/api/connections',async(route)=>{if(route.request().method()!=='GET')return route.fallback();const response=await route.fetch();const body=await response.json() as {connections:Array<Record<string,unknown>>};
+  await route.fulfill({response,json:{...body,connections:[{connectionId:id,connectorType:'snowflake',status:'active',displayName:'Harbor cloud',agentId:'00000000-0000-4000-8000-000000000079',lastJobState:'CANCELLED',lastJobFailure:'source_warehouse_suspended',lastJobAt:new Date().toISOString(),lastCompletedAt:'2026-11-30T10:43:00Z'},...body.connections]}});});
+ await page.getByRole('link',{name:/Home/}).first().click();
+ await page.getByRole('link',{name:/Connectors/}).click();
+ await expect(card).toContainText('Skipped: warehouse suspended');
+ await expect(card).toContainText('the warehouse was suspended or stopped');
+ await expect(card).toContainText('Last completed profile: 30 Nov');
+ await expect(card.getByRole('button',{name:'Run profile now'})).toBeVisible();
 });
 
 test('empty_home_never_starts_an_answer_or_returns_fixture_data',async({page})=>{

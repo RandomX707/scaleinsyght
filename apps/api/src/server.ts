@@ -29,7 +29,7 @@ const DICTIONARY_SQL=`SELECT dataset.asset_id,dataset.qualified_name,
         COALESCE(jsonb_agg(jsonb_build_object('name',field.qualified_name,'label',fp.display_name,'dataType',fp.data_type,'nullable',fp.is_nullable,'tags',fp.sensitivity_tags,'tagEvidence',fp.sensitivity_evidence,'nullRate',fp.null_rate,'distinctCount',fp.distinct_count,'description',dd.description)) FILTER (WHERE field.asset_id IS NOT NULL),'[]'::jsonb) AS fields
        FROM graph.assets dataset LEFT JOIN graph.relationships r ON r.tenant_id=dataset.tenant_id AND r.from_asset_id=dataset.asset_id AND r.relationship_type='CONTAINS'
        LEFT JOIN graph.assets field ON field.tenant_id=r.tenant_id AND field.asset_id=r.to_asset_id
-       LEFT JOIN LATERAL (SELECT data_type,is_nullable,sensitivity_tags,null_rate,distinct_count,display_name,sensitivity_evidence FROM profiler.field_profiles p WHERE p.tenant_id=field.tenant_id AND p.asset_id=field.asset_id ORDER BY profile_version DESC LIMIT 1) fp ON true
+       LEFT JOIN LATERAL (SELECT data_type,is_nullable,sensitivity_tags,null_rate,CASE WHEN distinct_from_sample THEN NULL ELSE distinct_count END AS distinct_count,display_name,sensitivity_evidence FROM profiler.field_profiles p WHERE p.tenant_id=field.tenant_id AND p.asset_id=field.asset_id ORDER BY profile_version DESC LIMIT 1) fp ON true
        LEFT JOIN graph.dictionary_descriptions dd ON dd.tenant_id=dataset.tenant_id AND dd.source_id=dataset.source_id AND dd.table_name=dataset.qualified_name AND dd.column_name=split_part(field.qualified_name,'.',array_length(string_to_array(field.qualified_name,'.'),1))
        WHERE dataset.tenant_id=$1 AND dataset.source_id=$2 AND dataset.asset_type='dataset' AND dataset.active=true
        GROUP BY dataset.asset_id,dataset.qualified_name ORDER BY dataset.qualified_name`;
@@ -1201,6 +1201,7 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
     const result=await withTenant(options.pool,current.tenantId,async(client)=>client.query(
       `SELECT c.connection_id,c.connector_type,c.status,c.source_ref,c.display_name,c.connector_agent_id,c.dbt_import,c.write_capable_reason,w.display_name AS warehouse_name,
         lj.state AS last_job_state,lj.updated_at AS last_job_at,lj.failure_code AS last_job_failure,lj.failed_count AS last_job_failed,lj.limited_count AS last_job_limited,
+        (SELECT max(d.updated_at) FROM profiler.jobs d WHERE d.tenant_id=c.tenant_id AND d.connection_id=c.connection_id AND d.state IN ('COMPLETED','PARTIAL')) AS last_completed_at,
         CASE WHEN c.connector_type='tableau' THEN (SELECT jsonb_build_object('importedAt',e.captured_at,'datasources',(e.safe_metadata->>'datasources')::int,'worksheets',(e.safe_metadata->>'worksheets')::int)
           FROM graph.evidence e WHERE e.tenant_id=c.tenant_id AND e.evidence_type='tableau_workbook' AND e.safe_metadata->>'connection_id'=c.connection_id::text ORDER BY e.captured_at DESC LIMIT 1) END AS tableau_import
        FROM registry.connections c LEFT JOIN registry.connections w ON w.tenant_id=c.tenant_id AND c.source_ref='warehouse:'||w.connection_id::text
@@ -1213,7 +1214,7 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
       displayName:row.display_name,
       status:row.status,
       agentId:row.connector_agent_id,
-      lastJobState:row.last_job_state,lastJobAt:row.last_job_at,lastJobFailure:row.last_job_failure,lastJobFailed:row.last_job_failed,lastJobLimited:row.last_job_limited,
+      lastJobState:row.last_job_state,lastJobAt:row.last_job_at,lastJobFailure:row.last_job_failure,lastJobFailed:row.last_job_failed,lastJobLimited:row.last_job_limited,lastCompletedAt:row.last_completed_at,
       dbtImport:row.dbt_import,warehouseName:row.warehouse_name,tableauImport:row.tableau_import??null,
     }))});
   });
@@ -1348,6 +1349,20 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
     const draft=await withTenant(options.pool,current.tenantId,async(client)=>client.query<{status:string}>('SELECT status FROM registry.connections WHERE tenant_id=$1 AND connection_id=$2',[current.tenantId,request.params.connectionId]));
     if(draft.rows[0]?.status!=='draft')return reply.code(404).send({error:'connection_draft_not_found'});
     try{return reply.send(await (await connectorForConnection(current.tenantId,request.params.connectionId)).test());}catch(error){return testFailed(error,reply,request.params.connectionId);}
+  });
+  // The add flow's scope step: the source's catalog (names and types only, read from the information schema; nothing is
+  // profiled, sampled or stored) so the person chooses what to profile before activation.
+  app.get<{Params:{connectionId:string}}>('/api/connections/:connectionId/catalog',async(request,reply)=>{
+    const current=await authenticatedSession(request);if(!current)return reply.code(401).send({error:'unauthorized'});
+    if(!/^[0-9a-f-]{36}$/i.test(request.params.connectionId))return reply.code(404).send({error:'connection_not_found'});
+    const row=(await withTenant(options.pool,current.tenantId,client=>client.query<{status:string;connector_type:string}>('SELECT status,connector_type FROM registry.connections WHERE tenant_id=$1 AND connection_id=$2',[current.tenantId,request.params.connectionId]))).rows[0];
+    if(!row||!['draft','active'].includes(row.status)||!['postgres','sql_server','snowflake','databricks','excel'].includes(row.connector_type))return reply.code(404).send({error:'connection_not_found'});
+    try{
+      const found=await (await connectorForConnection(current.tenantId,request.params.connectionId)).discover({mode:'profile'});
+      const objects=[...found.objects.map(object=>({qualifiedName:object.qualifiedName,type:object.type})),...found.listOnlyObjects,...found.excludedObjects]
+        .sort((a,b)=>a.qualifiedName.localeCompare(b.qualifiedName));
+      return reply.send({objects});
+    }catch(error){return testFailed(error,reply,request.params.connectionId);}
   });
   // Decision 57: activation creates the connection and its agent, queues the discovery profile and returns at once. The
   // profile runs in the worker; the Profile page shows its progress. A repeated or concurrent activation (a double click,

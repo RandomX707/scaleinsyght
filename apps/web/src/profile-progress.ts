@@ -89,14 +89,25 @@ export function failureCopy(job: ProfileJob): string {
 }
 
 /** The connector card's profile status and whether a profile can be started now. */
-export function profileStatus(last: { state: string | null; at?: string | null; failure?: string | null; failed?: number | null; limited?: number | null }) {
-  const when = last.at ? new Date(last.at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+/**
+ * The connector card's status. The badge is the latest job; the line always names the last completed profile, so a
+ * queued, running or skipped run never hides it. A nightly run skipped because the warehouse was suspended or stopped
+ * (decision 73) says so with its reason. "Run profile now" is always offered: with a job already open, the API returns
+ * that job instead of queuing another.
+ */
+export function profileStatus(last: { state: string | null; at?: string | null; failure?: string | null; failed?: number | null; limited?: number | null; completedAt?: string | null }) {
+  const format = (at: string | null | undefined) => (at ? new Date(at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '');
+  const when = format(last.at);
+  const completed = last.completedAt ? `Last completed profile: ${format(last.completedAt)}` : 'No completed profile yet';
   switch (last.state) {
-    case 'QUEUED': return { badge: 'Profile queued', tone: 'warn' as const, line: 'Last profile: waiting to start', canRun: false };
-    case 'RUNNING': return { badge: 'Profiling', tone: 'warn' as const, line: 'Last profile: running now', canRun: false };
+    case 'QUEUED': return { badge: 'Profile queued', tone: 'warn' as const, line: `Profile waiting to start. ${completed}`, canRun: true };
+    case 'RUNNING': return { badge: 'Profiling', tone: 'warn' as const, line: `Profile running now. ${completed}`, canRun: true };
     case 'COMPLETED': return { badge: 'Profiled', tone: 'primary' as const, line: `Last profile: completed ${when}`.trim() + (Number(last.failed ?? 0) || Number(last.limited ?? 0) ? ', with notes' : ''), canRun: true };
-    case 'FAILED': return { badge: 'Profile failed', tone: 'bad' as const, line: `Last profile: failed ${when}`.trim(), canRun: true };
+    case 'FAILED': return { badge: 'Profile failed', tone: 'bad' as const, line: `Last profile: failed ${when}. ${completed}`.replace(/ \./, '.'), canRun: true };
     case 'PARTIAL': return { badge: 'Profiled with gaps', tone: 'warn' as const, line: `Last profile: relationships not mapped ${when}`.trim(), canRun: true };
-    default: return { badge: 'Profile needed', tone: 'warn' as const, line: 'Last profile: not run yet', canRun: true };
+    case 'CANCELLED':
+      if (last.failure === 'source_warehouse_suspended') return { badge: 'Skipped: warehouse suspended', tone: 'warn' as const, line: `Nightly run skipped ${when}: the warehouse was suspended or stopped, and Controls does not allow the nightly run to resume it. ${completed}`.replace(/ \./, '.').replace('skipped :', 'skipped:'), canRun: true };
+      return { badge: 'Profile stopped', tone: 'warn' as const, line: `Last profile: stopped ${when}. ${completed}`.replace(/ \./, '.'), canRun: true };
+    default: return { badge: 'Profile needed', tone: 'warn' as const, line: last.completedAt ? completed : 'Last profile: not run yet', canRun: true };
   }
 }
