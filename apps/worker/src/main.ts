@@ -1,3 +1,4 @@
+import { executeCrossSourceStep } from './cross-source-step.js';
 import { nameSingleGroup } from './group-answer.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { config } from 'dotenv';
@@ -7,7 +8,7 @@ import { Pool } from 'pg';
 import { withRunTenant } from '@scaleinsyght/db';
 import { claimNextStep, completeStep, failStep, type StepClaim } from '@scaleinsyght/runner';
 import { planLiveQuestion, type PlanningSource } from '@scaleinsyght/api/live-planner';
-import { createAnalyticPlan, startAnalyticRun, MINIMUM_ANALYTIC_CELL_SIZE, finalizeAnalyticRun, roundForModel, summarizeGroups } from '@scaleinsyght/analytic';
+import { createAnalyticPlan, createCrossSourceAnalyticPlan, startAnalyticRun, MINIMUM_ANALYTIC_CELL_SIZE, finalizeAnalyticRun, roundForModel, summarizeGroups } from '@scaleinsyght/analytic';
 import type { AnalyticPlan } from '@scaleinsyght/contracts';
 import { connectionConnectTimeout, connectionQueryTimeout, createExcelConnector, createPostgresConnector, createSqlServerConnector, decryptConnectionSecret, type ReadOnlyConnector } from '@scaleinsyght/connectors';
 import { EncryptedArtifactStore, artifactVolumePath } from '@scaleinsyght/artifacts';
@@ -61,6 +62,13 @@ async function processPlanning(claim: StepClaim): Promise<boolean> {
       [claim.tenantId,request.sources.map(source=>source.source_id),request.principal_id])).rowCount);
     if (allowed !== request.sources.length) throw new Error('principal_not_entitled');
     const planned = await planLiveQuestion(pool,claim.tenantId,request.question,request.sources,request.context,request.principal_id);
+    if(planned.kind==='cross_source'){
+      const [left,right]=planned.sources.map(source=>({sourceId:source.source_id,agentId:source.agent_id,groupId:source.group_id,groupVersion:source.group_version}));
+      const plan=await createCrossSourceAnalyticPlan({runId:claim.runId,question:request.question,join:planned.join,sources:[left!,right!]});
+      await startAnalyticRun(pool,{tenantId:claim.tenantId,principalId:request.principal_id,conversationId:request.conversation_id,
+        plan,planningClaim:claim,plannerProvenance:planned.provenance});
+      return true;
+    }
     if (planned.kind === 'planned') {
       attempts = planned.provenance.typedPlan.attempts;
       const plan = await createAnalyticPlan({runId:claim.runId,question:request.question,queryIntents:planned.intents,
@@ -146,6 +154,10 @@ while(!stopping){
    try{
     const plan=task.plan;const step=plan.steps[task.order-1];
     if(!step||step.step_id!==claim.stepId)throw new Error('worker_plan_step_mismatch');
+    if(plan.combine.some(combine=>combine.cross_source_join)){
+      await executeCrossSourceStep(pool,claim,plan,task.principalId);
+      continue;
+    }
     // The step's agent must still be active, allowed this capability, and bound to an active connection (decision 52).
     const agent=await checkStepAgent(pool,{runId:claim.runId,stepId:claim.stepId,sourceId:step.source_id});
     if(!agent.ok)throw new Error(agent.reason);
@@ -236,7 +248,7 @@ while(!stopping){
    }catch(error){
     if(error instanceof OutOfScopeError){await failStep(pool,claim,{reasonCode:'object_out_of_scope',objects:error.objects});}else{
     const sourceReason = sourceErrorCode(error);
-    const reason=sourceReason==='source_timeout'||sourceReason==='source_query_timeout'?'source_timeout':error instanceof Error&&error.message==='policy_revoked'?'authorization_revoked'
+    const reason=error instanceof Error&&/^cross_source_[a-z_]+$/.test(error.message)?error.message:sourceReason==='source_timeout'||sourceReason==='source_query_timeout'?'source_timeout':error instanceof Error&&error.message==='policy_revoked'?'authorization_revoked'
       :error instanceof Error&&['agent_not_found','agent_not_active','agent_capability_missing','connection_not_active'].includes(error.message)?error.message:'source_query_executor_unavailable';
     await failStep(pool,claim,{reasonCode:reason});}
    }

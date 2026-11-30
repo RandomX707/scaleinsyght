@@ -43,7 +43,7 @@ export function crossSourceResponseSchema(catalog: PlannerCatalog, candidates: r
       assertion_id:literal([candidate.assertion_id]),
       kind:literal(['inner','left']),
       metric:literal(['right_totals','matched_left_keys','unmatched_left']),
-      snapshot:literal(['current','historical']),
+      snapshot:literal(['current','historical']),retain_left_count:{type:'boolean'},
       left_group:nullable(fields(candidate.left)),right_group:nullable(fields(candidate.right)),right_amount:nullable(fields(candidate.right)),
     };
     return {type:'object',additionalProperties:false,properties,required:Object.keys(properties)};
@@ -51,15 +51,18 @@ export function crossSourceResponseSchema(catalog: PlannerCatalog, candidates: r
 }
 
 const limits: CrossSourceJoin['limits'] = {
-  input_rows:50000,input_bytes:8*1024*1024,groups:50000,intermediate_rows:100000,cells:1000,memory_mib:256,attempt_ms:30000,
+  input_rows:250000,input_bytes:48*1024*1024,groups:250000,intermediate_rows:500000,cells:1000,memory_mib:768,attempt_ms:25000,
 };
 
 export function decodeCrossSourceJoin(raw: unknown, declaration: PlanDeclaration, catalog: PlannerCatalog, candidates: readonly CrossSourceCandidate[]): CrossSourceJoin {
   if (typeof raw!=='object'||raw===null||Array.isArray(raw)) throw new Error('cross_source_invalid_plan');
   const request=raw as Record<string,unknown>;
   const fields=['assertion_id','kind','metric','snapshot','left_group','right_group','right_amount'];
-  if (Object.keys(request).length!==fields.length || fields.some(field=>!Object.hasOwn(request,field))) throw new Error('cross_source_invalid_plan');
+  if (Object.keys(request).some(field=>!fields.includes(field)&&field!=='retain_left_count') ||
+      fields.some(field=>!Object.hasOwn(request,field)) ||
+      (request.retain_left_count!==undefined && typeof request.retain_left_count!=='boolean')) throw new Error('cross_source_invalid_plan');
   if (request.snapshot==='historical') throw new Error('cross_source_historical_snapshot_unsupported');
+  if (declaration.conditions.length) throw new Error('cross_source_filters_unsupported');
   if (request.snapshot!=='current') throw new Error('cross_source_invalid_plan');
   const matching=eligible(catalog,candidates).filter(item=>item.assertion_id===request.assertion_id);
   if (matching.length!==1) throw new Error('cross_source_join_unasserted');
@@ -86,10 +89,10 @@ export function decodeCrossSourceJoin(raw: unknown, declaration: PlanDeclaration
     version:1,kind:request.kind,metric:request.metric,left:link(candidate.left),right:link(candidate.right),
     key_type:candidate.key_type,assertion_id:candidate.assertion_id,confidence:candidate.confidence,
     probable:candidate.verification==='unverified',left_group:request.left_group,right_group:request.right_group,
-    right_amount:request.right_amount,limits,
+    right_amount:request.right_amount,retain_left_count:request.retain_left_count===true,limits,
   });
 }
 
 export function describeCrossSourceJoin(join:CrossSourceJoin):string {
-  return `${join.kind} join on ${join.left.column} and ${join.right.column} using ${join.probable?'a probable':'a verified'} SAME_AS assertion ${join.assertion_id}${join.probable&&join.confidence!==null?` (confidence ${join.confidence})`:''}`;
+  return `${join.metric}${join.retain_left_count?' and an independent left count':''}, ${join.kind} join on ${join.left.column} and ${join.right.column} using ${join.probable?'a probable':'a verified'} SAME_AS assertion ${join.assertion_id}${join.probable&&join.confidence!==null?` (confidence ${join.confidence})`:''}`;
 }

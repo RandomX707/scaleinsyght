@@ -99,13 +99,21 @@ export async function finalizeAnalyticRun(pool: Pool, runId: string, compose?: (
     if (states.rows.some((step) => ['PENDING','CLAIMED','RUNNING'].includes(step.state))) return 'WAITING';
     const resultRows = await client.query<{ result: StructuredResult }>('SELECT r.result FROM runs.analytic_results r JOIN runs.steps s ON s.tenant_id=r.tenant_id AND s.run_id=r.run_id AND s.step_id=r.step_id WHERE r.tenant_id=$1 AND r.run_id=$2 ORDER BY s.step_order,r.step_id', [stored.tenant_id, runId]);
     const partial = states.rows.some((step) => step.state !== 'SUCCEEDED');
-    const nothingSucceeded = states.rows.length > 0 && states.rows.every((step) => step.state !== 'SUCCEEDED');
+    const cross = plan.combine.find(combine=>combine.cross_source_join);
+    if(cross)compose=undefined;
+    const nothingSucceeded = states.rows.length > 0 && states.rows.every((step) => step.state !== 'SUCCEEDED') && !resultRows.rows.length;
     const refusals = nothingSucceeded ? (await client.query<{ payload: { reason_codes?: string[]; objects?: string[] } }>(
       "SELECT safe_payload AS payload FROM runs.events WHERE tenant_id=$1 AND run_id=$2 AND event_type='step_failed' ORDER BY sequence", [stored.tenant_id, runId])).rows.map((row) => row.payload) : [];
     const results = resultRows.rows.map((row) => row.result);
     const answer: StructuredAnswer = results.length ? collateGroupResults(results) : {
       metric: 'unavailable', bySource: [], claims: [], evidence: [], trust: { groupCount: 0, sourceCount: 0, joins: [] },
     };
+    if(cross && results.length && !partial) {
+      const joined = answer.bySource[0]!;
+      joined.value=null;
+      answer.bySource.push({sourceId:cross.cross_source_join!.right.source_id,connectorType:'cross_source',value:null});
+      answer.trust={sourceCount:2,groupCount:cross.level==='group'?1:2,joins:[cross.level]};
+    }
     let compositionFailed=false;let failureReason:string|undefined;
     if (answer.bySource.some(source => !source.lineage && (source.withheld || source.categoryNotFound || source.value === 0 && !source.rows))) {
       answer.claims = answer.bySource.map((source, index) => {

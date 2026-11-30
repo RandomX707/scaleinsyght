@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { canTransitionRun, type RunEvent, type RunState } from '@scaleinsyght/contracts';
+import { AnalyticPlanSchema, canTransitionRun, hashPlan, type RunEvent, type RunState } from '@scaleinsyght/contracts';
 import { withRunTenant, withTenant } from '@scaleinsyght/db';
 import type { Pool, PoolClient } from 'pg';
 
@@ -118,7 +118,7 @@ export async function completeStep(pool:Pool,claim:StepClaim,input:{resultRef:st
   });
 }
 
-export async function failStep(pool:Pool,claim:StepClaim,input:{reasonCode:string;objects?:string[]}):Promise<boolean>{
+export async function failStep(pool:Pool,claim:StepClaim,input:{reasonCode:string;objects?:string[];sourceReadTimes?:{left?:string;right?:string}|undefined;analyticResult?:object}):Promise<boolean>{
   if(!/^[a-z][a-z0-9_]{0,63}$/.test(input.reasonCode))throw new Error('invalid_reason_code');
   // Object names (metadata, never values) a step was refused for, for example tables excluded in Controls.
   const objects=(input.objects??[]).filter(name=>/^[A-Za-z0-9_$. ()-]{1,300}$/.test(name)).slice(0,20);
@@ -127,7 +127,13 @@ export async function failStep(pool:Pool,claim:StepClaim,input:{reasonCode:strin
       WHERE tenant_id=$1 AND run_id=$2 AND step_id=$3 AND state IN ('CLAIMED','RUNNING') AND lease_owner=$4 AND fencing_token=$5 AND lease_expires_at>clock_timestamp()`,
       [stored.tenant_id,claim.runId,claim.stepId,claim.workerId,claim.fencingToken]);
     if(!changed.rowCount)return false;
-    await appendEvent(client,claim.runId,'step_failed',{step_id:claim.stepId,attempt:claim.attempt,fencing_token:claim.fencingToken,reason_codes:[input.reasonCode],...(objects.length?{objects}:{})},claim.stepId,claim.fencingToken);
+    const sourceReadTimes = Object.fromEntries(Object.entries(input.sourceReadTimes ?? {}).filter(([side,time]) =>
+      ['left','right'].includes(side) && typeof time==='string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(time)));
+    if(input.analyticResult){
+      await client.query('INSERT INTO runs.analytic_results(tenant_id,run_id,step_id,result) VALUES($1,$2,$3,$4::jsonb)',
+        [stored.tenant_id,claim.runId,claim.stepId,JSON.stringify(input.analyticResult)]);
+    }
+    await appendEvent(client,claim.runId,'step_failed',{step_id:claim.stepId,attempt:claim.attempt,fencing_token:claim.fencingToken,reason_codes:[input.reasonCode],...(Object.keys(sourceReadTimes).length?{source_read_times:sourceReadTimes}:{}),...(objects.length?{objects}:{})},claim.stepId,claim.fencingToken);
     const analytic=await client.query('SELECT 1 FROM runs.analytic_plans WHERE tenant_id=$1 AND run_id=$2',[stored.tenant_id,claim.runId]);
     if(analytic.rowCount){
       const remaining=await client.query<{count:string}>("SELECT count(*)::text AS count FROM runs.steps WHERE tenant_id=$1 AND run_id=$2 AND state IN ('PENDING','CLAIMED','RUNNING')",[stored.tenant_id,claim.runId]);
@@ -177,9 +183,28 @@ export async function retryPartialRun(pool:Pool,input:{tenantId:string;parentRun
     }
     const failed=await client.query<{step_order:number;capability_id:string;capability_version:number;agent_id:string;source_group_id:string|null;source_group_version:number|null}>(
       `SELECT step_order,capability_id,capability_version,agent_id,source_group_id,source_group_version FROM runs.steps WHERE run_id=$1 AND state IN ('FAILED','BLOCKED') ORDER BY step_order`,[input.parentRunId]);
+    const storedPlan=await client.query<{plan:unknown}>(
+      'SELECT plan FROM runs.analytic_plans WHERE run_id=$1',[input.parentRunId]);
+    const parentPlan=AnalyticPlanSchema.safeParse(storedPlan.rows[0]?.plan);
+    const plan=parentPlan.success&&parentPlan.data.combine.some(item=>item.cross_source_join)?parentPlan.data:undefined;
+    const stepIds=new Map(plan?.steps.map(step=>[step.step_id,randomUUID()]));
+    const idempotencyKeys=new Map(plan?.steps.map(step=>[step.step_id,randomUUID()]));
+    if(plan){
+      if(failed.rows.length!==1)throw new Error('cross_source_retry_anchor_missing');
+      const childPlan=AnalyticPlanSchema.parse({...plan,plan_id:randomUUID(),run_id:childRunId,
+        steps:plan.steps.map(step=>({...step,step_id:stepIds.get(step.step_id),idempotency_key:idempotencyKeys.get(step.step_id)})),
+        combine:plan.combine.map(item=>({...item,inputs:item.inputs.map(id=>stepIds.get(id))})),
+      });
+      childPlan.plan_hash=await hashPlan({...childPlan,plan_hash:''});
+      await client.query('UPDATE runs.runs SET plan_id=$2 WHERE run_id=$1',[childRunId,childPlan.plan_id]);
+      await client.query('INSERT INTO runs.analytic_plans(tenant_id,run_id,plan,plan_hash) VALUES($1,$2,$3::jsonb,$4)',
+        [input.tenantId,childRunId,JSON.stringify(childPlan),childPlan.plan_hash]);
+    }
     for(const step of failed.rows){
-      await client.query(`INSERT INTO runs.steps(tenant_id,run_id,step_order,capability_id,capability_version,agent_id,state,idempotency_key,reused_from_run_id,source_group_id,source_group_version)
-        VALUES($1,$2,$3,$4,$5,$6,'PENDING',$7,$8,$9,$10)`,[input.tenantId,childRunId,step.step_order,step.capability_id,step.capability_version,step.agent_id,randomUUID(),input.parentRunId,step.source_group_id,step.source_group_version]);
+      const anchor=plan?.combine.find(item=>item.cross_source_join)?.inputs[0];
+      await client.query(`INSERT INTO runs.steps(tenant_id,run_id,step_order,capability_id,capability_version,agent_id,state,idempotency_key,reused_from_run_id,source_group_id,source_group_version,step_id)
+        VALUES($1,$2,$3,$4,$5,$6,'PENDING',$7,$8,$9,$10,$11)`,[input.tenantId,childRunId,step.step_order,step.capability_id,step.capability_version,step.agent_id,
+        (anchor&&idempotencyKeys.get(anchor))||randomUUID(),input.parentRunId,step.source_group_id,step.source_group_version,(anchor&&stepIds.get(anchor))||randomUUID()]);
     }
   });
   return {runId:childRunId};
