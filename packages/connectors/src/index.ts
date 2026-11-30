@@ -1,3 +1,5 @@
+import type { JoinGroup, JoinProjection } from './join-source.js';
+export type { JoinGroup, JoinProjection } from './join-source.js';
 export { connectionConnectTimeout, connectionQueryTimeout } from './limits.js';
 import type { ControlsPolicy } from './scope.js';
 export { objectScope, columnScope, type ControlsPolicy } from './scope.js';
@@ -133,6 +135,8 @@ export interface ReadOnlyConnector {
    * they are fingerprinted and discarded, never stored, logged or sent to a model (non-negotiable 6). Returns null
    * when the column has more than limit distinct values. */
   distinctValues?(qualifiedName:string,column:string,limit:number,options?:{sample?:boolean}):Promise<string[]|null>;
+  /** For use only by the authorized, ephemeral cross-source compute reader. */
+  readJoinInput?(input: JoinProjection, signal: AbortSignal, scope?: ConnectorScope): AsyncIterable<JoinGroup>;
   executeQueryIntent?(intent:unknown,includeCellSize?:boolean):Promise<{sql:string;rows:Array<Record<string,unknown>>}>;
   /** Original text of a column (for example a workbook header) when it differs from its SQL identifier. */
   categoryValues?(table: string, column: string): Promise<{sql: string; values: string[]} | undefined>;

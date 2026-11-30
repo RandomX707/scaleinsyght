@@ -1,4 +1,5 @@
 import { groupTableKeys } from './postgres.js';
+import { compileJoinProjection, projectionGroup, type JoinedProjectionRow, type JoinProjection } from './join-source.js';
 import { columnScope, objectScope } from './scope.js';
 import { CATALOG_ROW_LIMIT, sourceTimeouts, withSourceDeadline, type SourceTimeoutOptions } from './limits.js';
 import { inIdSample, sqlServerIdSampleCondition } from './id-sample.js';
@@ -54,7 +55,7 @@ export class SqlServerConnector implements ReadOnlyConnector {
     this.name = input.name ?? 'SQL Server source';
   }
 
-  private async request() {
+  private async connectedPool() {
     const pool = this.pool;
     if (!pool.connected) {
       const opening = pool.connect();
@@ -71,7 +72,11 @@ export class SqlServerConnector implements ReadOnlyConnector {
       }
       if (this.pool !== pool) throw new Error('source_unreachable');
     }
-    const request = pool.request();
+    return pool;
+  }
+
+  private async request() {
+    const request = (await this.connectedPool()).request();
     const query = request.query.bind(request);
     return {
       input(name: string, typeOrValue: unknown, ...values: unknown[]) {
@@ -246,6 +251,34 @@ export class SqlServerConnector implements ReadOnlyConnector {
       if (references.length > this.maxCatalogRows) throw new Error('sqlserver_connector_result_limit_exceeded');
     }
     return withSkippedChecks(references, skippedChecks, timedOutChecks);
+  }
+
+  async *readJoinInput(input: JoinProjection, signal: AbortSignal, scope?: ConnectorScope) {
+    signal.throwIfAborted();
+    const object = this.objects.get(input.table);
+    if (!object) throw new Error('asset_not_found');
+    const columns = new Set((await this.columns(object)).map(column => column.column_name));
+    const statement = compileJoinProjection(input, `${quote(object.schema_name)}.${quote(object.object_name)}`,
+      columns, object.object_type === 'V' ? 'view' : 'table', scope, 'sql_server');
+    const request = (await this.connectedPool()).request();
+    signal.throwIfAborted();
+    const rows = request.toReadableStream({ highWaterMark: 128 });
+    const stop = () => { request.cancel(); rows.destroy(); };
+    signal.addEventListener('abort', stop, { once: true });
+    const query = withSourceDeadline(request.query(statement), this.timeouts.query, 'source_query_timeout', () => request.cancel())
+      .catch(error => { rows.destroy(error as Error); return error; });
+    try {
+      for await (const row of rows) {
+        signal.throwIfAborted();
+        yield projectionGroup(row as JoinedProjectionRow, input.inputRows);
+      }
+      const error = await query;
+      signal.throwIfAborted();
+      if (error instanceof Error) throw error;
+    } finally {
+      signal.removeEventListener('abort', stop);
+      stop();
+    }
   }
 
   /** Distinct values for the ID agent; with sample, only values the consistent rule keeps (decision 61), selected in SQL. */

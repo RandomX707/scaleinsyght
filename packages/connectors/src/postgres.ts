@@ -1,3 +1,4 @@
+import { compileJoinProjection, projectionGroup, type JoinedProjectionRow, type JoinProjection } from './join-source.js';
 import { columnScope, objectScope } from './scope.js';
 import { CATALOG_ROW_LIMIT, sourceTimeouts, type SourceTimeoutOptions } from './limits.js';
 import { inIdSample, postgresIdSampleCondition } from './id-sample.js';
@@ -294,6 +295,41 @@ export class PostgresConnector implements ReadOnlyConnector {
     const result=await this.query<{v:string}>(`SELECT DISTINCT ${ref}::text AS v FROM ${quoteIdentifier(table.schema_name)}.${quoteIdentifier(table.table_name)} WHERE ${ref} IS NOT NULL${options.sample?` AND ${postgresIdSampleCondition(`${ref}::text`)}`:''} LIMIT $1`,[limit+1]);
     if(result.rows.length>limit)return null;
     return (options.sample?result.rows.filter(row=>inIdSample(row.v)):result.rows).map(row=>row.v);
+  }
+
+  async *readJoinInput(input: JoinProjection, signal: AbortSignal, scope?: ConnectorScope) {
+    signal.throwIfAborted();
+    const table = this.current.get(input.table);
+    if (!table) throw new Error('asset_not_found');
+    const columns = new Set((await this.columns(table)).map(column => column.column_name));
+    const statement = compileJoinProjection(input, `${quoteIdentifier(table.schema_name)}.${quoteIdentifier(table.table_name)}`,
+      columns, table.table_type === 'VIEW' ? 'view' : 'table', scope, 'postgres');
+    signal.throwIfAborted();
+    const client = await this.pool.connect();
+    let released = false;
+    const discard = () => { if (!released) { released = true; client.release(true); } };
+    signal.addEventListener('abort', discard, { once: true });
+    try {
+      signal.throwIfAborted();
+      await client.query('BEGIN READ ONLY');
+      await client.query(`DECLARE join_input NO SCROLL CURSOR FOR ${statement}`);
+      for (;;) {
+        const page = await client.query<JoinedProjectionRow>('FETCH FORWARD 1024 FROM join_input');
+        for (const row of page.rows) {
+          signal.throwIfAborted();
+          yield projectionGroup(row, input.inputRows);
+        }
+        if (page.rows.length < 1024) break;
+      }
+      await client.query('COMMIT');
+      if (!released) { released = true; client.release(); }
+    } catch (error) {
+      if (isClientTimeout(error)) throw postgresClientTimeout(error);
+      throw error;
+    } finally {
+      signal.removeEventListener('abort', discard);
+      discard();
+    }
   }
 
   async viewDefinitions():Promise<Array<{qualifiedName:string;schema:string;definition:string|null}>>{
