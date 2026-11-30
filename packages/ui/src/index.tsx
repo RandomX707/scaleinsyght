@@ -1,7 +1,7 @@
 import React, { type ButtonHTMLAttributes, type HTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react';
 import './components.css';
 import logoUrl from './assets/insyght-logo.png';
-import poweredByUrl from './assets/scalehealthtech-logo.png';
+import poweredByUrl from './assets/scalehealthtech-logo-wordmark.png';
 
 export { prototypeTokens } from './tokens.js';
 export { answerTitle, listNames, plural, runProgressLabel, runStatusLabel } from './run-status.js';

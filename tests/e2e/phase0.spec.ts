@@ -22,6 +22,10 @@ test('phase0_login_without_a_tenant_link_uses_the_workspace_field',async({page,b
  // The next visit to /login remembers the workspace.
  await page.context().clearCookies();await page.goto('/login');
  await expect(page.getByLabel('Workspace')).toHaveValue(workspaceForTestEmail('phase0-login@synthetic.example'));
+ // The Powered by pill carries the official logo with its wordmark (600x120), not the 71x96 mark-only cut-out.
+ const poweredBy=page.getByRole('img',{name:'ScaleHealthTech'});
+ await expect.poll(()=>poweredBy.evaluate(image=>(image as HTMLImageElement).naturalWidth)).toBeGreaterThanOrEqual(600);
+ expect(await poweredBy.evaluate(image=>{const {width,height}=image.getBoundingClientRect();return width/height;})).toBeGreaterThan(4);
  // The UI report pair (CLAUDE.md 12): the app's login beside the prototype's, both at 1440x900.
  mkdirSync('docs/acceptance/phase0/prototype',{recursive:true});
  await page.setViewportSize({width:1440,height:900});await page.screenshot({path:'docs/acceptance/phase0/login.png'});
