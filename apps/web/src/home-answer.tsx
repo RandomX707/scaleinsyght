@@ -151,6 +151,10 @@ export function refusalCopy(reason: string | undefined, objects: string[] | unde
         alternative: { label: 'Try a count or a breakdown', kind: 'ask', question: 'How many records are there, by one column?' } };
     case 'model_budget_exhausted': case 'daily_budget_exceeded':
       return { title: 'Daily budget reached', explanation: 'Today\'s model budget for your workspace or for you is used up, so this question was not planned.', alternative: null };
+    case 'cross_source_filter_unsupported':
+      return { title:'Cross-source filter unavailable', explanation:'A condition could not be applied to one source before the join.', alternative:null };
+    case 'cross_source_filter_column_not_allowed':
+      return { title:'Cross-source filter column unavailable', explanation:'A condition needs a declared, unprotected field on one of the joined tables.', alternative:null };
     case 'cross_source_many_to_many':
       return { title:'Many-to-many join refused', explanation:'Both sources have multiple groups for a shared key. Joining them could multiply the reported totals.', alternative:null };
     case 'cross_source_historical_snapshot_unsupported':

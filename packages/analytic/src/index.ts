@@ -173,7 +173,8 @@ export async function validateAnalyticPlan(pool: Pool, input: { tenantId: string
       const proof = assertion.rows[0];
       if (!proof || join.probable !== (proof.verification==='unverified') ||
         join.confidence !== (proof.confidence_score===null ? null : Number(proof.confidence_score))) throw new Error('cross_source_join_unasserted');
-      for (const [endpoint, paths] of [[join.left,[join.left_group]], [join.right,[join.right_group,join.right_amount]]] as const) {
+      for (const [endpoint, paths] of [[join.left,[join.left_group,...(join.filters??[]).filter(filter=>filter.side==='left').map(filter=>filter.column)]],
+        [join.right,[join.right_group,join.right_amount,...(join.filters??[]).filter(filter=>filter.side==='right').map(filter=>filter.column)]]] as const) {
         const projections = [...new Set(paths.filter((path):path is string=>path!==null))];
         if (!projections.length) continue;
         const projected = await client.query(

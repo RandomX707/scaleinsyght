@@ -53,6 +53,20 @@ describe('contract 3 cross-source planner replay', () => {
     expect(AnalyticPlanSchema.safeParse({...plan,combine:[{...plan.combine[0],inputs:[...references].reverse()}]}).success).toBe(false);
   });
 
+  it('routes explicitly declared predicates to the correct source and refuses undeclared or protected columns', () => {
+    const declaration={...replay.declaration,conditions:['public.encounters.department equals "Cardiology"', 'dbo.charges.amount >= 10']};
+    expect(decode({...replay,declaration}).filters).toEqual([
+      {side:'left',column:'public.encounters.department',operator:'eq',value:'Cardiology'},
+      {side:'right',column:'dbo.charges.amount',operator:'gte',value:10},
+    ]);
+    expect(()=>decode({...replay,declaration:{...declaration,conditions:['public.encounters.id > 7']}}))
+      .toThrow('cross_source_filter_column_not_allowed');
+    expect(()=>decode({...replay,declaration:{...declaration,conditions:['dbo.charges.amount >= 10 or true']}}))
+      .toThrow('cross_source_filter_unsupported');
+    expect(()=>decode({...replay,declaration:{...declaration,conditions:['At least one matching completed charge']}}))
+      .toThrow('cross_source_filter_unsupported');
+  });
+
   it('rejects stale, forged and ambiguous assertions', () => {
     expect(()=>decode(replay,[{...assertion,current:false}])).toThrow('cross_source_join_unasserted');
     expect(()=>decode(replay,[{...assertion,review_status:'disputed'}])).toThrow('cross_source_join_unasserted');
