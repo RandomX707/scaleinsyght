@@ -61,14 +61,21 @@ export async function planLiveQuestion(pool:Pool, tenantId:string, question:stri
        FROM graph.assertions a JOIN graph.relationships r USING(tenant_id,relationship_id)
        JOIN graph.assets l ON l.tenant_id=r.tenant_id AND l.asset_id=r.from_asset_id
        JOIN graph.assets rr ON rr.tenant_id=r.tenant_id AND rr.asset_id=r.to_asset_id
+       -- Identifier fields only (the ID agent's active fields on both sides).
+       JOIN graph.id_fields il ON il.tenant_id=l.tenant_id AND il.asset_id=l.asset_id AND il.active
+       JOIN graph.id_fields ir ON ir.tenant_id=rr.tenant_id AND ir.asset_id=rr.asset_id AND ir.active
        WHERE a.tenant_id=$1 AND a.valid_to IS NULL AND a.review_status IN ('accepted','unreviewed')
          AND l.active AND rr.active AND l.asset_type='field' AND rr.asset_type='field' AND r.relationship_type='SAME_AS'
          AND l.source_id=ANY($2::uuid[]) AND rr.source_id=ANY($2::uuid[]) AND l.source_id<>rr.source_id
        -- Ties are broken by the two columns' names, which are stable; assertion ids are random per tenant, so ordering by
        -- them gave each run a different candidate order (and request), which could never replay.
-       ORDER BY a.confidence_score DESC NULLS LAST, l.qualified_name, rr.qualified_name, a.assertion_id LIMIT 8`,
+       ORDER BY a.confidence_score DESC NULLS LAST, LEAST(l.qualified_name,rr.qualified_name), GREATEST(l.qualified_name,rr.qualified_name), a.assertion_id LIMIT 8`,
       [tenantId,candidates.filter(source=>['postgres','sql_server'].includes(source.connector_type)).map(source=>source.source_id).length===candidates.length
         ? candidates.map(source=>source.source_id) : []])).rows)
+      // K21: every pair oriented by the question's source order (left is the earlier source) and listed by its columns,
+      // so the same graph always gives the same planner request.
+      .then(rows=>rows.map(row=>row.left.source_index<=row.right.source_index?row:{...row,left:row.right,right:row.left})
+        .sort((a,b)=>a.left.column.localeCompare(b.left.column)||a.right.column.localeCompare(b.right.column)))
     : undefined;
   const schema=plannerSchema(catalog,plannerJoins,lineageExtras,crossCandidates);
   const normalize = (text:string) => normalizeCatalogMentions(text,catalog,catalog.flatMap(source=>[source.name,...(source.type==='sql_server'?['SQL Server']:[])]));

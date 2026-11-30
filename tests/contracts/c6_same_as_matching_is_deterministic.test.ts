@@ -1,0 +1,90 @@
+import { afterAll, describe, expect, it } from 'vitest';
+import { config } from 'dotenv';
+import { randomUUID } from 'node:crypto';
+import { Pool } from 'pg';
+import { withTenant } from '@scaleinsyght/db';
+import { activateConnection } from '@scaleinsyght/registry';
+import { matchTenantIdentifiers, runProfile, whenProfilesFinished } from '@scaleinsyght/profiler';
+import { hashPassword } from '@scaleinsyght/api/server';
+import { createPostgresConnector, type ReadOnlyConnector } from '@scaleinsyght/connectors';
+
+// K21: SAME_AS matches decided which cross-source candidates the planner was offered, and they differed between runs
+// (different pairs, sometimes flipped), so cross-source requests could never replay. Matching now runs over every
+// connection once the tenant's profiles have finished, chooses each field's best match from both sides with ties broken
+// by name, and stores each pair in one direction. The same sources profiled twice, in opposite orders, give an
+// identical SAME_AS list.
+config({ path: '.env' });
+const url = (key: 'DATABASE_URL' | 'DATABASE_URL_MIGRATE') => { const value = process.env[key]; if (!value) throw new Error(`${key} is required; contract tests are never skipped`); const parsed = new URL(value); parsed.pathname = `/${process.env.SI_TEST_DATABASE ?? 'si_test'}`; return parsed.toString(); };
+const appPool = new Pool({ connectionString: url('DATABASE_URL') });
+const migratePool = new Pool({ connectionString: url('DATABASE_URL_MIGRATE') });
+const tag = randomUUID().replaceAll('-', '').slice(0, 8);
+// Two systems holding the same identifiers in two tables each: orders.encounter_id is a subset of encounters.encounter_id,
+// so every field has two cross-source fields it fully overlaps, and which one is "best" depends on whose side is asked
+// (the case that made the matches differ between runs).
+const systems = [`sa_${tag}`, `sb_${tag}`];
+/** The real PostgreSQL connector, seeing only one schema (one "system"). */
+const only = (schema: string): ReadOnlyConnector => {
+  const real = createPostgresConnector({ connectionString: url('DATABASE_URL_MIGRATE'), statementTimeoutMs: 10_000 });
+  return new Proxy(real, { get: (target, key) => {
+    if (key === 'discover') return async (input: Parameters<ReadOnlyConnector['discover']>[0]) => {
+      const found = await target.discover(input); const mine = found.objects.filter((object) => object.qualifiedName.startsWith(`${schema}.`));
+      return { ...found, objects: mine, unchangedObjects: [], listOnlyObjects: [], excludedObjects: [], inaccessibleObjects: [], coverage: { listed: mine.length, accessible: mine.length, inaccessible: 0 } };
+    };
+    if (key === 'structuralReferences' || key === 'viewDefinitions' || key === 'routines') return async () => [];
+    const value = Reflect.get(target, key, target) as unknown; return typeof value === 'function' ? value.bind(target) : value;
+  } }) as ReadOnlyConnector;
+};
+
+async function profileAll(order: 'forward' | 'reverse'): Promise<{ tenantId: string; list: string[] }> {
+  const tenantId = `same-as-${order}-${randomUUID()}`;
+  const userId = await withTenant(migratePool, tenantId, async (db) => {
+    await db.query('INSERT INTO core.tenants(tenant_id,name) VALUES($1,$1)', [tenantId]);
+    return (await db.query<{ user_id: string }>('INSERT INTO core.users(tenant_id,email,password_hash) VALUES($1,$2,$3) RETURNING user_id', [tenantId, `${tenantId}@synthetic.example`, hashPassword('synthetic-password')])).rows[0]!.user_id;
+  });
+  for (const schema of order === 'forward' ? systems : [...systems].reverse()) {
+    const { connectionId } = await activateConnection(appPool, { tenantId, principalId: userId, connectorType: 'postgres' });
+    // Matching runs after every profile here (no profile job is open), so earlier matches are made against a partly
+    // profiled tenant and must be replaced by the same final list whatever the order.
+    await runProfile(appPool, { tenantId, connectionId, connector: only(schema), jobType: 'discovery' });
+  }
+  return { tenantId, list: await sameAsList(tenantId) };
+}
+const sameAsList = (tenantId: string) => withTenant(migratePool, tenantId, async (db) => (await db.query<{ pair: string }>(
+  `SELECT f.qualified_name||' -> '||t.qualified_name AS pair FROM graph.relationships r JOIN graph.assertions a ON a.tenant_id=r.tenant_id AND a.relationship_id=r.relationship_id AND a.valid_to IS NULL
+   JOIN graph.assets f ON f.tenant_id=r.tenant_id AND f.asset_id=r.from_asset_id JOIN graph.assets t ON t.tenant_id=r.tenant_id AND t.asset_id=r.to_asset_id
+   WHERE r.tenant_id=$1 AND r.relationship_type='SAME_AS' ORDER BY 1`, [tenantId])).rows.map((row) => row.pair));
+
+describe('contract 6 deterministic SAME_AS matching (K21)', () => {
+  afterAll(async () => { for (const schema of systems) await migratePool.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`); await appPool.end(); await migratePool.end(); });
+
+  it('c6_profiling_the_same_sources_twice_gives_an_identical_same_as_list', async () => {
+    process.env.ARTIFACT_MASTER_KEY ??= Buffer.alloc(32, 9).toString('base64');
+    for (const schema of systems) await migratePool.query(`CREATE SCHEMA ${schema};
+      CREATE TABLE ${schema}.encounters(encounter_id text NOT NULL); COMMENT ON COLUMN ${schema}.encounters.encounter_id IS 'sensitivity:identifier';
+      INSERT INTO ${schema}.encounters SELECT 'E' || lpad(n::text, 5, '0') FROM generate_series(1, 500) n;
+      CREATE TABLE ${schema}.orders(encounter_id text NOT NULL); COMMENT ON COLUMN ${schema}.orders.encounter_id IS 'sensitivity:identifier';
+      INSERT INTO ${schema}.orders SELECT 'E' || lpad((1 + n % 400)::text, 5, '0') FROM generate_series(1, 1200) n;
+      ANALYZE ${schema}.encounters; ANALYZE ${schema}.orders;`);
+    const forward = await profileAll('forward');
+    const reverse = await profileAll('reverse');
+    // Each field's closest match is its same-named twin in the other system, chosen from both sides alike.
+    expect(forward.list).toEqual([`${systems[0]}.encounters.encounter_id -> ${systems[1]}.encounters.encounter_id`, `${systems[0]}.orders.encounter_id -> ${systems[1]}.orders.encounter_id`]);
+    expect(reverse.list).toEqual(forward.list);
+    // Each pair in one canonical direction: from the field whose qualified name sorts first.
+    for (const pair of forward.list) { const [from, to] = pair.split(' -> ') as [string, string]; expect(from <= to, pair).toBe(true); }
+    // Matching again changes nothing: the same pairs, and no new assertion.
+    const count = async (tenantId: string) => withTenant(migratePool, tenantId, async (db) => Number((await db.query<{ n: string }>("SELECT count(*)::text AS n FROM graph.assertions a JOIN graph.relationships r USING(tenant_id,relationship_id) WHERE a.tenant_id=$1 AND r.relationship_type='SAME_AS'", [tenantId])).rows[0]!.n));
+    const before = await count(forward.tenantId);
+    await matchTenantIdentifiers(appPool, forward.tenantId);
+    expect(await sameAsList(forward.tenantId)).toEqual(forward.list);
+    expect(await count(forward.tenantId)).toBe(before);
+  }, 180_000);
+
+  it('c6_matching_waits_while_another_profile_of_the_tenant_is_open', async () => {
+    const { tenantId } = await profileAll('forward');
+    const connection = (await withTenant(migratePool, tenantId, (db) => db.query<{ connection_id: string }>("SELECT connection_id FROM registry.connections WHERE tenant_id=$1 AND status='active' LIMIT 1", [tenantId]))).rows[0]!.connection_id;
+    const job = (await withTenant(migratePool, tenantId, (db) => db.query<{ job_id: string }>("INSERT INTO profiler.jobs(tenant_id,connection_id,job_type,state) VALUES($1,$2,'discovery','RUNNING') RETURNING job_id", [tenantId, connection]))).rows[0]!.job_id;
+    expect(await whenProfilesFinished(appPool, tenantId)).toBeNull();
+    expect(await whenProfilesFinished(appPool, tenantId, job)).toMatchObject({ matches: expect.any(Number) });
+  }, 180_000);
+});

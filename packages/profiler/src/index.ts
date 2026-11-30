@@ -4,7 +4,7 @@ import { EncryptedArtifactStore, type StoredArtifact } from '@scaleinsyght/artif
 import { objectScope, type ControlsPolicy, type ConnectorScope, type DiscoveryResult, type ObjectProfile, type ReadOnlyConnector, type ScopeMode, type SkippedReference, type TableKeys } from '@scaleinsyght/connectors';
 import { withTenant } from '@scaleinsyght/db';
 import { queueNewObjectReview } from './controls.js';
-import { runIdAgent } from './id-agent.js';
+import { runIdAgent, whenProfilesFinished } from './id-agent.js';
 import { captureDefinitions } from './definitions.js';
 export { analyseDefinition, captureDefinitions, classifyCatalogReferences, type DefinitionCatalog } from './definitions.js';
 import { readProfileState, recordFindings } from './findings.js';
@@ -412,6 +412,9 @@ export async function runProfile(
   const ids = await runIdAgent(pool, { ...input, unchangedTables: new Set(discovery.unchangedObjects.map((object) => object.qualifiedName)),
     onTimeout: object => recordSkips([{ kind: 'identifier', object, reason: 'source_query_timeout' }]), ...(scope?{scope}:{}), ...(masterKey ? { masterKey } : {}),
     ...(job ? { onProgress: (done: number, planned: number) => reportDiscovery(pool, job, { idDone: done, idPlanned: planned }) } : {}) });
+  // Matching across connections waits for the tenant's other profiles (K21); runNextDiscovery runs it again once this
+  // job is finished, so the last profile to finish always matches.
+  if (ids) ids.matches = (await whenProfilesFinished(pool, input.tenantId, job?.jobId))?.matches ?? 0;
   const findings: number = await recordFindings(pool, { tenantId: input.tenantId, connectionId: input.connectionId, jobId, before, inventory:new Set([...discovery.objects,...discovery.unchangedObjects,...discovery.excludedObjects,...discovery.listOnlyObjects,...discovery.inaccessibleObjects].map(object=>object.qualifiedName)), checked: discovery.objects.length + discovery.unchangedObjects.length, scannedObjects: new Set(profiles.map(({ object }) => object.qualifiedName)) });
   if (input.jobType === 'nightly' && findings > 0) {
     const summary = { listed: discovery.coverage.listed, profiled: profiles.length, unchanged: discovery.unchanged, findings };
@@ -690,7 +693,7 @@ export async function retireConnection(
   if (store) await Promise.all(artifactIds.map((artifactId) => store.remove(input.tenantId, artifactId)));
 }
 
-export { runIdAgent, formatPattern, ID_FINGERPRINT_LIMIT } from './id-agent.js';
+export { runIdAgent, matchTenantIdentifiers, whenProfilesFinished, formatPattern, ID_FINGERPRINT_LIMIT } from './id-agent.js';
 export { DESCRIPTION_LIMITS, descriptionBatches, descriptionSubjects, describeInput, describeRequest, draftModelDescriptions, inputHash, validDraft, type DescribeCall, type DescribeRequest, type DescriptionSubject } from './descriptions.js';
 export { isObjectError, sourceErrorCode } from './source-errors.js';
 export { COPY_SIMILARITY, detectCopies, normaliseRoutine, routineSimilarity } from './copies.js';
@@ -720,6 +723,7 @@ export async function runNextDiscovery(pool: Pool, connectorFor: (tenantId: stri
   try {
     connector = await connectorFor(job.tenantId, job.connectionId);
     await runProfile(pool, { tenantId: job.tenantId, connectionId: job.connectionId, connector, jobType: job.jobType ?? 'discovery', job, beat });
+    await matchWhenLast(pool, job.tenantId);
     if (afterProfile) {
       try { await afterProfile(job.tenantId, job.connectionId); }
       catch (error) { console.error(`After-profile step failed for connection ${job.connectionId}: ${error instanceof Error && /^[\w:-]{1,80}$/.test(error.message) ? error.message : 'after_profile_failed'}`); }
@@ -731,10 +735,17 @@ export async function runNextDiscovery(pool: Pool, connectorFor: (tenantId: stri
     // Decision 73: a nightly run that found the warehouse suspended (and may not resume it) is a skip, not a failure.
     if (code === 'source_warehouse_suspended') { await finishDiscovery(pool, job, { state: 'CANCELLED', failureCode: code }); return true; }
     await finishDiscovery(pool, job, { state: stored.rows[0]?.phase === 'relationships' ? 'PARTIAL' : 'FAILED', failureCode: code });
+    await matchWhenLast(pool, job.tenantId);
     // The reason code and connection only: driver messages can carry host or user names.
     console.error(`Profile (${job.jobType ?? 'discovery'}) failed for connection ${job.connectionId} (tenant ${job.tenantId}): ${code}`);
   } finally { beat.stop(); await connector?.close?.(); }
   return true;
+}
+
+/** After a job is finished: if it was the tenant's last open profile, match identifiers across connections. Never fails the job. */
+async function matchWhenLast(pool: Pool, tenantId: string): Promise<void> {
+  try { await whenProfilesFinished(pool, tenantId); }
+  catch (error) { console.error(`ID matching failed for tenant ${tenantId}: ${error instanceof Error && /^[\w:-]{1,80}$/.test(error.message) ? error.message : 'id_matching_failed'}`); }
 }
 
 async function notifyUsers(client: PoolClient, tenantId: string, connectionId: string, jobId: string, type: 'discovery' | 'nightly', summary: Record<string, number>): Promise<void> {

@@ -104,7 +104,8 @@ describe('contract 2 agents at execution time', () => {
     const runs = await withTenant(migrate, tenantId, (db) => db.query<{ connection_id: string; safe_payload: Record<string, unknown> }>(
       "SELECT e.connection_id,e.safe_payload FROM registry.events e JOIN registry.agents a ON a.tenant_id=e.tenant_id AND a.agent_id=e.agent_id WHERE e.tenant_id=$1 AND e.event_type='agent_run' AND a.agent_type='id'", [tenantId]));
     expect(runs.rows).toHaveLength(1);
-    expect(runs.rows[0]).toMatchObject({ connection_id: connection.connectionId, safe_payload: { action: 'detect_and_match' } });
+    // Detection and fingerprinting per connection; matching across connections is logged as its own run (K21).
+    expect(runs.rows[0]).toMatchObject({ connection_id: connection.connectionId, safe_payload: { action: 'detect' } });
   });
 
   it('c2_id_trace_runs_are_logged_against_the_id_trace_agent_without_values', async () => {
