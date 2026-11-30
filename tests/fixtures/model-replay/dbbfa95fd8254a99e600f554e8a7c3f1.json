@@ -1,0 +1,25 @@
+{
+ "hash": "dbbfa95fd8254a99e600f554e8a7c3f1",
+ "recordedAt": "2026-11-30T16:56:24.575Z",
+ "model": "gpt-6.2-sol",
+ "purpose": "answer",
+ "request": {
+  "max_completion_tokens": 400,
+  "messages": [
+   {
+    "content": "Answer only from the disclosed metadata. Do not infer hidden row values. If metadata is insufficient, say so.",
+    "role": "system"
+   },
+   {
+    "content": "{\"question\":\"Write one concise answer to the exact user question using the disclosed aggregate statistics. Include a result value. Use each executed query and its disclosed filters to interpret its statistic. Group labels appear in the results table and chart below your sentence, so name no group labels. For grouped results, summarise them: give the highest and lowest values and the spread between them, using the disclosed highest, lowest and spread statistics. If difference_between_sources is disclosed you may state it. If tie statistics are disclosed, state each tie, for example '<string>', using the question'<string>'s source field. Do not invent facts. Question: Which two [redacted] in the Operations workbook have the smallest counts? Include counts, breaking ties alphabetically.\",\"metadata\":{\"structural\":{\"sources\":[{\"source\":\"Operations workbook\",\"connector_type\":\"excel\",\"executed_query\":\"SELECT \\\"charge_type\\\"::text AS group_value,count(*)::text AS value,count(*) AS cell_size FROM \\\"main\\\".\\\"Charges\\\" GROUP BY \\\"charge_type\\\" ORDER BY (count(*)::text)::numeric ASC,\\\"charge_type\\\" ASC LIMIT 2\",\"filters\":[],\"column_labels\":{\"amount\":\"Amount\",\"status\":\"Status\",\"visit_id\":\"Visit ID\",\"charge_id\":\"Charge ID\",\"charged_on\":\"Charged On\",\"department\":\"Department\",\"patient_id\":\"Patient ID\",\"charge_type\":\"Charge Type\"}}]},\"statistical\":{\"source_1_aggregate_count\":2,\"source_1_aggregate_1\":131,\"source_1_aggregate_2\":148,\"source_1_group_count\":2,\"source_1_highest\":148,\"source_1_lowest\":131,\"source_1_spread\":17}},\"identifier_fingerprints\":[]}",
+    "role": "user"
+   }
+  ],
+  "model": "gpt-6.2-sol"
+ },
+ "response": {
+  "content": "The two least common charge types in the Operations workbook had counts of 131 and 148, a spread of 17.",
+  "promptTokens": 380,
+  "completionTokens": 28
+ }
+}

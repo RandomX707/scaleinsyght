@@ -1,0 +1,25 @@
+{
+ "hash": "0631301854495a432573acc5b194ed13",
+ "recordedAt": "2026-11-30T16:55:01.324Z",
+ "model": "gpt-6.2-sol",
+ "purpose": "answer",
+ "request": {
+  "max_completion_tokens": 400,
+  "messages": [
+   {
+    "content": "Answer only from the disclosed metadata. Do not infer hidden row values. If metadata is insufficient, say so.",
+    "role": "system"
+   },
+   {
+    "content": "{\"question\":\"Write one concise answer to the exact user question using the disclosed aggregate statistics. Include a result value. Use each executed query and its disclosed filters to interpret its statistic. Group labels appear in the results table and chart below your sentence, so name no group labels. For grouped results, summarise them: give the highest and lowest values and the spread between them, using the disclosed highest, lowest and spread statistics. If difference_between_sources is disclosed you may state it. If tie statistics are disclosed, state each tie, for example '<string>', using the question'<string>'s source field. Do not invent facts. Question: Count encounters admitted from January 1 through June 30, 2025 in the PostgreSQL testbed.\",\"metadata\":{\"structural\":{\"sources\":[{\"source\":\"PostgreSQL testbed\",\"connector_type\":\"postgres\",\"executed_query\":\"SELECT count(*)::text AS value,count(*) AS cell_size FROM \\\"public\\\".\\\"encounters\\\" WHERE \\\"admitted_at\\\" >= $1 AND \\\"admitted_at\\\" < $2\",\"filters\":[{\"table\":\"public.encounters\",\"column\":\"admitted_at\",\"operator\":\"gte\",\"calendar_boundary\":\"2025-01-01\"}]}]},\"statistical\":{\"source_1_aggregate_count\":1,\"source_1_aggregate_1\":400}},\"identifier_fingerprints\":[]}",
+    "role": "user"
+   }
+  ],
+  "model": "gpt-6.2-sol"
+ },
+ "response": {
+  "content": "The query returned 400 encounters with admissions on or after January 1, 2025, but its upper cutoff was not disclosed, so the count through June 30 cannot be confirmed.",
+  "promptTokens": 307,
+  "completionTokens": 41
+ }
+}

@@ -1,0 +1,25 @@
+{
+ "hash": "776c707298ccfc86b7140b28fdddcde9",
+ "recordedAt": "2026-11-30T16:56:12.609Z",
+ "model": "gpt-6.2-sol",
+ "purpose": "answer",
+ "request": {
+  "max_completion_tokens": 400,
+  "messages": [
+   {
+    "content": "Answer only from the disclosed metadata. Do not infer hidden row values. If metadata is insufficient, say so.",
+    "role": "system"
+   },
+   {
+    "content": "{\"question\":\"Write one concise answer to the exact user question using the disclosed aggregate statistics. Include a result value. Use each executed query and its disclosed filters to interpret its statistic. Group labels appear in the results table and chart below your sentence, so name no group labels. For grouped results, summarise them: give the highest and lowest values and the spread between them, using the disclosed highest, lowest and spread statistics. If difference_between_sources is disclosed you may state it. If tie statistics are disclosed, state each tie, for example '<string>', using the question'<string>'s source field. Do not invent facts. Question: Show the two department IDs with the fewest encounters in the SQL Server testbed, with their counts.\",\"metadata\":{\"structural\":{\"sources\":[{\"source\":\"SQL Server testbed\",\"connector_type\":\"sql_server\",\"executed_query\":\"SELECT TOP (2) CAST(r.[department_name] AS nvarchar(4000)) AS group_value,CAST(r.[department_id] AS nvarchar(4000)) AS group_key,COUNT_BIG(*) AS value,COUNT_BIG(*) AS cell_size FROM [dbo].[encounters] l JOIN [dbo].[departments] r ON l.[department_id]=r.[department_id] GROUP BY r.[department_name],r.[department_id] ORDER BY value ASC,r.[department_id] ASC\",\"filters\":[]}]},\"statistical\":{\"source_1_aggregate_count\":2,\"source_1_aggregate_1\":14,\"source_1_aggregate_2\":15,\"source_1_group_count\":2,\"source_1_highest\":15,\"source_1_lowest\":14,\"source_1_spread\":1}},\"identifier_fingerprints\":[]}",
+    "role": "user"
+   }
+  ],
+  "model": "gpt-6.2-sol"
+ },
+ "response": {
+  "content": "In the SQL Server testbed, the two departments with the fewest encounters had 14 (lowest) and 15 (highest of the two), a spread of 1 encounter.",
+  "promptTokens": 383,
+  "completionTokens": 40
+ }
+}

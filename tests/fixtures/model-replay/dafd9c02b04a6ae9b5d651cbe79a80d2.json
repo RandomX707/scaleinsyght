@@ -1,0 +1,25 @@
+{
+ "hash": "dafd9c02b04a6ae9b5d651cbe79a80d2",
+ "recordedAt": "2026-11-30T16:55:11.398Z",
+ "model": "gpt-6.2-sol",
+ "purpose": "answer",
+ "request": {
+  "max_completion_tokens": 400,
+  "messages": [
+   {
+    "content": "Answer only from the disclosed metadata. Do not infer hidden row values. If metadata is insufficient, say so.",
+    "role": "system"
+   },
+   {
+    "content": "{\"question\":\"Write one concise answer to the exact user question using the disclosed aggregate statistics. Include a result value. Use each executed query and its disclosed filters to interpret its statistic. Group labels appear in the results table and chart below your sentence, so name no group labels. For grouped results, summarise them: give the highest and lowest values and the spread between them, using the disclosed highest, lowest and spread statistics. If difference_between_sources is disclosed you may state it. If tie statistics are disclosed, state each tie, for example '<string>', using the question'<string>'s source field. Do not invent facts. Question: How many orders were placed in calendar year 2025 in the SQL Server testbed?\",\"metadata\":{\"structural\":{\"sources\":[{\"source\":\"SQL Server testbed\",\"connector_type\":\"sql_server\",\"executed_query\":\"SELECT TOP (1) COUNT_BIG(*) AS value,COUNT_BIG(*) AS cell_size FROM [dbo].[orders] WHERE [ordered_at] >= @filterValue AND [ordered_at] < @upperExclusive\",\"filters\":[{\"table\":\"dbo.orders\",\"column\":\"ordered_at\",\"operator\":\"gte\",\"calendar_boundary\":\"2025-01-01\"}]}]},\"statistical\":{\"source_1_aggregate_count\":1,\"source_1_aggregate_1\":884}},\"identifier_fingerprints\":[]}",
+    "role": "user"
+   }
+  ],
+  "model": "gpt-6.2-sol"
+ },
+ "response": {
+  "content": "The SQL Server testbed query counted 884 orders from January 1, 2025, up to an undisclosed cutoff, so the calendar-year 2025 total cannot be confirmed.",
+  "promptTokens": 305,
+  "completionTokens": 66
+ }
+}

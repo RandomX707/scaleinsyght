@@ -1,0 +1,25 @@
+{
+ "hash": "7aeb60deab8c3b6347f42cb4c7997542",
+ "recordedAt": "2026-11-30T17:03:19.702Z",
+ "model": "gpt-6.2-sol",
+ "purpose": "answer",
+ "request": {
+  "max_completion_tokens": 400,
+  "messages": [
+   {
+    "content": "Answer only from the disclosed metadata. Do not infer hidden row values. If metadata is insufficient, say so.",
+    "role": "system"
+   },
+   {
+    "content": "{\"question\":\"Write one concise answer to the exact user question using the disclosed aggregate statistics. Include a result value. Use each executed query and its disclosed filters to interpret its statistic. Group labels appear in the results table and chart below your sentence, so name no group labels. For grouped results, summarise them: give the highest and lowest values and the spread between them, using the disclosed highest, lowest and spread statistics. If difference_between_sources is disclosed you may state it. If tie statistics are disclosed, state each tie, for example '<string>', using the question'<string>'s source field. Do not invent facts. Question: Which three departments have the most encounters in the PostgreSQL testbed? Give the department names and counts.\",\"metadata\":{\"structural\":{\"sources\":[{\"source\":\"PostgreSQL testbed\",\"connector_type\":\"postgres\",\"executed_query\":\"SELECT r.\\\"department_name\\\"::text AS group_value,r.\\\"department_id\\\"::text AS group_key,count(*)::text AS value,count(*) AS cell_size FROM \\\"public\\\".\\\"encounters\\\" l JOIN \\\"public\\\".\\\"departments\\\" r ON l.\\\"department_id\\\"=r.\\\"department_id\\\" GROUP BY r.\\\"department_name\\\",r.\\\"department_id\\\" ORDER BY (count(*)::text)::numeric DESC,r.\\\"department_id\\\" ASC LIMIT 3\",\"filters\":[]}]},\"statistical\":{\"source_1_aggregate_count\":3,\"source_1_aggregate_1\":401,\"source_1_aggregate_2\":201,\"source_1_aggregate_3\":192,\"source_1_group_count\":3,\"source_1_highest\":401,\"source_1_lowest\":192,\"source_1_spread\":209}},\"identifier_fingerprints\":[]}",
+    "role": "user"
+   }
+  ],
+  "model": "gpt-6.2-sol"
+ },
+ "response": {
+  "content": "The three departments with the most encounters in the PostgreSQL testbed had 401, 201, and 192 encounters, a spread of 209 between the highest and lowest; their names are not disclosed in the metadata.",
+  "promptTokens": 386,
+  "completionTokens": 48
+ }
+}
