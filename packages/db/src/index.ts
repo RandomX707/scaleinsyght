@@ -1,12 +1,16 @@
+import { assertAllowedDatabase } from './database-allowlist.js';
 import { Pool, type PoolClient, type PoolConfig } from 'pg';
 
 export { Pool };
 export type { PoolClient };
 export type DatabaseUrlKey = 'DATABASE_URL' | 'DATABASE_URL_WORKER' | 'DATABASE_URL_MIGRATE';
 
+export { ALLOWED_DATABASE, MAINTENANCE_DATABASE, assertAllowedDatabase, databaseNameOf } from './database-allowlist.js';
+
 export function databaseUrl(key: DatabaseUrlKey): string {
   const value = process.env[key];
   if (!value) throw new Error(`${key} is required; set it in .env before starting the application or tests`);
+  assertAllowedDatabase(value);
   return value;
 }
 
