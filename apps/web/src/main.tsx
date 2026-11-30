@@ -31,7 +31,7 @@ import { profileProgress, profileStatus, type ProfileJob } from './profile-progr
 
 type Usage = { period?: { from: string; to: string }; active_users: number; active_connectors: { by_type: Record<string, number> }; allowance?: { users: number | null; connectors: number }; model_usage:{input_tokens:number;output_tokens:number;cost_usd:number;daily_cost_cap_usd:number|null;daily_user_cost_cap_usd:number|null;today_cost_usd:number;today_user_cost_usd:number|null} };
 type NavGroups = { workspace: boolean; platform: boolean; recent: boolean };
-type Connection = { connectionId: string; connectorType: string; displayName: string; status: string; agentId: string | null; lastJobState: string | null; lastJobAt?: string | null; lastJobFailure?: string | null; lastJobFailed?: number | null; lastJobLimited?: number | null; warehouseName?: string | null; dbtImport?: {importedAt:string;models:number;tests:number} | null; tableauImport?: {importedAt:string;datasources:number;worksheets:number} | null; writeCapableLogin?: string | null };
+type Connection = { connectionId: string; connectorType: string; displayName: string; status: string; agentId: string | null; lastJobState: string | null; lastJobAt?: string | null; lastJobFailure?: string | null; lastJobFailed?: number | null; lastJobLimited?: number | null; lastCompletedAt?: string | null; warehouseName?: string | null; dbtImport?: {importedAt:string;models:number;tests:number} | null; tableauImport?: {importedAt:string;datasources:number;worksheets:number} | null; writeCapableLogin?: string | null };
 type Notification = NotificationItem;
 type GraphReport = { asset_id: string; name: string; tool: string | null; safe_path: string | null; lineage_assertions: number; built_on: string[]; lineage: { status: 'none' | 'gap' | 'probable' | 'complete'; gaps: number; probable: number } };
 type ErRelationship = { relationship_type: string; granularity: string; from_name: string; to_name: string; from_label?: string; to_label?: string; evidence_method: string; review_status: string; verification: string; confidence_score:number|null; explanation:string|null; evidence_ids:string[]; low_confidence?:boolean };
@@ -202,6 +202,12 @@ function loadGroups(): NavGroups {
 }
 
 function ConnectorsPage(props: { connections: Connection[]; reload: () => Promise<void>; navigate: Navigate }) {
+  // The list is fetched when the page opens and, while any profile is queued or running, every few seconds, so a card
+  // never shows a job state the Profile page has already moved past (finding 2: "Profile queued" after it completed).
+  const {reload}=props;
+  const open=props.connections.some(connection=>connection.lastJobState==='QUEUED'||connection.lastJobState==='RUNNING');
+  useEffect(()=>{void reload().catch(()=>undefined);},[reload]);
+  useEffect(()=>{if(!open)return;const timer=setInterval(()=>void reload().catch(()=>undefined),5_000);return()=>clearInterval(timer);},[open,reload]);
   const [connectionId,setConnectionId]=useState('');
   const [starting,setStarting]=useState(false);const startingRef=useRef(false);
   // Bug 6: run a profile of an active connection in the background, and remove a connection (history kept, agent retired).
@@ -275,7 +281,7 @@ function ConnectorsPage(props: { connections: Connection[]; reload: () => Promis
     {connection.dbtImport&&<p>{plural(connection.dbtImport.models,'model')} · {plural(connection.dbtImport.tests,'test')}</p>}
     <div className="actions"><Button size="small" onClick={()=>{setDbtReplacement(connection);setDbtFiles({manifest:null,catalog:null,warehouseId:''});setError('');}}>Upload new manifest</Button>
     <Button size="small" onClick={()=>props.navigate('/lineage')}>View lineage</Button>
-    <Button size="small" onClick={()=>{if(window.confirm(`Remove ${connectionDisplayName(connection)}?`))void api(`/api/connections/${connection.connectionId}`,{method:'DELETE'}).then(props.reload).catch(reason=>setError(String(reason)));}}>Remove</Button></div></>:(()=>{const status=profileStatus({state:connection.lastJobState,at:connection.lastJobAt??null,failure:connection.lastJobFailure??null,failed:connection.lastJobFailed??null,limited:connection.lastJobLimited??null});
+    <Button size="small" onClick={()=>{if(window.confirm(`Remove ${connectionDisplayName(connection)}?`))void api(`/api/connections/${connection.connectionId}`,{method:'DELETE'}).then(props.reload).catch(reason=>setError(String(reason)));}}>Remove</Button></div></>:(()=>{const status=profileStatus({state:connection.lastJobState,at:connection.lastJobAt??null,failure:connection.lastJobFailure??null,failed:connection.lastJobFailed??null,limited:connection.lastJobLimited??null,completedAt:connection.lastCompletedAt??null});
       return <><div className="connector-card-status"><Badge tone={connection.agentId?'good':'muted'}>{connection.agentId?'Agent created':'Connection active'}</Badge><Badge tone={status.tone}>{status.badge}</Badge>{connection.writeCapableLogin&&<Badge tone="warn">Write-capable login</Badge>}</div><p>{status.line}</p><div className="actions"><Button size="small" onClick={()=>props.navigate(`/profile/${connection.connectionId}`,{back:{label:'Connectors',url:'/connectors'}})}>Profile</Button><Button size="small" onClick={()=>props.navigate(`/dictionary?connection=${connection.connectionId}`,{back:{label:'Connectors',url:'/connectors'}})}>Dictionary</Button><Button size="small" onClick={()=>props.navigate(`/er?connection=${connection.connectionId}`,{back:{label:'Connectors',url:'/connectors'}})}>ER diagram</Button>
         {status.canRun&&<Button size="small" onClick={()=>void runProfileNow(connection.connectionId)}>Run profile now</Button>}<Button size="small" onClick={()=>setRemoving(connection)}>Remove</Button></div></>;})()}</article>)}</div>}
     {removing&&<Modal title={`Remove ${connectionDisplayName(removing)}?`} open onClose={()=>setRemoving(null)}><p>Its agent is retired and it is no longer profiled or queried. Its stored credentials are deleted. Everything already learned about it is kept as history and stays visible for past dates; nothing in the source is changed.</p>
@@ -607,7 +613,7 @@ function App() {
     const close = (event: MouseEvent | KeyboardEvent) => { if (event instanceof KeyboardEvent ? event.key === 'Escape' : !profileRef.current?.contains(event.target as Node)) { setProfileOpen(false); if (event instanceof KeyboardEvent) profileRef.current?.querySelector<HTMLElement>('[aria-haspopup=menu]')?.focus(); } };
     document.addEventListener('keydown', close); document.addEventListener('mousedown', close); return () => { document.removeEventListener('keydown', close); document.removeEventListener('mousedown', close); }; }, [profileOpen]);
   const [error, setError] = useState('');
-  async function reloadConnections() { const result = await api<{ connections: Connection[] }>('/api/connections'); setConnections(result.connections); }
+  const reloadConnections = React.useCallback(async () => { const result = await api<{ connections: Connection[] }>('/api/connections'); setConnections(result.connections); }, []);
   async function reloadNotifications() { const result = await api<{ notifications: Notification[] }>('/api/notifications'); setNotifications(result.notifications); }
   async function refreshConversations(){const result=await api<{conversations:ConversationSummary[]}>('/api/conversations');setConversations(result.conversations);}
   useEffect(() => {

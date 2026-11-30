@@ -1191,6 +1191,7 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
     const result=await withTenant(options.pool,current.tenantId,async(client)=>client.query(
       `SELECT c.connection_id,c.connector_type,c.status,c.source_ref,c.display_name,c.connector_agent_id,c.dbt_import,c.write_capable_reason,w.display_name AS warehouse_name,
         lj.state AS last_job_state,lj.updated_at AS last_job_at,lj.failure_code AS last_job_failure,lj.failed_count AS last_job_failed,lj.limited_count AS last_job_limited,
+        (SELECT max(d.updated_at) FROM profiler.jobs d WHERE d.tenant_id=c.tenant_id AND d.connection_id=c.connection_id AND d.state IN ('COMPLETED','PARTIAL')) AS last_completed_at,
         CASE WHEN c.connector_type='tableau' THEN (SELECT jsonb_build_object('importedAt',e.captured_at,'datasources',(e.safe_metadata->>'datasources')::int,'worksheets',(e.safe_metadata->>'worksheets')::int)
           FROM graph.evidence e WHERE e.tenant_id=c.tenant_id AND e.evidence_type='tableau_workbook' AND e.safe_metadata->>'connection_id'=c.connection_id::text ORDER BY e.captured_at DESC LIMIT 1) END AS tableau_import
        FROM registry.connections c LEFT JOIN registry.connections w ON w.tenant_id=c.tenant_id AND c.source_ref='warehouse:'||w.connection_id::text
@@ -1203,7 +1204,7 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
       displayName:row.display_name,
       status:row.status,
       agentId:row.connector_agent_id,
-      lastJobState:row.last_job_state,lastJobAt:row.last_job_at,lastJobFailure:row.last_job_failure,lastJobFailed:row.last_job_failed,lastJobLimited:row.last_job_limited,
+      lastJobState:row.last_job_state,lastJobAt:row.last_job_at,lastJobFailure:row.last_job_failure,lastJobFailed:row.last_job_failed,lastJobLimited:row.last_job_limited,lastCompletedAt:row.last_completed_at,
       dbtImport:row.dbt_import,warehouseName:row.warehouse_name,tableauImport:row.tableau_import??null,
     }))});
   });

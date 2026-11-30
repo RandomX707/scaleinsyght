@@ -73,8 +73,16 @@ describe('profile failures and notes', () => {
   });
   it('gives the connector card an honest status and offers a profile only when none is open', () => {
     expect(profileStatus({ state: null })).toMatchObject({ badge: 'Profile needed', line: 'Last profile: not run yet', canRun: true });
-    expect(profileStatus({ state: 'RUNNING' })).toMatchObject({ badge: 'Profiling', canRun: false });
-    expect(profileStatus({ state: 'QUEUED' })).toMatchObject({ badge: 'Profile queued', canRun: false });
+    // Finding 2: an open job never hides the last completed profile, and Run profile now is always offered (the API
+    // returns the open job instead of queuing a second one).
+    expect(profileStatus({ state: 'RUNNING' })).toMatchObject({ badge: 'Profiling', line: 'Profile running now. No completed profile yet', canRun: true });
+    expect(profileStatus({ state: 'QUEUED', completedAt: '2026-11-30T10:43:00Z' })).toMatchObject({ badge: 'Profile queued', canRun: true, line: expect.stringMatching(/^Profile waiting to start\. Last completed profile: 30 Nov, \d\d:\d\d$/) });
+    // A nightly run skipped on a suspended or stopped warehouse is never shown as queued or as "not run yet".
+    const skipped = profileStatus({ state: 'CANCELLED', failure: 'source_warehouse_suspended', at: '2026-12-01T01:00:00Z', completedAt: '2026-11-30T10:43:00Z' });
+    expect(skipped).toMatchObject({ badge: 'Skipped: warehouse suspended', tone: 'warn', canRun: true });
+    expect(skipped.line).toMatch(/^Nightly run skipped 1 Dec, \d\d:\d\d: the warehouse was suspended or stopped, and Controls does not allow the nightly run to resume it\. Last completed profile: 30 Nov, \d\d:\d\d$/);
+    expect(profileStatus({ state: 'CANCELLED', completedAt: '2026-11-30T10:43:00Z' }).badge).toBe('Profile stopped');
+    expect(profileStatus({ state: null, completedAt: '2026-11-30T10:43:00Z' }).line).toMatch(/^Last completed profile: /);
     expect(profileStatus({ state: 'FAILED', at: '2026-11-26T12:00:00Z' })).toMatchObject({ badge: 'Profile failed', tone: 'bad', canRun: true });
     expect(profileStatus({ state: 'COMPLETED', at: '2026-11-26T12:00:00Z', limited: 9 }).line).toMatch(/^Last profile: completed .+, with notes$/);
   });
