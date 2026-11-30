@@ -323,7 +323,12 @@ function ControlsPage(props: { connectionId?: string; connections: Connection[];
 }
 
 type DisplayTurn = FormRequest & { kind:'display'; displayTurnId:string; sourceRunId:string; question:string; createdAt:string };
-type AnalyticRun = { runId: string; state: string; stateVersion:number; startedAt?:string; endedAt?:string|null; technicalDetailsAllowed?:boolean; terminal?:{reason?:string;options?:Array<{sourceId:string;name:string}>;objects?:string[]}; planHash?:string; plan: { question: string; steps: Array<{ source_id: string; agent_id: string; inputs?:Record<string,unknown> }> }; modelProvenance?:Array<{purpose:'plan'|'answer';model:string;inputTokens:number;outputTokens:number;typedPlan:unknown;summaries?:string[]}>; answer: { answer: { claims?: Array<{ statement: string; evidence_ids: string[] }>; evidence?: Array<{ evidence_id: string; locator: string; redacted_summary: string }>; bySource?: Array<{ value: number; sourceId?: string; rows?:Array<Record<string,unknown>>; summary?:GroupSummary; groupLabel?:string; groupKeyLabel?:string; lineage?:Parameters<typeof LineageAnswer>[0]['lineage'] }>; trust?:{joins?:Array<{probable?:boolean}>} }; presentation: { title: string; layout: string } } | null };
+function formatCrossSourceAmount(minorUnits:string):string {
+  const sign=minorUnits.startsWith('-')?'-':'';
+  const digits=minorUnits.replace(/^-/,'').padStart(3,'0');
+  return `${sign}${digits.slice(0,-2)}.${digits.slice(-2)}`;
+}
+type AnalyticRun = { runId: string; state: string; stateVersion:number; startedAt?:string; endedAt?:string|null; technicalDetailsAllowed?:boolean; terminal?:{reason?:string;options?:Array<{sourceId:string;name:string}>;objects?:string[]}; planHash?:string; plan: { question: string; combine?:Array<{cross_source_join?:{right_amount:string|null}}>; steps: Array<{ source_id: string; agent_id: string; inputs?:Record<string,unknown> }> }; modelProvenance?:Array<{purpose:'plan'|'answer';model:string;inputTokens:number;outputTokens:number;typedPlan:unknown;summaries?:string[]}>; answer: { answer: { claims?: Array<{ statement: string; evidence_ids: string[] }>; evidence?: Array<{ evidence_id: string; locator: string; redacted_summary: string }>; bySource?: Array<{ value: number; sourceId?: string; rows?:Array<Record<string,unknown>>; summary?:GroupSummary; groupLabel?:string; groupKeyLabel?:string; lineage?:Parameters<typeof LineageAnswer>[0]['lineage'] }>; trust?:{joins?:Array<{probable?:boolean}>} }; presentation: { title: string; layout: string } } | null };
 
 /** The live plan's agents and their state, from the run state (CLAUDE.md 7, "How a question runs"). */
 function livePlanSteps(state:string,sources:string[]){
@@ -380,6 +385,16 @@ function AnalyticWorkspace(props: { connections: Connection[]; navigate: Navigat
     if(request&&lastAnswered){const turn=await api<DisplayTurn>(`/api/conversations/${conversationId}/display-turns`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({sourceRunId:lastAnswered.runId,form:request.form,...(request.size?{size:request.size}:{}),question:submitted})});
       setDisplayTurns(previous=>[...previous,turn]);setQuestion('');pendingRequest.current=null;return;}
     if(/\b(?:table|view)[_. -]?\d+\b/i.test(submitted)){const result=await api<{matches:string[]}>('/api/catalogue/search?q='+encodeURIComponent(submitted));setCatalogueMatches(result.matches);setQuestion('');return;}const result=await api<{runId:string;conversationId:string}>('/api/runs',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({question:submitted,requestId,sourceIds:override?.sourceIds??selected,...(conversationId?{conversationId}:{})})});pendingRequest.current=null;setQuestion('');setConversationId(result.conversationId);const detail=await api<AnalyticRun>(`/api/runs/${result.runId}`);setRun(detail);setThreadRuns(previous=>previous.some(item=>item.runId===detail.runId)?previous:[...previous,detail]);setEvents([]);props.navigate(`/conversations/${result.conversationId}`);await props.refreshConversations();}catch(reason){if(reason instanceof ApiError&&reason.code==='analytic_source_choice_required'&&Array.isArray(reason.body?.options)){setChoice({question:submitted,options:reason.body.options as SourceChoice['options']});if(typeof reason.body.conversationId==='string')setConversationId(reason.body.conversationId);setQuestion('');return;}if(reason instanceof ApiError&&reason.code==='analytic_request_in_progress')return;setError(reason instanceof Error?reason.message:'Question could not be started.');}finally{sendingRef.current=false;setSending(false);}}
+  async function retryJoin(runId:string){
+    if(sendingRef.current)return;
+    sendingRef.current=true;setSending(true);setError('');
+    try {
+      const child=await api<{runId:string}>(`/api/runs/${runId}/retry`,{method:'POST'});
+      const detail=await api<AnalyticRun>(`/api/runs/${child.runId}`);
+      setRun(detail);setThreadRuns(previous=>[...(previous.length?previous:run?[run]:[]),detail]);setEvents([]);
+    }catch{setError('The cross-source retry could not be started.');}
+    finally{sendingRef.current=false;setSending(false);}
+  }
   const [offerSave,setOfferSave]=useState(false);
   async function saveQuestion(){if(!run)return;try{await api(`/api/runs/${run.runId}/save`,{method:'POST'});setOfferSave(false);setFeedback('Saved. Find it under My agent, saved questions.');}catch(reason){setError(reason instanceof Error?reason.message:'The question could not be saved.');}}
   async function rate(verdict:'useful'|'not_useful'){if(!run)return;try{await api(`/api/runs/${run.runId}/feedback`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({verdict})});setFeedback(verdict==='useful'?'Thanks. Save this question to reuse it as a starting plan?':'Feedback saved to your personal agent.');setOfferSave(verdict==='useful');}catch(reason){setError(reason instanceof Error?reason.message:'Feedback could not be saved.');}}
@@ -428,7 +443,14 @@ function AnalyticWorkspace(props: { connections: Connection[]; navigate: Navigat
         {turn.answer&&<article className="evidence-card">
           <h2>{answerTitle(turn.plan.question)}</h2>
           {turn.answer.answer.claims?.filter((claim,claimIndex,claims)=>claims.findIndex(other=>other.statement===claim.statement)===claimIndex).map((claim,claimIndex)=><p className="answer-claim" key={claimIndex}>{claim.statement}</p>)}
-          {turn.answer.answer.bySource?.map((result,sourceIndex)=><div key={sourceIndex}>{result.lineage?<LineageAnswer lineage={result.lineage} onOpen={()=>props.navigate('/lineage')}/>:!result.rows?.length?<p className="source-result">Source result: {result.value}</p>
+          {turn.plan.combine?.some(item=>item.cross_source_join)?<table aria-label="Cross-source results">
+            <thead><tr><th>Group</th><th>Count</th>{turn.plan.combine.some(item=>item.cross_source_join?.right_amount)&&turn.state==='COMPLETED'&&<th>Amount</th>}</tr></thead>
+            <tbody>{turn.answer.answer.bySource?.flatMap(source=>source.rows??[]).map((row,index)=><tr key={index}>
+              <td>{String(row.group_value||'Total')}</td><td>{String(row.value??'')}</td>
+              {turn.plan.combine?.some(item=>item.cross_source_join?.right_amount)&&turn.state==='COMPLETED'&&
+                <td>{typeof row.amount_minor==='string'?formatCrossSourceAmount(row.amount_minor):'Suppressed'}</td>}
+            </tr>)}</tbody>
+          </table>:turn.answer.answer.bySource?.map((result,sourceIndex)=><div key={sourceIndex}>{result.lineage?<LineageAnswer lineage={result.lineage} onOpen={()=>props.navigate('/lineage')}/>:!result.rows?.length?<p className="source-result">Source result: {result.value}</p>
             :<GroupedAnswer rows={result.rows} request={null} sourceName={result.sourceId?friendlySource(result.sourceId):'the source'} groupLabel={groupLabelFor(turn,result)} measureLabel={measureLabelFor(turn,result)}
               summary={result.summary&&<p className="group-summary">Highest: <strong>{result.summary.highest.label}</strong> ({formatNumber(result.summary.highest.value)}) · Lowest: <strong>{result.summary.lowest.label}</strong> ({formatNumber(result.summary.lowest.value)}) · Spread: {formatNumber(result.summary.spread)}{result.summary.ties.map(tie=><span key={tie.value}> · {listNames(tie.labels)} tie at {formatNumber(tie.value)}</span>)}</p>}/>}</div>)}
           <div className="answer-foot"><TrustBadges probableJoins={(turn.answer.answer.trust?.joins??[]).filter(join=>join.probable).length}/></div>
@@ -437,6 +459,8 @@ function AnalyticWorkspace(props: { connections: Connection[]; navigate: Navigat
             <div className="evidence-list"><b>Evidence</b>{turn.answer.answer.evidence?.map(evidence=><div key={evidence.evidence_id}><span>{evidence.locator||'Source metadata'}</span><small>{evidence.redacted_summary}</small></div>)}</div>
             {turn.state==='COMPLETED'&&<div className="export-actions" aria-label="Export evidence pack"><Button size="small" onClick={()=>void exportPack('pdf',turn.runId)}>Export PDF</Button><Button size="small" onClick={()=>void exportPack('xlsx',turn.runId)}>Export workbook</Button><Button size="small" onClick={()=>void exportPack('pptx',turn.runId)}>Export slides</Button></div>}
           </details>
+          {last&&turn.state==='PARTIAL'&&turn.plan.combine?.some(item=>item.cross_source_join)&&
+            <Button disabled={sending} onClick={()=>void retryJoin(turn.runId)}>Retry with fresh source reads</Button>}
           {last&&<div className="feedback-actions"><span>Was this answer helpful?</span><Button variant="ghost" aria-label="Useful" onClick={()=>void rate('useful')}>👍</Button><Button variant="ghost" aria-label="Not useful" onClick={()=>void rate('not_useful')}>👎</Button></div>}
           {offerSave&&last&&<Button onClick={()=>void saveQuestion()}>Save this question</Button>}{feedback&&last&&<p role="status">{feedback}</p>}
         </article>}

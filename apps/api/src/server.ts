@@ -11,7 +11,7 @@ import { connectionConnectTimeout, connectionQueryTimeout, decryptConnectionSecr
 import { EncryptedArtifactStore } from '@scaleinsyght/artifacts';
 import { decideFinding, getNotifications, latestDiscovery, listFindings, queueDiscovery, queueProfileJob, markNotificationRead, readConnectionScope, readWorkbook, retireConnection, saveConnectionScope, storeWorkbook } from '@scaleinsyght/profiler';
 import { applyPersonalContext, createAnalyticPlan, parseLineageRequest, startAnalyticRun, submitFeedback, type StructuredAnswer } from '@scaleinsyght/analytic';
-import { eventsAfter } from '@scaleinsyght/runner';
+import { eventsAfter, retryPartialRun } from '@scaleinsyght/runner';
 import { AnalyticPlanSchema, FlowSpecSchema, hashPlan, parseQueryIntent, type QueryIntent } from '@scaleinsyght/contracts';
 import { compareGraphSnapshots, getIdentifierPath, getImpactRadius, getLineageGraph, listIdEntities, lookupIdentifierValue, importDbtArtifacts, readDbtArtifacts, importTableauWorkbook, importDbtManifest, listGraphAssertions, listGraphAssets, listGraphSnapshots, listIdentifierFields, listReports, queryLineage, reconcileAssertion, reviewGraphAssertion, traceIdentifier, verifyAssertionFromRun } from '@scaleinsyght/graph';
 import { type DataStudioAdapter, type SemanticsAdapter } from '@scaleinsyght/hub-adapters';
@@ -957,6 +957,18 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
     const modelProvenance=row.model_provenance.map(call=>call.purpose==='plan'?{...call,...publicPlannerDetails(call.typedPlan,technicalDetailsAllowed)}:call);
     const times=row as unknown as {started_at:Date;ended_at:Date|null};
     return reply.send({runId:row.run_id,state:row.state,stateVersion:row.state_version,startedAt:times.started_at.toISOString(),endedAt:times.ended_at?.toISOString()??null,plan:row.plan,planHash:row.plan_hash,modelProvenance,technicalDetailsAllowed,terminal:row.terminal,answer:row.answer?applyPersonalContext(row.answer as unknown as StructuredAnswer,memory):null});
+  });
+  app.post<{Params:{runId:string}}>('/api/runs/:runId/retry',async(request,reply)=>{
+    const current=await authenticatedSession(request);if(!current)return reply.code(401).send({error:'unauthorized'});
+    try {
+      const run=await retryPartialRun(options.pool,{tenantId:current.tenantId,parentRunId:request.params.runId,approvedBy:current.userId});
+      return reply.code(201).send(run);
+    } catch(error) {
+      const reason=error instanceof Error?error.message:'';
+      if(reason==='run_not_found')return reply.code(404).send({error:reason});
+      if(['parent_run_not_partial','cross_source_retry_unavailable'].includes(reason))return reply.code(409).send({error:reason});
+      throw error;
+    }
   });
   app.post<{Params:{runId:string};Body:{format?:ExportFormat}}>('/api/runs/:runId/evidence-pack',async(request,reply)=>{
     const current=await authenticatedSession(request);if(!current)return reply.code(401).send({error:'unauthorized'});

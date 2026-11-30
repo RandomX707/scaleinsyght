@@ -168,13 +168,14 @@ export async function markEffectUnknown(pool:Pool,claim:StepClaim):Promise<boole
   });
 }
 
-export async function retryPartialRun(pool:Pool,input:{tenantId:string;parentRunId:string}):Promise<DurableRun>{
+export async function retryPartialRun(pool:Pool,input:{tenantId:string;parentRunId:string;approvedBy?:string}):Promise<DurableRun>{
   const childRunId=randomUUID();
   await withTenant(pool,input.tenantId,async(client)=>{
-    const parent=await client.query<{state:RunState;principal_id:string}>('SELECT state,principal_id FROM runs.runs WHERE run_id=$1 FOR UPDATE',[input.parentRunId]);
+    const parent=await client.query<{state:RunState;principal_id:string;conversation_id:string|null}>('SELECT state,principal_id,conversation_id FROM runs.runs WHERE run_id=$1 FOR UPDATE',[input.parentRunId]);
     const row=parent.rows[0];
+    if(input.approvedBy&&row?.principal_id!==input.approvedBy)throw new Error('run_not_found');
     if(!row||row.state!=='PARTIAL')throw new Error('parent_run_not_partial');
-    await client.query(`INSERT INTO runs.runs(tenant_id,run_id,principal_id,parent_run_id,state) VALUES($1,$2,$3,$4,'CREATED')`,[input.tenantId,childRunId,row.principal_id,input.parentRunId]);
+    await client.query(`INSERT INTO runs.runs(tenant_id,run_id,principal_id,parent_run_id,state,conversation_id) VALUES($1,$2,$3,$4,'CREATED',$5)`,[input.tenantId,childRunId,row.principal_id,input.parentRunId,row.conversation_id]);
     await appendEvent(client,input.parentRunId,'child_run_created',{parent_run_id:input.parentRunId,child_run_id:childRunId});
     await appendEvent(client,childRunId,'child_run_created',{parent_run_id:input.parentRunId,child_run_id:childRunId});
     for(const [state,stateVersion]of [['PLANNING',1],['PLAN_VALIDATED',2],['RUNNING',3]] as const){
@@ -187,6 +188,8 @@ export async function retryPartialRun(pool:Pool,input:{tenantId:string;parentRun
       'SELECT plan FROM runs.analytic_plans WHERE run_id=$1',[input.parentRunId]);
     const parentPlan=AnalyticPlanSchema.safeParse(storedPlan.rows[0]?.plan);
     const plan=parentPlan.success&&parentPlan.data.combine.some(item=>item.cross_source_join)?parentPlan.data:undefined;
+    if(input.approvedBy&&!plan)throw new Error('cross_source_retry_unavailable');
+    if(plan&&!input.approvedBy)throw new Error('cross_source_retry_approval_required');
     const stepIds=new Map(plan?.steps.map(step=>[step.step_id,randomUUID()]));
     const idempotencyKeys=new Map(plan?.steps.map(step=>[step.step_id,randomUUID()]));
     if(plan){
@@ -216,7 +219,7 @@ export function replayRunState(events:RunEvent[]):RunState{
   for(let index=0;index<ordered.length;index++)if(ordered[index]!.sequence!==index+1)throw new Error('event_stream_gap');
   let state:RunState='CREATED';
   for(const event of ordered){
-    if(event.event_type==='run_created'||event.event_type==='child_run_created')state='CREATED';
+    if(event.event_type==='run_created'||(event.event_type==='child_run_created'&&event.safe_payload.child_run_id===event.run_id))state='CREATED';
     if(event.event_type==='run_state_changed'||event.event_type==='run_terminal'){
       const next=event.safe_payload.state;
       if(next&&['CREATED','PLANNING','PLAN_VALIDATED','RUNNING','AWAITING_APPROVAL','FINALISING','COMPLETED','PARTIAL','FAILED','CANCELLED','EXPIRED','POLICY_BLOCKED'].includes(next))state=next as RunState;

@@ -101,7 +101,9 @@ it.runIf(process.env.CROSS_SOURCE_JOIN_ENABLED==='true')('c5 mixed connector typ
     expect(partialEvents.at(-1)?.safe_payload).toMatchObject({state:'PARTIAL'});
     expect(partialEvents.find(event=>event.event_type==='step_failed')?.safe_payload).toHaveProperty('source_read_times.left');
     await replaceRightSecret(Number(process.env.SQLSERVER_TESTBED_PORT),3);
-    const child=await retryPartialRun(pool,{tenantId,parentRunId:partialPlan.run_id});
+    await expect(retryPartialRun(pool,{tenantId,parentRunId:partialPlan.run_id})).rejects.toThrow('cross_source_retry_approval_required');
+    await expect(retryPartialRun(pool,{tenantId,parentRunId:partialPlan.run_id,approvedBy:randomUUID()})).rejects.toThrow('run_not_found');
+    const child=await retryPartialRun(pool,{tenantId,parentRunId:partialPlan.run_id,approvedBy:principalId});
     const childPlan=await withTenant(pool,tenantId,async db=>(await db.query<{plan:AnalyticPlan}>(
       'SELECT plan FROM runs.analytic_plans WHERE run_id=$1',[child.runId])).rows[0]!.plan);
     const childClaim=await claimNextStep(worker,'test-join-worker',35000,tenantId);
