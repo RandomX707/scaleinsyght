@@ -6,6 +6,7 @@ export type { PoolClient };
 export type DatabaseUrlKey = 'DATABASE_URL' | 'DATABASE_URL_WORKER' | 'DATABASE_URL_MIGRATE';
 
 export { ALLOWED_DATABASE, MAINTENANCE_DATABASE, assertAllowedDatabase, databaseNameOf } from './database-allowlist.js';
+export { ADMIN_ROLE, BACKUP_ROLE, adminUrl, backupEnvPath, backupUrl, assertRuntimeDatabaseUrl } from './operational-roles.js';
 
 export function databaseUrl(key: DatabaseUrlKey): string {
   const value = process.env[key];

@@ -16,6 +16,8 @@ const MAINTENANCE_FILES = new Set([
   'scripts/db-setup.ts', 'scripts/prepare-test-db.ts', 'scripts/setup-sample-source.ts', 'scripts/backup-drill.ts',
   'scripts/testbed-dbt.ts', 'scripts/testbed-warehouse-login.ts', 'testbed/up.ts', 'testbed/scale/generate.ts',
   '.github/workflows/ci.yml',
+  // si_admin's URL (decision 74) names the maintenance database it creates and resets the allowed ones from.
+  '.env.example',
   // Tests that create a role or database through DATABASE_URL_ADMIN (falling back to the local maintenance database).
   'tests/e2e/real-product-s6-nightly.spec.ts', 'tests/testbed/c6_nightly_refresh.test.ts', 'tests/integration/phase6-backup-restore.test.ts',
   'tests/contracts/c2_postgres_activation_requires_read_only_role.test.ts', 'tests/contracts/c2_postgres_connector_survives_closed_connections.test.ts',
@@ -38,7 +40,8 @@ export function listingFindings(file: string, text: string): string[] {
   const found: string[] = [];
   for (const match of text.matchAll(/\bpg_database\b/g)) {
     const statement = text.slice(match.index, match.index + 240);
-    if (!/datname\s*=\s*(\$\d+|'[a-z0-9_]+')/.test(statement)) found.push(`${file}: pg_database read without a datname = filter`);
+    // One named database (datname =), or a count of the databases one role owns (datdba =): neither lists names.
+    if (!/datname\s*=\s*(\$\d+|'[a-z0-9_]+')|datdba\s*=/.test(statement)) found.push(`${file}: pg_database read without a datname = filter`);
   }
   if (/\bdatistemplate\b/.test(text)) found.push(`${file}: datistemplate (database listing)`);
   if (/\bpsql\b[^\n]*\s-l\b|\bpsql\b[^\n]*--list\b/.test(text)) found.push(`${file}: psql -l`);

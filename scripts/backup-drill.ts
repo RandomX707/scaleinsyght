@@ -7,6 +7,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Client } from 'pg';
 import { config } from 'dotenv';
+import { adminUrl as siAdminUrl, backupUrl } from '@scaleinsyght/db';
 
 config({path:resolve(process.cwd(),'.env'),override:false});
 
@@ -32,24 +33,29 @@ function backupKey(encoded:string|undefined):Buffer{
   if(!encoded)throw new Error('BACKUP_ENCRYPTION_KEY is required');const key=Buffer.from(encoded,'base64');if(key.length!==32)throw new Error('BACKUP_ENCRYPTION_KEY must be base64 for exactly 32 bytes');return key;
 }
 
-export async function runBackupDrill(options:{encryptionKey?:string;volumePath?:string;adminUrl?:string;migrateUrl?:string}={}):Promise<{rpoSeconds:number;rtoSeconds:number;rows:number;backupPath:string}>{
-  const started=Date.now();const adminUrl=options.adminUrl??process.env.DATABASE_URL_ADMIN;
+export async function runBackupDrill(options:{encryptionKey?:string;volumePath?:string;migrateUrl?:string}={}):Promise<{rpoSeconds:number;rtoSeconds:number;rows:number;backupPath:string}>{
+  const started=Date.now();
   const migrateUrl=options.migrateUrl??process.env.DATABASE_URL_MIGRATE;if(!migrateUrl)throw new Error('DATABASE_URL_MIGRATE is required for the isolated backup drill');
   const key=backupKey(options.encryptionKey??process.env.BACKUP_ENCRYPTION_KEY);const id=randomBytes(8).toString('hex');const sourceName=`si_bkp_${id}`;const restoreName=`si_rst_${id}`;
   const volume=resolve(options.volumePath??process.env.BACKUP_VOLUME_PATH??'.local/backups');await mkdir(volume,{recursive:true});
   const temp=await mkdtemp(join(tmpdir(),'si-backup-drill-'));const plainPath=join(temp,'synthetic.dump');const restorePath=join(temp,'restore.dump');const backupPath=join(volume,`${new Date().toISOString().replaceAll(':','-')}-${id}.sibak`);
-  const admin=new Client(adminUrl?{connectionString:adminUrl}:{host:process.env.PGHOST||'/tmp',port:Number(process.env.PGPORT||5432),user:process.env.USER||process.env.LOGNAME,database:'postgres'});let adminConnected=false;
+  // Decision 74: si_admin creates and drops the drill's databases (acting as si_migrate, their owner, by SET ROLE), and
+  // the dump runs as si_backup, as a real backup does. The superuser is never used here.
+  const admin=new Client({connectionString:siAdminUrl()});let adminConnected=false;
   try{
     await admin.connect();adminConnected=true;
     await admin.query(`CREATE DATABASE ${identifier(sourceName)} OWNER si_migrate`);
     await admin.query(`CREATE DATABASE ${identifier(restoreName)} OWNER si_migrate`);
+    await admin.query('SET ROLE si_migrate');
     await admin.query(`REVOKE CONNECT ON DATABASE ${identifier(sourceName)} FROM PUBLIC`);await admin.query(`REVOKE CONNECT ON DATABASE ${identifier(restoreName)} FROM PUBLIC`);
     await admin.query(`GRANT CONNECT ON DATABASE ${identifier(sourceName)},${identifier(restoreName)} TO si_migrate`);
+    await admin.query(`GRANT CONNECT ON DATABASE ${identifier(sourceName)} TO si_backup`);
+    await admin.query('RESET ROLE');
     const source=new Client({connectionString:databaseUrl(migrateUrl,sourceName)});await source.connect();
     const sampledAt=new Date();
     try{await source.query('CREATE TABLE public.drill_synthetic_sample(sampled_at timestamptz PRIMARY KEY,synthetic_count integer NOT NULL)');await source.query('INSERT INTO public.drill_synthetic_sample VALUES($1,12000),($2,11),($3,36)',[sampledAt,new Date(sampledAt.getTime()+1),new Date(sampledAt.getTime()+2)]);}finally{await source.end();}
     const dumpVersion=await execFile('pg_dump',['--version']);if(!dumpVersion.stdout.includes('16.'))throw new Error('postgres_client_16_required');
-    await execFile('pg_dump',['--format=custom','--no-owner','--no-privileges','--file',plainPath],{env:pgEnv(databaseUrl(migrateUrl,sourceName)),maxBuffer:1024*1024});
+    await execFile('pg_dump',['--format=custom','--no-owner','--no-privileges','--file',plainPath],{env:pgEnv(backupUrl(sourceName)),maxBuffer:1024*1024});
     const encrypted=encryptBackup(await readFile(plainPath),key);await writeFile(backupPath,encrypted,{mode:0o600,flag:'wx'});await rm(plainPath,{force:true});
     const decrypted=decryptBackup(await readFile(backupPath),key);await writeFile(restorePath,decrypted,{mode:0o600,flag:'wx'});
     await execFile('pg_restore',['--exit-on-error','--no-owner','--no-privileges','--dbname',restoreName,restorePath],{env:pgEnv(databaseUrl(migrateUrl,restoreName)),maxBuffer:1024*1024});
@@ -60,7 +66,7 @@ export async function runBackupDrill(options:{encryptionKey?:string;volumePath?:
     if(rpoSeconds>900)throw new Error('backup_rpo_target_missed');if(rtoSeconds>=14_400)throw new Error('backup_rto_target_missed');
     return {rpoSeconds,rtoSeconds,rows,backupPath};
   }finally{
-    if(adminConnected){for(const name of [restoreName,sourceName]){try{await admin.query(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname=$1`,[name]);await admin.query(`DROP DATABASE IF EXISTS ${identifier(name)}`);}catch{/* cleanup may run after a partial setup */}}await admin.end();}
+    if(adminConnected){for(const name of [restoreName,sourceName]){try{await admin.query('RESET ROLE');await admin.query(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname=$1`,[name]);await admin.query('SET ROLE si_migrate');await admin.query(`DROP DATABASE IF EXISTS ${identifier(name)}`);await admin.query('RESET ROLE');}catch{/* cleanup may run after a partial setup */}}await admin.end();}
     await rm(temp,{recursive:true,force:true});
   }
 }

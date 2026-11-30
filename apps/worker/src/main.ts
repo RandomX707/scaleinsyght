@@ -4,7 +4,7 @@ import { config } from 'dotenv';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { Pool } from 'pg';
-import { withRunTenant } from '@scaleinsyght/db';
+import { assertRuntimeDatabaseUrl, withRunTenant } from '@scaleinsyght/db';
 import { claimNextStep, completeStep, failStep, type StepClaim } from '@scaleinsyght/runner';
 import { planLiveQuestion, type PlanningSource } from '@scaleinsyght/api/live-planner';
 import { createAnalyticPlan, startAnalyticRun, MINIMUM_ANALYTIC_CELL_SIZE, finalizeAnalyticRun, roundForModel, summarizeGroups } from '@scaleinsyght/analytic';
@@ -19,7 +19,8 @@ import { connectorForConnection, checkQueryScope, draftModelDescriptions, OutOfS
 import { claimDueSchedule, markScheduleSlotSkipped, markScheduleSlotStarted, persistReportSnapshot, startScheduledReportRun } from '@scaleinsyght/reports';
 
 config({path:fileURLToPath(new URL('../../../.env',import.meta.url))});
-const pool=new Pool({connectionString:process.env.DATABASE_URL_WORKER});
+// Decision 74: refuse si_admin and si_backup, and a backup URL in this environment, before connecting.
+const pool=new Pool({connectionString:assertRuntimeDatabaseUrl('DATABASE_URL_WORKER')});
 // A connection the database closes while idle is replaced on next use; it must not crash the process.
 pool.on('error',(error)=>{console.error('Database connection closed:',(error as {code?:string}).code??'unknown');});
 const artifactStore=process.env.ARTIFACT_MASTER_KEY?new EncryptedArtifactStore(artifactVolumePath(process.env.ARTIFACT_VOLUME_PATH),Buffer.from(process.env.ARTIFACT_MASTER_KEY,'base64')):null;

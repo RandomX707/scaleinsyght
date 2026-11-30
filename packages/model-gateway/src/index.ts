@@ -3,6 +3,8 @@ import { prepareMetadataForModel, type ModelMetadataInput } from '@scaleinsyght/
 import { withTenant } from '@scaleinsyght/db';
 import type { Pool } from 'pg';
 import { ModelReplayMissingError, REPLAY_HEADER, replayFetcher, replayModeFrom } from './replay.js';
+import { appendSpendTally } from './spend-tally.js';
+export { appendSpendTally, runLabel, tallyEnabled, tallyLine, tallyPath } from './spend-tally.js';
 export * from './replay.js';
 
 export type ModelAlias='cheap'|'default'|'planning';
@@ -84,7 +86,7 @@ export class OpenAIModelGateway{
   private readonly config:GatewayConfig;
   // The default fetcher honours MODEL_REPLAY (decision 69): tests replay recordings and never reach the live model.
   private readonly fetcher:FetchLike;
-  constructor(private readonly pool:Pool,env:NodeJS.ProcessEnv=process.env,fetcher?:FetchLike){this.fetcher=fetcher??replayFetcher(replayModeFrom(env),fetch,env);this.config=readConfig(env);if(!Number.isFinite(this.config.dailyCostCapUsd)||this.config.dailyCostCapUsd<=0||!Number.isFinite(this.config.dailyUserCostCapUsd)||this.config.dailyUserCostCapUsd<=0)throw new ModelGatewayError('invalid_model_budget_config');}
+  constructor(private readonly pool:Pool,private readonly env:NodeJS.ProcessEnv=process.env,fetcher?:FetchLike){this.fetcher=fetcher??replayFetcher(replayModeFrom(env),fetch,env);this.config=readConfig(env);if(!Number.isFinite(this.config.dailyCostCapUsd)||this.config.dailyCostCapUsd<=0||!Number.isFinite(this.config.dailyUserCostCapUsd)||this.config.dailyUserCostCapUsd<=0)throw new ModelGatewayError('invalid_model_budget_config');}
 
   async complete(input:GatewayRequest):Promise<GatewayResponse>{
     if(!input.tenantId||input.question.length>4000||!input.question.trim())throw new ModelGatewayError('invalid_model_request');
@@ -123,11 +125,15 @@ export class OpenAIModelGateway{
       const inputTokens=data.usage?.prompt_tokens,outputTokens=data.usage?.completion_tokens;
       if(text===null||typeof inputTokens!=='number'||typeof outputTokens!=='number'||!Number.isInteger(inputTokens)||!Number.isInteger(outputTokens)||inputTokens<0||outputTokens<0)throw new ModelGatewayError('model_provider_response_invalid');
       // A replayed response costs nothing; its recorded token counts are kept.
-      const costUsd=response.headers.get(REPLAY_HEADER)==='1'?0:priceTokens(price,inputTokens,outputTokens);
+      const replayed=response.headers.get(REPLAY_HEADER)==='1';
+      const costUsd=replayed?0:priceTokens(price,inputTokens,outputTokens);
       await withTenant(this.pool,input.tenantId,async(client)=>{
         await client.query('INSERT INTO core.model_usage(tenant_id,request_id,model_alias,model_name,input_tokens,output_tokens,cost_usd,outcome,principal_id) VALUES($1,$2,$3,$4,$5,$6,$7,\'completed\',$8)',[input.tenantId,id,input.alias,model,inputTokens,outputTokens,costUsd,input.principalId??null]);
         await client.query('DELETE FROM core.model_budget_reservations WHERE tenant_id=$1 AND request_id=$2',[input.tenantId,id]);
       });
+      // Spend tally (test and dev only, SPEND_TALLY_FILE): one line per live call, written when its usage is recorded.
+      // A failed append is reported, never allowed to lose a call that was already paid for.
+      if(!replayed){try{appendSpendTally(this.env,{model,inputTokens,outputTokens,costUsd});}catch(error){console.error('spend_tally_write_failed:',(error as {code?:string}).code??'unknown');}}
       return {text,requestId:id,model,inputTokens,outputTokens,costUsd};
     }catch(error){
       const code=error instanceof ModelGatewayError||error instanceof ModelReplayMissingError?error.code:'model_provider_request_failed';
