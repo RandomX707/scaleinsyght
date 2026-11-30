@@ -122,6 +122,27 @@ describe('contract 6 probable copies (decision 76)', () => {
     } finally { await server.close(); }
   }, 120_000);
 
+  it('c6_lineage_graph_loads_ordinary_edges_beside_probable_copies', async () => {
+    // Regression (replay of #105): an edge with no probable-copy assertion aggregated its copy directions to NULL, and
+    // the Lineage graph answered 500 for any tenant with ordinary lineage.
+    const tenantId = `copy-mixed-${randomUUID()}`;
+    const userId = await withTenant(migratePool, tenantId, async (db) => {
+      await db.query('INSERT INTO core.tenants(tenant_id,name) VALUES($1,$1)', [tenantId]);
+      return (await db.query<{ user_id: string }>('INSERT INTO core.users(tenant_id,email,password_hash) VALUES($1,$2,$3) RETURNING user_id', [tenantId, `${tenantId}@synthetic.example`, hashPassword('synthetic-password')])).rows[0]!.user_id;
+    });
+    const source = (await activateConnection(appPool, { tenantId, principalId: userId, connectorType: 'postgres', sourceRef: `mixed-${randomUUID()}` })).connectionId;
+    await withTenant(migratePool, tenantId, async (db) => {
+      const base = await dataset(db, tenantId, source, 'public.orders', [{ name: 'id', data_type: 'integer' }], 10);
+      const view = await dataset(db, tenantId, source, 'public.v_orders', [{ name: 'id', data_type: 'integer' }], 10);
+      const relationship = (await db.query<{ relationship_id: string }>("INSERT INTO graph.relationships(tenant_id,family,relationship_type,from_asset_id,to_asset_id,granularity) VALUES($1,'data_flow','MAPS_TO',$2,$3,'dataset') RETURNING relationship_id", [tenantId, base, view])).rows[0]!.relationship_id;
+      const evidence = (await db.query<{ evidence_id: string }>("INSERT INTO graph.evidence(tenant_id,evidence_type,safe_metadata) VALUES($1,'parsed_sql','{}'::jsonb) RETURNING evidence_id", [tenantId])).rows[0]!.evidence_id;
+      await db.query(`INSERT INTO graph.assertions(tenant_id,relationship_id,evidence_method,review_status,verification,evidence_ids,confidence_score,explanation,transformation,collector_version,valid_from)
+        VALUES($1,$2,'parsed','unreviewed','unverified',ARRAY[$3::uuid],1,'Parsed from the view SQL','{"kind":"derived"}'::jsonb,'sqlglot-test',clock_timestamp())`, [tenantId, relationship, evidence]);
+    });
+    const graph = await getLineageGraph(appPool, tenantId);
+    expect(graph.tableEdges.map((edge) => ({ method: edge.method, probableCopy: edge.probableCopy }))).toEqual([{ method: 'parsed', probableCopy: null }]);
+  }, 60_000);
+
   it('c6_probable_copy_backfill_records_existing_profiles', async () => {
     const tenantId = `probable-copy-backfill-${randomUUID()}`;
     const userId = await withTenant(migratePool, tenantId, async (db) => {

@@ -24,7 +24,7 @@ export async function getLineageGraph(pool: Pool, tenantId: string): Promise<Lin
       `SELECT r.relationship_id,r.from_asset_id,r.to_asset_id,r.granularity,array_agg(DISTINCT a.evidence_method) AS methods,array_agg(DISTINCT a.review_status) AS review_statuses,
          array_agg(DISTINCT a.verification) AS verifications,sum(cardinality(a.evidence_ids))::int AS evidence,array_remove(array_agg(DISTINCT a.explanation),NULL) AS explanations,
          array_remove(array_agg(DISTINCT a.transformation->>'kind'),NULL) AS transformations,array_agg(DISTINCT a.collector_version) AS collectors,
-         array_remove(array_agg(DISTINCT a.transformation->>'direction') FILTER (WHERE a.transformation->>'kind'='probable_copy'),NULL) AS copy_directions
+         COALESCE(array_remove(array_agg(DISTINCT a.transformation->>'direction') FILTER (WHERE a.transformation->>'kind'='probable_copy'),NULL),'{}') AS copy_directions
        FROM graph.relationships r JOIN graph.assertions a ON a.tenant_id=r.tenant_id AND a.relationship_id=r.relationship_id AND a.valid_to IS NULL AND a.review_status NOT IN ('rejected','stale')
        JOIN graph.assets f ON f.tenant_id=r.tenant_id AND f.asset_id=r.from_asset_id AND f.active JOIN graph.assets t ON t.tenant_id=r.tenant_id AND t.asset_id=r.to_asset_id AND t.active
        WHERE r.tenant_id=$1 AND r.family='data_flow' AND r.granularity IN ('dataset','field') GROUP BY r.tenant_id,r.relationship_id`, [tenantId]);
