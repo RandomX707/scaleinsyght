@@ -3,7 +3,7 @@ import { Badge, Button, ChoiceSegments, EmptyState, Input, Select, Table } from 
 import './connector-controls.css';
 
 type Request = <T>(url:string,init?:RequestInit)=>Promise<T>;
-type Mode = 'profile'|'list_only'|'exclude';
+export type Mode = 'profile'|'list_only'|'exclude';
 type Rule = {qualifiedName:string;objectType:string;scopeMode:Mode};
 type Policy = {
   groups:Record<string,Mode>;
@@ -20,7 +20,7 @@ const modeOptions=Object.entries(labels).map(([key,label])=><option key={key} va
 const json={ 'content-type':'application/json' };
 const groupLabel=(type:string)=>({table:'Tables',view:'Views',procedure:'Stored procedures',function:'Functions'}[type]??type);
 
-const MODES: Array<{ id: Mode; label: string; tone: 'good' | 'primary' | 'bad'; title: string }> = [
+export const MODES: Array<{ id: Mode; label: string; tone: 'good' | 'primary' | 'bad'; title: string }> = [
   { id: 'profile', label: 'Profile and query', tone: 'good', title: 'Profiled every night and usable in answers' },
   { id: 'list_only', label: 'List only', tone: 'primary', title: 'Names and types shown in the catalog; never sampled or queried' },
   { id: 'exclude', label: 'Exclude', tone: 'bad', title: 'Hidden from the catalog and answers; the name is kept only for the record' },

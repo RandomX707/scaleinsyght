@@ -49,3 +49,13 @@
 .view label.controls-picker { flex-direction: row; align-items: center; gap: 10px; color: var(--faint); font-size: 13px; font-weight: 400; }
 /* Decision 75: a login connected after the write-capable warning. */
 .control-boundary--warn { align-items: center; background: var(--warn-tint); color: var(--ink); }
+/* The add flow's scope step. */
+.scope-step { display: flex; flex-direction: column; gap: 10px; }
+.scope-step__totals { font-weight: 600; color: var(--ink); }
+.scope-step__schemas, .scope-step__objects { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.scope-step__schemas { max-height: 46vh; overflow: auto; }
+.scope-step__objects { padding: 6px 0 4px 26px; }
+.scope-step__row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.scope-step__toggle.ui-button { display: inline-flex; gap: 8px; align-items: baseline; justify-content: flex-start; border: 0; background: transparent; padding: 4px 0; min-height: 0; font: inherit; color: var(--ink); cursor: pointer; text-align: left; }
+.scope-step__toggle:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.scope-step__meta { color: var(--muted); font-size: 12.5px; }

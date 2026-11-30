@@ -1340,6 +1340,20 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
     if(draft.rows[0]?.status!=='draft')return reply.code(404).send({error:'connection_draft_not_found'});
     try{return reply.send(await (await connectorForConnection(current.tenantId,request.params.connectionId)).test());}catch(error){return testFailed(error,reply,request.params.connectionId);}
   });
+  // The add flow's scope step: the source's catalog (names and types only, read from the information schema; nothing is
+  // profiled, sampled or stored) so the person chooses what to profile before activation.
+  app.get<{Params:{connectionId:string}}>('/api/connections/:connectionId/catalog',async(request,reply)=>{
+    const current=await authenticatedSession(request);if(!current)return reply.code(401).send({error:'unauthorized'});
+    if(!/^[0-9a-f-]{36}$/i.test(request.params.connectionId))return reply.code(404).send({error:'connection_not_found'});
+    const row=(await withTenant(options.pool,current.tenantId,client=>client.query<{status:string;connector_type:string}>('SELECT status,connector_type FROM registry.connections WHERE tenant_id=$1 AND connection_id=$2',[current.tenantId,request.params.connectionId]))).rows[0];
+    if(!row||!['draft','active'].includes(row.status)||!['postgres','sql_server','snowflake','databricks','excel'].includes(row.connector_type))return reply.code(404).send({error:'connection_not_found'});
+    try{
+      const found=await (await connectorForConnection(current.tenantId,request.params.connectionId)).discover({mode:'profile'});
+      const objects=[...found.objects.map(object=>({qualifiedName:object.qualifiedName,type:object.type})),...found.listOnlyObjects,...found.excludedObjects]
+        .sort((a,b)=>a.qualifiedName.localeCompare(b.qualifiedName));
+      return reply.send({objects});
+    }catch(error){return testFailed(error,reply,request.params.connectionId);}
+  });
   // Decision 57: activation creates the connection and its agent, queues the discovery profile and returns at once. The
   // profile runs in the worker; the Profile page shows its progress. A repeated or concurrent activation (a double click,
   // a retry after a slow network) returns the same connection and job, never an error.
