@@ -22,6 +22,21 @@ const EVIDENCE: Record<Filter, { label: string; color: string; dash: string }> =
   gap: { label: 'Missing', color: '#B91C1C', dash: '2 5' },
 };
 const LANE_X = 24; const LANE_W = 300; const NODE_W = 270; const HEAD = 30; const ROW = 22; const TOP = 48;
+const NAME_FONT = '600 13px Inter, system-ui, sans-serif'; const META_FONT = '500 11px Inter, system-ui, sans-serif';
+let measurer: CanvasRenderingContext2D | null | undefined;
+/** Text width in pixels at `font` (a canvas measure; about 0.6 em per character where no canvas exists). */
+export function textWidth(text: string, font: string): number {
+  if (measurer === undefined) { try { measurer = document.createElement('canvas').getContext('2d'); } catch { measurer = null; } }
+  if (measurer) { measurer.font = font; return measurer.measureText(text).width; }
+  return text.length * Number(/(\d+)px/.exec(font)?.[1] ?? 13) * 0.6;
+}
+/** The text, cut with an ellipsis to fit `width` pixels; the full text stays in the node's title. */
+export function fitText(text: string, width: number, font: string): string {
+  if (textWidth(text, font) <= width) return text;
+  let low = 0; let high = text.length;
+  while (low < high) { const mid = Math.ceil((low + high) / 2); if (textWidth(`${text.slice(0, mid)}…`, font) <= width) low = mid; else high = mid - 1; }
+  return `${text.slice(0, low)}…`;
+}
 const connectorLabel: Record<string, string> = { postgres: 'PostgreSQL', sql_server: 'SQL Server', excel: 'Excel', dbt: 'dbt', snowflake: 'Snowflake', databricks: 'Databricks', tableau: 'Tableau', power_bi: 'Power BI' };
 
 const shortType = (type: string | null) => !type ? '' : type.length > 14 ? `${type.slice(0, 13)}…` : type;
@@ -163,10 +178,9 @@ export function LineageGraph(props: { data: LineageGraphData; onAsk: (question: 
         <g role="button" tabIndex={0} aria-expanded={Boolean(open[dataset.assetId])} aria-label={`${dataset.name}, ${open[dataset.assetId] ? 'hide' : 'show'} columns`} onClick={() => chooseTable(dataset.assetId)} onKeyDown={(event) => { if (event.key === 'Enter') chooseTable(dataset.assetId); }}>
           <rect x={node.x} y={node.y} width={NODE_W} height={node.h} rx={7} fill={dataset.objectType === 'view' ? '#EEF0FC' : dataset.connectorType === 'dbt' ? '#FEFCE8' : '#FFFFFF'} stroke={selected === dataset.assetId ? '#5A67D8' : match ? '#EA580C' : '#CBD5E1'} strokeWidth={selected === dataset.assetId || match ? 2.5 : 1} />
           {columns.length > 0 && <path d={open[dataset.assetId] ? `M${node.x + 9} ${node.y + 12} l4 5 l4 -5` : `M${node.x + 10} ${node.y + 10} l5 4 l-5 4`} fill="none" stroke="#64748B" strokeWidth={1.6} strokeLinecap="round" />}
-          <svg x={node.x + 24} y={node.y} width={NODE_W - (meta ? 96 : 32)} height={HEAD} overflow="hidden">
-            <text className="nl" x={0} y={19}>{dataset.name}<title>{dataset.name}</title></text>
-          </svg>
-          {meta && <text className="nm" x={node.x + NODE_W - 8} y={node.y + 19} textAnchor="end" style={isUnused ? { fill: '#B91C1C' } : undefined}>{meta}</text>}
+          {/* The name is cut with an ellipsis before the type label ("dbt model", "view", "unused"), never under it. */}
+          <text className="nl" x={node.x + 24} y={node.y + 19} style={{ font: NAME_FONT }}>{fitText(dataset.name, NODE_W - 24 - 8 - (meta ? textWidth(meta, META_FONT) + 10 : 0), NAME_FONT)}<title>{dataset.name}</title></text>
+          {meta && <text className="nm" x={node.x + NODE_W - 8} y={node.y + 19} textAnchor="end" style={{ font: META_FONT, ...(isUnused ? { fill: '#B91C1C' } : { fill: '#64748B' }) }}>{meta}</text>}
         </g>
         {open[dataset.assetId] && columns.map((field, index) => {
           const y = node.y + HEAD + index * ROW + 2; const inPath = columnClosure?.nodes.has(field.assetId); const isSelected = column === field.assetId; const gap = !off.gap && gapsFor(field.assetId).length > 0;
