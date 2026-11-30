@@ -23,7 +23,16 @@ async function flows(connectionId: string) {
     `SELECT f.qualified_name AS from_name,t.qualified_name AS to_name,r.granularity,a.evidence_method,cardinality(a.evidence_ids) AS evidence
      FROM graph.relationships r JOIN graph.assets f ON f.tenant_id=r.tenant_id AND f.asset_id=r.from_asset_id JOIN graph.assets t ON t.tenant_id=r.tenant_id AND t.asset_id=r.to_asset_id
      JOIN graph.assertions a ON a.tenant_id=r.tenant_id AND a.relationship_id=r.relationship_id AND a.valid_to IS NULL
-     WHERE r.tenant_id=$1 AND r.family='data_flow' AND t.source_id=$2 ORDER BY 1,2`, [tenantId, connectionId])).rows);
+     WHERE r.tenant_id=$1 AND r.family='data_flow' AND t.source_id=$2 AND f.source_id=$2 ORDER BY 1,2`, [tenantId, connectionId])).rows);
+}
+/** Data flows into this source from another one: on the testbed these are only probable copies (decision 76), inferred
+ *  and never verified, since PostgreSQL and SQL Server hold tables of the same names. View lineage never crosses sources. */
+async function crossSource(connectionId: string) {
+  return withTenant(adminPool, tenantId, async (db) => (await db.query<{ evidence_method: string; verification: string | null; kind: string | null }>(
+    `SELECT a.evidence_method,a.verification,a.transformation->>'kind' AS kind
+     FROM graph.relationships r JOIN graph.assets f ON f.tenant_id=r.tenant_id AND f.asset_id=r.from_asset_id JOIN graph.assets t ON t.tenant_id=r.tenant_id AND t.asset_id=r.to_asset_id
+     JOIN graph.assertions a ON a.tenant_id=r.tenant_id AND a.relationship_id=r.relationship_id AND a.valid_to IS NULL
+     WHERE r.tenant_id=$1 AND r.family='data_flow' AND t.source_id=$2 AND f.source_id<>$2`, [tenantId, connectionId])).rows);
 }
 
 describe('contract 6 parsed view lineage on the testbed', () => {
@@ -67,6 +76,8 @@ describe('contract 6 parsed view lineage on the testbed', () => {
     if (!process.env.SQLSERVER_TESTBED_PASSWORD) throw new Error('SQLSERVER_TESTBED_PASSWORD is required; run pnpm testbed:up first.');
     const id = await connect({ connectorType: 'sql_server', displayName: 'SQL Server testbed', credential: { host: process.env.SQLSERVER_TESTBED_HOST, port: Number(process.env.SQLSERVER_TESTBED_PORT), database: process.env.SQLSERVER_TESTBED_DATABASE, username: process.env.SQLSERVER_TESTBED_USERNAME, password: process.env.SQLSERVER_TESTBED_PASSWORD, trustServerCertificate: true } });
     expectViews(await flows(id), truth.views.sql_server);
+    // Same-named tables in the PostgreSQL testbed may be inferred as probable copies (decision 76): never parsed, never verified.
+    expect((await crossSource(id)).filter((row) => !(row.evidence_method === 'inferred' && row.kind === 'probable_copy' && row.verification === 'unverified'))).toEqual([]);
   });
   it('c6_dbt_artifacts_uploaded_for_the_warehouse_give_declared_tables_parsed_columns_and_explicit_gaps', async () => {
     expect(postgresId).not.toBe('');
