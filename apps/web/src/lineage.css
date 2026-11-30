@@ -72,3 +72,24 @@
 /* Decision 76: a probable copy across connections (inferred, dashed amber). */
 .lineage-copy { color: #A16207; background: #CA8A041a; margin-left: 6px; }
 .lineage-copy-panel { display: flex; flex-direction: column; gap: 8px; }
+
+/* Systems map (many connections): one node per connection, one arrow per pair of connections with lineage. */
+.lineage-map { margin: 0; background: var(--surface, #fff); border: 1px solid var(--line, #e2e8f0); border-radius: 12px; padding: 14px 16px; display: flex; flex-direction: column; gap: 8px; }
+.lineage-map-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.lineage-map-head h2 { margin: 0; font-size: 15px; }
+.lineage-map-head p { margin: 0; flex: 1; min-width: 240px; }
+.lineage-map-wrap { overflow-x: auto; }
+.lineage-map-node, .lineage-map-pair { cursor: pointer; }
+.lineage-map-node:focus-visible rect, .lineage-map-pair:focus-visible .lineage-map-line { outline: none; stroke-width: 4; }
+.lineage-map-node:focus-visible { outline: 2px solid var(--primary, #5A67D8); outline-offset: 2px; }
+.lineage-map-pair:focus-visible { outline: 2px solid var(--primary, #5A67D8); }
+.lineage-map-name { font: 600 13px Inter, system-ui, sans-serif; fill: var(--ink, #0f172a); }
+.lineage-map-type { font: 500 11.5px Inter, system-ui, sans-serif; fill: #64748B; }
+.lineage-map-label { font: 600 11px Inter, system-ui, sans-serif; }
+.lineage-map-missing { font: 600 11px Inter, system-ui, sans-serif; }
+.lineage-scope { display: flex; align-items: center; gap: 10px; margin: 0 0 8px; font-weight: 600; }
+.lineage-bundles { list-style: none; margin: 0 0 10px; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.lineage-bundle.ui-button { width: 100%; justify-content: flex-start; gap: 10px; text-align: left; flex-wrap: wrap; }
+.lineage-bundle i { display: inline-block; width: 28px; flex: none; }
+.lineage-bundle .faint { margin-left: auto; }
+@media (prefers-reduced-motion: reduce) { .lineage-map * { transition: none; } }
