@@ -6,9 +6,8 @@ import { adminUrl } from '@scaleinsyght/db';
 
 const envPath = resolve(process.cwd(), '.env');
 const requestedDatabase = process.env.SI_TEST_DATABASE;
-const testDatabase = lstatSync(envPath, { throwIfNoEntry: false })?.isFile()
-  ? parse(readFileSync(envPath)).SI_TEST_DATABASE
-  : undefined;
+if (!lstatSync(envPath, { throwIfNoEntry: false })?.isFile()) process.exit(1);
+const testDatabase = parse(readFileSync(envPath)).SI_TEST_DATABASE;
 if (!testDatabase || !/^si_test(?:_[a-z0-9]+)*$/.test(testDatabase) || testDatabase.startsWith('si_testbed')) {
   process.exit(1);
 }
