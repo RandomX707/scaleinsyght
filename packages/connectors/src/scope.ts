@@ -9,6 +9,8 @@ export type ControlsPolicy = {
   newObjects: 'approve'|'rules'|'ignore';
   leavingScope: 'keep';
   approval: boolean;
+  /** Snowflake (decision 73): the nightly run may resume a suspended warehouse. Off when absent. */
+  resumeWarehouseForNightly?: boolean;
 };
 
 function matches(pattern: string, name: string): boolean {

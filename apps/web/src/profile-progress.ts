@@ -70,6 +70,9 @@ export function failureCopy(job: ProfileJob): string {
     case 'source_certificate_rejected': return 'The server’s certificate couldn’t be verified. Ask your database administrator for a trusted certificate, or add the connection again with SSL mode set to Require instead of Verify full.';
     case 'source_login_failed': return 'The database rejected the user name or password. Check the login, then remove and add the connection again.';
     case 'source_database_not_found': return 'The database name wasn’t found on the server. Check the name, then add the connection again.';
+    case 'source_warehouse_suspended': return 'The nightly run was skipped because the Snowflake warehouse was suspended. Allow the nightly run to resume it in Controls, or profile now.';
+    case 'snowflake_connector_role_not_read_only': return 'This Snowflake role can change data or is an administrator role. Connect with a role that can only read.';
+    case 'snowflake_key_invalid': return 'The Snowflake private key could not be read. Check the PEM and its passphrase, then add the connection again.';
     case 'source_unreachable': return 'The server couldn’t be reached. Check the host, the port and that the server allows connections from this network, then retry.';
     case 'source_permission_denied': return 'The login isn’t allowed to read these tables. Grant it read access to the schemas you want profiled, then retry.';
     case 'source_query_timeout': return 'The source took too long to answer. Retry when it is less busy, or narrow the scope in Controls.';

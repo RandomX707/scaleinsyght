@@ -73,6 +73,23 @@ test('phase1_connector_add_starts_with_empty_state_and_real_postgres_credentials
  await expect(page.getByLabel('Test source')).toHaveCount(0);
 });
 
+test('phase1_connector_add_offers_snowflake_with_key_pair_or_password',async({page})=>{
+ // Decision 73: the form only. No Snowflake account is reached; a malformed credential is refused before it is stored.
+ await signIn(page,'phase1-profile@synthetic.example');
+ await page.getByRole('link',{name:/Connectors/}).click();
+ await page.locator('.page-heading').getByRole('button',{name:/Add connector/}).click();
+ await page.getByLabel('Source type').selectOption('snowflake');
+ await expect(page.getByRole('heading',{name:'Add a Snowflake source'})).toBeVisible();
+ for(const label of ['Account','Warehouse','Database','Role (optional)','Username','Authentication','Private key (PEM)','Key passphrase (optional)'])await expect(page.getByLabel(label,{exact:true})).toBeVisible();
+ await expect(page.getByLabel('Host')).toHaveCount(0);
+ await expect(page.getByText('Profiling runs on this warehouse and uses its credits.',{exact:false})).toBeVisible();
+ await page.getByLabel('Authentication').selectOption('password');
+ await expect(page.getByLabel('Password',{exact:true})).toBeVisible();
+ await expect(page.getByLabel('Private key (PEM)')).toHaveCount(0);
+ const refused=await page.evaluate(async()=>{const response=await fetch('/api/connections',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({connectorType:'snowflake',displayName:'Harbor cloud',snowflake:{account:'riverside-analytics',warehouse:'WH; DROP',database:'HARBOR',username:'svc',authMethod:'password',password:'x'}})});return {status:response.status,body:await response.json()};});
+ expect(refused).toEqual({status:400,body:{error:'snowflake_credentials_invalid'}});
+});
+
 test('empty_home_never_starts_an_answer_or_returns_fixture_data',async({page})=>{
  await signIn(page,'phase1-search@synthetic.example');
  await expect(page.getByRole('heading',{name:'Connect a source to get started'})).toBeVisible();

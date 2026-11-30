@@ -11,7 +11,7 @@ describe('gap audit structure', () => {
     const items = rows.map((row) => row[0]!.toLowerCase());
     const duplicates = items.filter((item, index) => items.indexOf(item) !== index);
     expect(duplicates).toEqual([]);
-    for (const row of rows) expect(['Real', 'Missing', 'Missing — untested'], row[0]).toContain(row[1]);
+    for (const row of rows) expect(['Real', 'Missing', 'Missing — untested', 'Built — to be verified by Yashaswi on a live account'], row[0]).toContain(row[1]);
   });
 
   it('gap_audit_has_one_header_note_and_one_table', () => {
