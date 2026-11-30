@@ -8,7 +8,7 @@ export type StatementLineage = {
   columns: Array<{ column: string; kind: 'direct' | 'derived'; sources: Array<{ table: string; column: string }> }>;
   unresolved: string[];
 };
-export type LineageDialect = 'postgres' | 'sql_server' | 'snowflake';
+export type LineageDialect = 'postgres' | 'sql_server' | 'snowflake' | 'databricks';
 
 export class SqlParserUnavailable extends Error { constructor() { super('sql_parser_unavailable'); } }
 

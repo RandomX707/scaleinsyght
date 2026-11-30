@@ -56,6 +56,13 @@ describe('profile failures and notes', () => {
     for (const code of ['source_ssl_required', 'source_certificate_rejected', 'source_login_failed', 'source_database_not_found', 'source_unreachable', 'source_permission_denied', 'source_query_timeout', 'discovery_abandoned', 'anything_else'])
       expect(profileProgress({ state: 'FAILED', phase: 'listing', failure_code: code }).message).not.toMatch(/_/);
   });
+  it('explains a nightly run skipped for a suspended or stopped warehouse, not as a removed connection', () => {
+    // Decision 73: Snowflake and Databricks end such a run as CANCELLED with its own reason.
+    expect(profileProgress({ state: 'CANCELLED', phase: 'listing', failure_code: 'source_warehouse_suspended' }).message).toMatch(/warehouse was suspended or stopped/);
+    expect(profileProgress({ state: 'CANCELLED', phase: 'listing' }).message).toBe('This profile was stopped because the connection was removed.');
+    for (const code of ['source_warehouse_starting', 'databricks_connector_role_not_read_only', 'databricks_read_only_unverifiable', 'databricks_catalog_not_found'])
+      expect(profileProgress({ state: 'FAILED', phase: 'listing', failure_code: code }).message, code).not.toMatch(/_/);
+  });
   it('explains what a completed profile could not do fully', () => {
     expect(profileProgress({ state: 'COMPLETED', phase: 'done', limited_count: 9, failed_count: 1 }).notes).toEqual([
       '9 large tables were profiled without statistics or sensitivity samples, because the source took too long to scan them. Their columns and row counts are recorded.',

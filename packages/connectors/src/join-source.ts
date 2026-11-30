@@ -16,7 +16,7 @@ export type JoinedProjectionRow = { join_key: string | null; dimension: string |
 
 export function compileJoinProjection(
   input: JoinProjection, relation: string, columns: ReadonlySet<string>, type: AssetType, scope: ConnectorScope | undefined,
-  dialect: 'postgres' | 'sql_server',
+  dialect: 'postgres' | 'sql_server' | 'snowflake' | 'databricks',
 ): string {
   if (!Number.isSafeInteger(input.inputRows) || input.inputRows < 1 || input.inputRows > 1_250_000
     || !Number.isSafeInteger(input.minorUnitScale ?? 0) || (input.minorUnitScale ?? 0) < 0 || (input.minorUnitScale ?? 0) > 6) {
@@ -31,6 +31,7 @@ export function compileJoinProjection(
   }
   // A key is permitted only as a dedicated join projection. A caller cannot also release it through a dimension.
   if (input.groupColumn === input.keyColumn || input.amountColumn === input.keyColumn) throw new Error('object_out_of_scope');
+  if (dialect === 'snowflake' || dialect === 'databricks') return warehouseProjection(input, relation, dialect);
   const postgres = dialect === 'postgres';
   const quote = (name: string) => postgres ? `"${name.replaceAll('"','""')}"` : `[${name.replaceAll(']',']]')}]`;
   const text = postgres ? 'text' : 'nvarchar(max)';
@@ -59,4 +60,37 @@ export function compileJoinProjection(
 export function projectionGroup(row: JoinedProjectionRow, limit: number): JoinGroup {
   if (BigInt(row.input_count) > BigInt(limit)) throw new Error('cross_source_input_limit');
   return { key: row.join_key, group: row.dimension, count: Number(row.n), amountMinor: BigInt(row.amount) };
+}
+
+/**
+ * Snowflake and Databricks (decision 73). Keys and dimensions are grouped on the hex of their UTF-8 bytes, so grouping is
+ * byte-exact under any column collation, and decoded back to text by decodeHexProjection. The input count comes from a
+ * cross join with the total rather than a window function, so INSYGHT's SQL guard can parse the statement in both
+ * dialects (node-sql-parser 4.18 parses no window function in its Hive dialect). Identifiers come from the catalog.
+ */
+function warehouseProjection(input: JoinProjection, relation: string, dialect: 'snowflake' | 'databricks'): string {
+  const snowflake = dialect === 'snowflake';
+  const quote = (name: string) => snowflake ? `"${name.replaceAll('"', '""')}"` : `\`${name.replaceAll('`', '``')}\``;
+  const text = snowflake ? 'VARCHAR' : 'STRING';
+  const hex = (value: string) => snowflake ? `HEX_ENCODE(CAST(${value} AS VARCHAR))` : `hex(CAST(${value} AS STRING))`;
+  const dimension = input.groupColumn ? hex(quote(input.groupColumn)) : `CAST(NULL AS ${text})`;
+  const factor = 10 ** (input.minorUnitScale ?? 0);
+  const amount = input.amountColumn ? `CAST(${quote(input.amountColumn)} * ${factor} AS DECIMAL(38,0))` : 'CAST(0 AS DECIMAL(38,0))';
+  const name = (alias: string) => quote(alias);
+  return `WITH projected AS (SELECT ${hex(quote(input.keyColumn))} AS ${name('join_key')}, ${dimension} AS ${name('dimension')}, ${amount} AS ${name('minor_amount')} FROM ${relation} LIMIT ${input.inputRows + 1}), `
+    + `grouped AS (SELECT ${name('join_key')}, ${name('dimension')}, COUNT(*) AS ${name('n')}, COALESCE(SUM(${name('minor_amount')}), 0) AS ${name('amount')} FROM projected GROUP BY ${name('join_key')}, ${name('dimension')}), `
+    + `total AS (SELECT SUM(${name('n')}) AS ${name('input_count')} FROM grouped) `
+    + `SELECT CAST(g.${name('join_key')} AS ${text}) AS ${name('join_key')}, CAST(g.${name('dimension')} AS ${text}) AS ${name('dimension')}, CAST(g.${name('n')} AS ${text}) AS ${name('n')}, `
+    + `CAST(g.${name('amount')} AS ${text}) AS ${name('amount')}, CAST(t.${name('input_count')} AS ${text}) AS ${name('input_count')} FROM grouped g CROSS JOIN total t`;
+}
+
+/** Turns a Snowflake or Databricks projection row (hex keys) back into the text keys every reader yields. */
+export function decodeHexProjection(row: Record<string, unknown>): JoinedProjectionRow {
+  const decode = (value: unknown) => {
+    if (value === null || value === undefined) return null;
+    const hex = String(value);
+    if (!/^(?:[0-9A-Fa-f]{2})*$/.test(hex)) throw new Error('cross_source_invalid_input');
+    return Buffer.from(hex, 'hex').toString('utf8');
+  };
+  return { join_key: decode(row.join_key), dimension: decode(row.dimension), n: String(row.n), amount: String(row.amount), input_count: String(row.input_count) };
 }

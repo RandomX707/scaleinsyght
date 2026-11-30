@@ -15,7 +15,8 @@
  *   statement with its bind markers (?) replaced by a string literal, because node-sql-parser 4.18 cannot parse
  *   Snowflake bind markers, and the original text runs with the binds. New: the ReadOnlyConnector contract (catalog
  *   harvest, profiling with samples, K11 change signatures, view and routine definitions, declared keys, ID values for
- *   fingerprints, typed query intents) and the nightly warehouse check (decision 73).
+ *   fingerprints, typed query intents), the cross-source join reader (readJoinInput, added with #92) and the nightly warehouse
+ *   check (decision 73).
  *
  * Decision-13 security and licence review (30 Nov 2026)
  *   - Module: first-party INSYGHT code. No secret is logged or returned; errors are reduced to codes and sanitized
@@ -38,6 +39,7 @@ import { classifyColumn } from '@scaleinsyght/classification';
 import { columnScope, objectScope } from './scope.js';
 import { CATALOG_ROW_LIMIT, sourceTimeouts, withSourceDeadline, type SourceTimeoutOptions } from './limits.js';
 import { inIdSample, snowflakeIdSampleCondition } from './id-sample.js';
+import { compileJoinProjection, decodeHexProjection, projectionGroup, type JoinProjection } from './join-source.js';
 import { DEFAULT_SAMPLING, SENSITIVITY_MIN_VALUES, SENSITIVITY_VALUES, type SamplingLimits, catalogEstimate, samplePercent } from './sampling.js';
 import { UNMEASURED, type ColumnStatistics, type ConnectorScope, type DiscoveredObject, type DiscoveryResult, type ObjectOrigin, type ObjectProfile, type ReadOnlyConnector, type Routine } from './index.js';
 
@@ -549,6 +551,22 @@ export class SnowflakeConnector implements ReadOnlyConnector {
     const rows = await this.run({ sql, binds, allow, data: true });
     if (rows.length > this.maxRows) throw new Error('snowflake_connector_result_limit_exceeded');
     return { sql, rows };
+  }
+
+  /** The cross-source reader (#92): one guarded projection grouped at the source, its hex keys decoded here. Aborting
+   *  destroys the session, which ends the running statement. */
+  async *readJoinInput(input: JoinProjection, signal: AbortSignal, scope?: ConnectorScope) {
+    signal.throwIfAborted();
+    const table = this.tables.get(input.table);
+    if (!table) throw new Error('asset_not_found');
+    const columns = new Set((this.columnsByTable.get(input.table) ?? []).map((column) => column.name));
+    const sql = compileJoinProjection(input, this.fullName(table), columns, table.type, scope, 'snowflake');
+    const stop = () => { const opening = this.session; this.session = null; if (opening) void opening.then((session) => session.destroy(() => undefined), () => undefined); };
+    signal.addEventListener('abort', stop, { once: true });
+    try {
+      const rows = await this.run({ sql, allow: this.allow(table), data: true });
+      for (const row of rows) { signal.throwIfAborted(); yield projectionGroup(decodeHexProjection(row), input.inputRows); }
+    } finally { signal.removeEventListener('abort', stop); }
   }
 
   async close(): Promise<void> {

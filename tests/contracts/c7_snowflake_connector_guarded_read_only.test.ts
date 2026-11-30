@@ -50,6 +50,7 @@ describe('Snowflake connector (decision 73)', () => {
       { kind: 'grouped_join', leftTable: 'SALES.ORDERS', rightTable: 'SALES.CUSTOMERS', leftColumn: 'CUSTOMER_ID', rightColumn: 'CUSTOMER_ID', aggregate: { operation: 'count' }, groupByTable: 'right', groupBy: 'REGION', emptyGroups: 'zero', filters: [{ table: 'left', column: 'AMOUNT', operator: 'gt', value: 0 }, { table: 'right', column: 'REGION', operator: 'neq', value: 'East' }] },
       { kind: 'average_count_by', table: 'SALES.ORDERS', entityColumn: 'CUSTOMER_ID', groupBy: 'AMOUNT' },
     ]) await connector.executeQueryIntent(intent, true);
+    for await (const group of connector.readJoinInput({ table: 'SALES.ORDERS', keyColumn: 'CUSTOMER_ID', groupColumn: 'AMOUNT', amountColumn: 'AMOUNT', minorUnitScale: 2, inputRows: 100 }, new AbortController().signal)) expect(group).toBeTruthy();
     await connector.close();
     expect(sdk.record.statements.length).toBeGreaterThan(20);
     assertGuarded(sdk.record.statements);
@@ -176,5 +177,11 @@ describe('Snowflake connector (decision 73)', () => {
     expect((await connector.viewDefinitions())[0]).toMatchObject({ qualifiedName: 'SALES.ORDERS_BY_REGION', schema: 'SALES' });
     // Decision 61: the consistent ID sample is selected in SQL and checked again in code.
     expect(await connector.distinctValues('SALES.ORDERS', 'ORDER_ID', 100, { sample: true })).toEqual(['16', '32']);
+ 
+    // #92: the cross-source reader groups at the source on the hex of each key's bytes and yields text keys.
+    const groups = [];
+    for await (const group of connector.readJoinInput({ table: 'SALES.ORDERS', keyColumn: 'CUSTOMER_ID', groupColumn: 'AMOUNT', inputRows: 100 }, new AbortController().signal)) groups.push(group);
+    expect(groups).toEqual([{ key: 'C-1', group: 'Nord', count: 2, amountMinor: 0n }]);
+    await expect(connector.readJoinInput({ table: 'SALES.ORDERS', keyColumn: 'CUSTOMER_ID', inputRows: 1 }, new AbortController().signal).next()).rejects.toThrow('cross_source_input_limit');
   });
 });

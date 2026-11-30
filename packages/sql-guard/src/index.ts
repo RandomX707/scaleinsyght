@@ -1,7 +1,9 @@
 /**
- * Provenance (CLAUDE.md non-negotiable 2, decision 13; decision 72)
+ * Provenance (CLAUDE.md non-negotiable 2, decision 13; decision 73)
  *   Source: RandomX707/INSYGHT backend/agents/sqlGuard.js, main at 56669ee. Copied 30 Nov 2026.
- *   Changes: TypeScript types and an ES module export only. Rules, messages, dialect map and limits are unchanged.
+ *   Changes: TypeScript types and an ES module export only. Rules, messages and limits are unchanged. One adaptation,
+ *   30 Nov 2026: the dialect map gains `databricks: 'Hive'`, the same entry INSYGHT added at main e9279e0 with its
+ *   Databricks connector (before it, a Databricks statement fell through to the MySQL dialect).
  *   Its tests (backend/tests/agents/sqlGuard.test.js at 56669ee) are ported to tests/unit/sql-guard.test.ts.
  *
  * Decision-13 security and licence review (30 Nov 2026)
@@ -13,11 +15,11 @@
  *     bounds the row count with LIMIT.
  *   - What it does not do: it holds no credentials, opens no connection and runs nothing. It is a check in front of a
  *     read-only login, never a replacement for one (non-negotiable 3).
- *   - Known limits, unchanged from the source: the dialect map has no Databricks entry (an unknown type parses as MySQL);
- *     the function allowlist applies to PostgreSQL only; for dialects other than governed PostgreSQL, LIMIT is appended
+ *   - Known limits, unchanged from the source: an unknown connection type parses as MySQL; the Hive dialect (Databricks)
+ *     parses no window function, no TABLESAMPLE clause and no bind marker; the function allowlist applies to PostgreSQL only; for dialects other than governed PostgreSQL, LIMIT is appended
  *     as text. Callers that must not have their statement rewritten run their original text after a safe result
  *     (as INSYGHT's Snowflake connector does).
- *   - Used by: the Snowflake and Databricks connectors only, for now (decision 72). PostgreSQL, SQL Server and Excel are
+ *   - Used by: the Snowflake and Databricks connectors only, for now (decision 73). PostgreSQL, SQL Server and Excel are
  *     open items in docs/gap-audit.md.
  *
  * SQL Guard — deterministic SQL safety layer.
@@ -44,7 +46,7 @@ type AstNode = { [key: string]: unknown };
 type LimitValue = { type: string; value: number | string };
 type LimitClause = { seperator: string; value: LimitValue[] };
 
-export type GuardConnectionType = 'starrocks' | 'hive' | 'postgres' | 'postgresql' | 'snowflake' | (string & {});
+export type GuardConnectionType = 'starrocks' | 'hive' | 'postgres' | 'postgresql' | 'snowflake' | 'databricks' | (string & {});
 export type GuardOptions = {
   /** Refuse unless an object or schema allowlist is given and every referenced object is on it. */
   requireAllowlist?: boolean;
@@ -64,6 +66,7 @@ const DIALECT_MAP: Record<string, string> = {
   postgres: 'PostgresQL',
   postgresql: 'PostgresQL',
   snowflake: 'Snowflake',
+  databricks: 'Hive',
 };
 
 const BLOCKED_STATEMENT_TYPES = new Set([
@@ -89,7 +92,7 @@ const unsafe = (error: string): GuardResult => ({ safe: false, sql: '', error })
  *
  * @param sql - Raw SQL
  * @param allowedTables - Fully qualified table names the user may access, e.g. ['db.orders']
- * @param connType - Connection type ('starrocks' | 'hive' | 'postgres' | 'snowflake')
+ * @param connType - Connection type ('starrocks' | 'hive' | 'postgres' | 'snowflake' | 'databricks')
  * options.allowedSchemas - optional schema-level allowlist (schema.object accepted for listed schemas)
  */
 export function guardSql(sql: unknown, allowedTables: string[] = [], connType: GuardConnectionType = 'starrocks', options: GuardOptions = {}): GuardResult {

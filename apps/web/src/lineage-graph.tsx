@@ -22,7 +22,7 @@ const EVIDENCE: Record<Filter, { label: string; color: string; dash: string }> =
   gap: { label: 'Missing', color: '#B91C1C', dash: '2 5' },
 };
 const LANE_X = 24; const LANE_W = 300; const NODE_W = 270; const HEAD = 30; const ROW = 22; const TOP = 48;
-const connectorLabel: Record<string, string> = { postgres: 'PostgreSQL', sql_server: 'SQL Server', excel: 'Excel', dbt: 'dbt', snowflake: 'Snowflake', tableau: 'Tableau', power_bi: 'Power BI' };
+const connectorLabel: Record<string, string> = { postgres: 'PostgreSQL', sql_server: 'SQL Server', excel: 'Excel', dbt: 'dbt', snowflake: 'Snowflake', databricks: 'Databricks', tableau: 'Tableau', power_bi: 'Power BI' };
 
 const shortType = (type: string | null) => !type ? '' : type.length > 14 ? `${type.slice(0, 13)}…` : type;
 function curve(x1: number, y1: number, x2: number, y2: number) {

@@ -34,6 +34,15 @@ class SqlParseContracts(unittest.TestCase):
         self.assertEqual(result["unresolved"], [])
         self.assertNotIn("100", str(result))
 
+    def test_lineage_reads_databricks_views(self):
+        # Decision 73: Unity Catalog view text (backtick identifiers, catalog-qualified names) in the databricks dialect.
+        schema = {"sales.orders": {"customer_id": "bigint", "amount": "decimal"}, "sales.customers": {"customer_id": "bigint", "region": "string"}}
+        result = statement_lineage("select c.region, sum(o.amount) as total from `harbor`.`sales`.`orders` o join `harbor`.`sales`.`customers` c "
+                                   "on c.customer_id = o.customer_id where o.amount > 'SYNTHETIC_SECRET' group by c.region", "databricks", schema)
+        self.assertEqual(result["reads"], ["sales.customers", "sales.orders"])
+        self.assertIn({"column": "total", "kind": "derived", "sources": [{"table": "sales.orders", "column": "amount"}]}, result["columns"])
+        self.assertNotIn("SYNTHETIC_SECRET", str(result))
+
     def test_lineage_never_invents_sources_for_tables_outside_the_schema(self):
         result = statement_lineage("select o.order_id, c.claim_amount from analytics.stg_orders o left join billing.claims c on c.order_id = o.order_id",
                                    "postgres", {"analytics.stg_orders": {"order_id": "int"}})

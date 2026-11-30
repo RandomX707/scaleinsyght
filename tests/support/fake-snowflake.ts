@@ -73,6 +73,7 @@ export function catalogHandler(overrides: Array<[RegExp, Answer]> = []) {
     if (/AS "s0"/.test(sql)) return [];
     if (/^SELECT COUNT\(\*\) AS "total"/.test(sql)) return [{ total: 4, n0: 4, d0: 4, l0: null, n1: 4, d1: 3, l1: null, n2: 3, d2: 3, l2: null }];
     if (/^SELECT DISTINCT CAST/.test(sql)) return [{ v: '16' }, { v: '32' }];
+    if (/^WITH projected AS/.test(sql)) return [{ join_key: Buffer.from('C-1').toString('hex').toUpperCase(), dimension: Buffer.from('Nord').toString('hex').toUpperCase(), n: '2', amount: '0', input_count: '2' }];
     return [];
   };
 }

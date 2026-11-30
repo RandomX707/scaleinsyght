@@ -14,7 +14,7 @@ class ParseError(ValueError):
 
 
 def parse_sql(sql: str, dialect: str) -> dict:
-    dialects = {"postgres": "postgres", "sql_server": "tsql", "snowflake": "snowflake"}
+    dialects = {"postgres": "postgres", "sql_server": "tsql", "snowflake": "snowflake", "databricks": "databricks"}
     if dialect not in dialects:
         raise ParseError("unsupported_dialect")
     if not isinstance(sql, str) or not sql.strip() or len(sql) > 100_000:
@@ -41,7 +41,7 @@ def parse_sql(sql: str, dialect: str) -> dict:
     return {"field_flows": flows, "scrubbed_sql": scrubbed.sql(dialect=dialects[dialect])}
 
 
-DIALECTS = {"postgres": "postgres", "sql_server": "tsql", "snowflake": "snowflake"}
+DIALECTS = {"postgres": "postgres", "sql_server": "tsql", "snowflake": "snowflake", "databricks": "databricks"}
 
 
 def _table_name(table: exp.Table) -> str:
@@ -120,14 +120,14 @@ def statement_lineage(sql: str, dialect: str, schema: dict, default_schema: str 
 
 class LineageRequest(BaseModel):
     sql: str = Field(min_length=1, max_length=100_000)
-    dialect: Literal["postgres", "sql_server", "snowflake"]
+    dialect: Literal["postgres", "sql_server", "snowflake", "databricks"]
     tables: dict[str, dict[str, str]] = Field(max_length=2_000)
     default_schema: str | None = Field(default=None, max_length=128)
 
 
 class ParseRequest(BaseModel):
     sql: str = Field(min_length=1, max_length=100_000)
-    dialect: Literal["postgres", "sql_server", "snowflake"]
+    dialect: Literal["postgres", "sql_server", "snowflake", "databricks"]
 
 
 app = FastAPI(title="Scale Insyght SQL parser", docs_url=None, redoc_url=None)

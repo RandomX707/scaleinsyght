@@ -3,7 +3,7 @@ export type { JoinGroup, JoinProjection } from './join-source.js';
 export { connectionConnectTimeout, connectionQueryTimeout } from './limits.js';
 import type { ControlsPolicy } from './scope.js';
 export { objectScope, columnScope, type ControlsPolicy } from './scope.js';
-export type SourceConnectorType = 'sql_server' | 'postgres' | 'snowflake' | 'excel' | 'lake' | 'crm';
+export type SourceConnectorType = 'sql_server' | 'postgres' | 'snowflake' | 'databricks' | 'excel' | 'lake' | 'crm';
 export type AssetType = 'table' | 'view';
 export type ScopeMode = 'profile' | 'list_only' | 'exclude';
 
@@ -61,7 +61,7 @@ export interface ObjectProfile {
 
 /** estimated: from a sample or the database's catalog statistics, not a full scan (decision 59). */
 export type ColumnStatistics = { nullRate: number | null; distinctCount: number | null; averageLength?: number | null; estimated?: boolean };
-export { ID_SAMPLE_MINIMUM_DISTINCT, ID_SAMPLE_MODULUS, inIdSample, postgresIdSampleCondition, sqlServerIdSampleCondition, snowflakeIdSampleCondition } from './id-sample.js';
+export { ID_SAMPLE_MINIMUM_DISTINCT, ID_SAMPLE_MODULUS, inIdSample, postgresIdSampleCondition, sqlServerIdSampleCondition, snowflakeIdSampleCondition, databricksIdSampleCondition } from './id-sample.js';
 /** Large tables are sampled rather than skipped (decision 59, ./sampling.ts). */
 export { EXACT_COUNT_LIMIT, STATISTICS_SAMPLE_ROWS, SENSITIVITY_SAMPLE_ROWS, samplePercent, catalogEstimate, distinctFromCatalog } from './sampling.js';
 export const UNMEASURED: ColumnStatistics = { nullRate: null, distinctCount: null, averageLength: null };
@@ -147,5 +147,6 @@ export interface ReadOnlyConnector {
 export { PostgresConnector, createPostgresConnector, groupTableKeys, splitRoutineArguments, type PostgresStructuralReference } from './postgres.js';
 export { SqlServerConnector, createSqlServerConnector, type SqlServerConnection } from './sql-server.js';
 export { SnowflakeConnector, createSnowflakeConnector, snowflakeCredentialProblem, assertPrivateKey as assertSnowflakePrivateKey, classifyQueryError as classifySnowflakeQueryError, UNGUARDED_STATEMENTS as SNOWFLAKE_UNGUARDED_STATEMENTS, type SnowflakeCredential, type SnowflakeSdk, type SnowflakeConnectorInput } from './snowflake.js';
+export { DatabricksConnector, createDatabricksConnector, databricksCredentialProblem, classifyQueryError as classifyDatabricksQueryError, sanitizeReason as sanitizeDatabricksReason, isWarehouseStarting as isDatabricksWarehouseStarting, buildConnectionOptions as buildDatabricksConnectionOptions, UNGUARDED_STATEMENTS as DATABRICKS_UNGUARDED_STATEMENTS, type DatabricksCredential, type DatabricksSdk, type DatabricksConnectorInput, type FetchLike as DatabricksFetch } from './databricks.js';
 export { encryptConnectionSecret, decryptConnectionSecret, type EncryptedConnectionSecret } from './connection-secrets.js';
 export { ExcelConnector, createExcelConnector, parseWorkbook, normaliseIdentifier, type WorkbookSheet, type WorkbookColumn } from './excel.js';

@@ -14,7 +14,7 @@ type AgentData = {
   governed: Array<{ governedId: string; name: string; version: number; approvedBy: string | null; lastRunAt: string | null }>;
   idAgent?: { fields: number; matches: number; paths: number };
 };
-const TYPE: Record<string, string> = { postgres: 'PostgreSQL', sql_server: 'SQL Server', snowflake: 'Snowflake', excel: 'Excel', dbt: 'dbt', tableau: 'Tableau', power_bi: 'Power BI' };
+const TYPE: Record<string, string> = { postgres: 'PostgreSQL', sql_server: 'SQL Server', snowflake: 'Snowflake', databricks: 'Databricks', excel: 'Excel', dbt: 'dbt', tableau: 'Tableau', power_bi: 'Power BI' };
 const name = (connection: Connection | undefined) => connection?.displayName || 'Connected source';
 const list = (items: string[]) => items.length <= 2 ? items.join(' and ') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`;
 const when = (iso: string | null) => iso ? new Date(iso).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'Never';

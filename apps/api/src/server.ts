@@ -7,7 +7,7 @@ import type { Pool } from 'pg';
 import { withTenant, getUsage } from '@scaleinsyght/db';
 import { recordAgentRun, tenantAgent } from '@scaleinsyght/registry';
 import { activateConnection, approveGovernedVersion, createConnectionDraft, createGovernedDraft, deletePersonalMemory, getApprovedGovernedVersion, getPersonalMemory, moveConnectionToGroup, putPersonalMemory, type ConnectorType, type PersonalMemoryData } from '@scaleinsyght/registry';
-import { connectionConnectTimeout, connectionQueryTimeout, decryptConnectionSecret, encryptConnectionSecret, createExcelConnector, createPostgresConnector, createSqlServerConnector, createSnowflakeConnector, snowflakeCredentialProblem, type SnowflakeCredential, type ReadOnlyConnector, type Routine, type SourceConnectorType } from '@scaleinsyght/connectors';
+import { connectionConnectTimeout, connectionQueryTimeout, decryptConnectionSecret, encryptConnectionSecret, createExcelConnector, createPostgresConnector, createSqlServerConnector, createSnowflakeConnector, snowflakeCredentialProblem, type SnowflakeCredential, createDatabricksConnector, databricksCredentialProblem, type DatabricksCredential, type ReadOnlyConnector, type Routine, type SourceConnectorType } from '@scaleinsyght/connectors';
 import { EncryptedArtifactStore } from '@scaleinsyght/artifacts';
 import { decideFinding, getNotifications, latestDiscovery, listFindings, queueDiscovery, queueProfileJob, markNotificationRead, readConnectionScope, readWorkbook, retireConnection, saveConnectionScope, storeWorkbook } from '@scaleinsyght/profiler';
 import { applyPersonalContext, createAnalyticPlan, parseLineageRequest, startAnalyticRun, submitFeedback, type StructuredAnswer } from '@scaleinsyght/analytic';
@@ -91,7 +91,11 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
       const artifactId=latest.rows[0]?.artifact_id;if(!artifactId)throw new Error('excel_workbook_not_uploaded');
       return createExcelConnector({connectTimeoutMs,statementTimeoutMs,id:connectionId,name:row.display_name||'Workbook',workbook:await readWorkbook(options.pool,options.artifactStore,{tenantId,connectionId,artifactId})});
     }
-    if(!['postgres','sql_server','snowflake'].includes(row.connector_type)||!row.ciphertext||!row.nonce||!row.auth_tag)throw new Error('source_connection_requires_credentials');
+    if(!['postgres','sql_server','snowflake','databricks'].includes(row.connector_type)||!row.ciphertext||!row.nonce||!row.auth_tag)throw new Error('source_connection_requires_credentials');
+    if(row.connector_type==='databricks'){
+      // Decision 73: decrypted only here, immediately before use.
+      const connector=createDatabricksConnector({...decryptConnectionSecret<DatabricksCredential>({version:1,ciphertext:row.ciphertext.toString('base64'),nonce:row.nonce.toString('base64'),authTag:row.auth_tag.toString('base64')}),connectTimeoutMs,statementTimeoutMs,id:connectionId,name:row.display_name||'Databricks source',maxRows:1_000});postgresConnectors.set(cacheKey,{connector,timeout:statementTimeoutMs,connectTimeout:connectTimeoutMs});void cached?.connector.close?.().catch(()=>undefined);return connector;
+    }
     if(row.connector_type==='snowflake'){
       // Decision 73: decrypted only here, immediately before use.
       const connector=createSnowflakeConnector({...decryptConnectionSecret<SnowflakeCredential>({version:1,ciphertext:row.ciphertext.toString('base64'),nonce:row.nonce.toString('base64'),authTag:row.auth_tag.toString('base64')}),connectTimeoutMs,statementTimeoutMs,id:connectionId,name:row.display_name||'Snowflake source',maxRows:1_000});postgresConnectors.set(cacheKey,{connector,timeout:statementTimeoutMs,connectTimeout:connectTimeoutMs});void cached?.connector.close?.().catch(()=>undefined);return connector;
@@ -104,7 +108,7 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
     const url=new URL('postgresql://placeholder');url.hostname=secret.host;url.port=String(secret.port);url.username=secret.username;url.password=secret.password;url.pathname=`/${secret.database}`;url.searchParams.set('sslmode',secret.sslMode);
     const connector=createPostgresConnector({connectTimeoutMs,statementTimeoutMs,connectionString:url.toString(),id:connectionId,name:row.display_name||'PostgreSQL source',maxRows:1_000});postgresConnectors.set(cacheKey,{connector,timeout:statementTimeoutMs,connectTimeout:connectTimeoutMs});void cached?.connector.close?.().catch(()=>undefined);return connector;
   };
-  const availableConnectorSources=()=> (options.testSources??[]).filter(source=>['postgres','sql_server','snowflake','excel','lake','crm'].includes(source.type));
+  const availableConnectorSources=()=> (options.testSources??[]).filter(source=>['postgres','sql_server','snowflake','databricks','excel','lake','crm'].includes(source.type));
   app.get('/api/gateways',async(request,reply)=>{
     const current=await authenticatedSession(request);if(!current)return reply.code(401).send({error:'unauthorized'});
     const allowed=await withTenant(options.pool,current.tenantId,client=>client.query("SELECT 1 FROM core.entitlements WHERE tenant_id=$1 AND principal_id=$2 AND capability_id='tenant.gateway.manage' AND allowed AND resource_id IS NULL LIMIT 1",[current.tenantId,current.userId]));
@@ -1241,12 +1245,12 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
       return reply.code(201).send({...run,governedId:request.params.governedId,version:approved.version});
     }catch(error){const code=error instanceof Error?error.message:'governed_run_failed';if(['governed_version_not_found','governed_version_not_approved'].includes(code))return reply.code(404).send({error:code});if(code==='principal_not_entitled')return reply.code(403).send({error:code});if(code==='governed_plan_mismatch'||code.startsWith('analytic_plan'))return reply.code(400).send({error:code});throw error;}
   });
-  app.post<{Body:{sourceId?:string;connectorType?:string;displayName?:string;warehouseConnectionId?:string;snowflake?:Partial<SnowflakeCredential>;credential?:{host?:string;port?:number;database?:string;username?:string;password?:string;sslMode?:string;trustServerCertificate?:boolean}}}>('/api/connections',async(request,reply)=>{
+  app.post<{Body:{sourceId?:string;connectorType?:string;displayName?:string;warehouseConnectionId?:string;snowflake?:Partial<SnowflakeCredential>;databricks?:Partial<DatabricksCredential>;credential?:{host?:string;port?:number;database?:string;username?:string;password?:string;sslMode?:string;trustServerCertificate?:boolean}}}>('/api/connections',async(request,reply)=>{
     const current=await authenticatedSession(request);if(!current)return reply.code(401).send({error:'unauthorized'});
     const source=request.body?.sourceId?availableConnectorSources().find((item)=>item.id===request.body?.sourceId):undefined;
     if(request.body?.sourceId&&!source)return reply.code(400).send({error:'connector_source_not_found'});
     const connectorType=source?.type??request.body?.connectorType;
-    if(connectorType!=='postgres'&&connectorType!=='sql_server'&&connectorType!=='snowflake'&&connectorType!=='excel'&&connectorType!=='dbt'&&connectorType!=='tableau')return reply.code(400).send({error:'connector_type_unsupported'});
+    if(connectorType!=='postgres'&&connectorType!=='sql_server'&&connectorType!=='snowflake'&&connectorType!=='databricks'&&connectorType!=='excel'&&connectorType!=='dbt'&&connectorType!=='tableau')return reply.code(400).send({error:'connector_type_unsupported'});
     const displayName=(request.body?.displayName??source?.name??'').trim();if(displayName.length<1||displayName.length>120)return reply.code(400).send({error:'connection_name_invalid'});
     if(source){const draft=await createConnectionDraft(options.pool,{tenantId:current.tenantId,connectorType:source.type as ConnectorType,sourceRef:source.id});await withTenant(options.pool,current.tenantId,client=>client.query('UPDATE registry.connections SET display_name=$3 WHERE tenant_id=$1 AND connection_id=$2',[current.tenantId,draft.connectionId,displayName]));return reply.code(201).send({connectionId:draft.connectionId,status:'draft',connectorType:source.type,sourceName:displayName});}
     if(connectorType==='dbt'){
@@ -1254,7 +1258,7 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
       const warehouseId=request.body?.warehouseConnectionId;
       if(typeof warehouseId!=='string'||!/^[0-9a-f-]{36}$/i.test(warehouseId))return reply.code(400).send({error:'dbt_warehouse_required'});
       const draft=await withTenant(options.pool,current.tenantId,async(client)=>{
-        const warehouse=await client.query("SELECT 1 FROM registry.connections WHERE tenant_id=$1 AND connection_id=$2 AND status='active' AND connector_type IN ('postgres','sql_server','snowflake')",[current.tenantId,warehouseId]);
+        const warehouse=await client.query("SELECT 1 FROM registry.connections WHERE tenant_id=$1 AND connection_id=$2 AND status='active' AND connector_type IN ('postgres','sql_server','snowflake','databricks')",[current.tenantId,warehouseId]);
         if(!warehouse.rowCount)return null;
         return (await client.query<{connection_id:string}>("INSERT INTO registry.connections(tenant_id,connector_type,status,display_name,source_ref) VALUES($1,'dbt','draft',$2,$3) RETURNING connection_id",[current.tenantId,displayName,`warehouse:${warehouseId}`])).rows[0]!;
       });
@@ -1266,7 +1270,7 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
       const warehouseId=request.body?.warehouseConnectionId;
       if(typeof warehouseId!=='string'||!/^[0-9a-f-]{36}$/i.test(warehouseId))return reply.code(400).send({error:'tableau_warehouse_required'});
       const draft=await withTenant(options.pool,current.tenantId,async(client)=>{
-        const warehouse=await client.query("SELECT 1 FROM registry.connections WHERE tenant_id=$1 AND connection_id=$2 AND status='active' AND connector_type IN ('postgres','sql_server','snowflake')",[current.tenantId,warehouseId]);
+        const warehouse=await client.query("SELECT 1 FROM registry.connections WHERE tenant_id=$1 AND connection_id=$2 AND status='active' AND connector_type IN ('postgres','sql_server','snowflake','databricks')",[current.tenantId,warehouseId]);
         if(!warehouse.rowCount)return null;
         return (await client.query<{connection_id:string}>("INSERT INTO registry.connections(tenant_id,connector_type,status,display_name,source_ref) VALUES($1,'tableau','draft',$2,$3) RETURNING connection_id",[current.tenantId,displayName,`warehouse:${warehouseId}`])).rows[0]!;
       });
@@ -1276,6 +1280,15 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
     if(connectorType==='excel'){
       const draft=await withTenant(options.pool,current.tenantId,async(client)=>client.query<{connection_id:string}>("INSERT INTO registry.connections(tenant_id,connector_type,status,display_name) VALUES($1,'excel','draft',$2) RETURNING connection_id",[current.tenantId,displayName]));
       return reply.code(201).send({connectionId:draft.rows[0]!.connection_id,status:'draft',connectorType,sourceName:displayName});
+    }
+    if(connectorType==='databricks'){
+      // Decision 73: workspace host, SQL warehouse HTTP path, catalog, optional schema scope, and a personal access token
+      // or OAuth machine-to-machine client. Encrypted at rest, never returned.
+      const given=request.body?.databricks;const problem=databricksCredentialProblem(given);if(problem)return reply.code(400).send({error:problem});
+      const secret:DatabricksCredential={host:given!.host!,httpPath:given!.httpPath!,catalog:given!.catalog!,schemas:given!.schemas?.length?given!.schemas:null,authMethod:given!.authMethod!,...(given!.authMethod==='pat'?{token:given!.token!}:{clientId:given!.clientId!,clientSecret:given!.clientSecret!})};
+      const encrypted=encryptConnectionSecret(secret);
+      const id=await withTenant(options.pool,current.tenantId,async(client)=>{const inserted=await client.query<{connection_id:string}>("INSERT INTO registry.connections(tenant_id,connector_type,status,display_name) VALUES($1,'databricks','draft',$2) RETURNING connection_id",[current.tenantId,displayName]);const connectionId=inserted.rows[0]!.connection_id;await client.query('INSERT INTO registry.connection_secrets(tenant_id,connection_id,secret_version,ciphertext,nonce,auth_tag) VALUES($1,$2,1,$3,$4,$5)',[current.tenantId,connectionId,Buffer.from(encrypted.ciphertext,'base64'),Buffer.from(encrypted.nonce,'base64'),Buffer.from(encrypted.authTag,'base64')]);return connectionId;});
+      return reply.code(201).send({connectionId:id,status:'draft',connectorType,sourceName:displayName});
     }
     if(connectorType==='snowflake'){
       // Decision 73: account, warehouse, database, optional role, user, and a key pair (default) or password. Encrypted
@@ -1304,7 +1317,7 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
     const current=await authenticatedSession(request);if(!current)return reply.code(401).send({error:'unauthorized'});
     const draft=await withTenant(options.pool,current.tenantId,async(client)=>client.query<{status:string}>('SELECT status FROM registry.connections WHERE tenant_id=$1 AND connection_id=$2',[current.tenantId,request.params.connectionId]));
     if(draft.rows[0]?.status!=='draft')return reply.code(404).send({error:'connection_draft_not_found'});
-    try{return reply.send(await (await connectorForConnection(current.tenantId,request.params.connectionId)).test());}catch(error){const code=error instanceof Error?error.message:'connection_test_failed';if(code==='artifact_file_missing')return reply.code(409).send(WORKBOOK_FILE_MISSING);if(['postgres_connector_role_not_read_only','sqlserver_connector_role_not_read_only','snowflake_connector_role_not_read_only','snowflake_key_invalid','snowflake_credentials_invalid','snowflake_query_denied','source_login_failed','source_unreachable','source_connection_requires_credentials','postgres_connection_string_required','excel_workbook_not_uploaded','excel_workbook_not_xlsx','excel_workbook_size_invalid','excel_workbook_has_no_header_rows'].includes(code))return reply.code(400).send({error:code});throw error;}
+    try{return reply.send(await (await connectorForConnection(current.tenantId,request.params.connectionId)).test());}catch(error){const code=error instanceof Error?error.message:'connection_test_failed';if(code==='artifact_file_missing')return reply.code(409).send(WORKBOOK_FILE_MISSING);if(['postgres_connector_role_not_read_only','sqlserver_connector_role_not_read_only','snowflake_connector_role_not_read_only','snowflake_key_invalid','snowflake_credentials_invalid','snowflake_query_denied','databricks_connector_role_not_read_only','databricks_read_only_unverifiable','databricks_credentials_invalid','databricks_query_denied','databricks_catalog_not_found','source_warehouse_starting','source_login_failed','source_unreachable','source_connection_requires_credentials','postgres_connection_string_required','excel_workbook_not_uploaded','excel_workbook_not_xlsx','excel_workbook_size_invalid','excel_workbook_has_no_header_rows'].includes(code))return reply.code(400).send({error:code});throw error;}
   });
   // Decision 57: activation creates the connection and its agent, queues the discovery profile and returns at once. The
   // profile runs in the worker; the Profile page shows its progress. A repeated or concurrent activation (a double click,
@@ -1318,13 +1331,13 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
       return {connectionId:request.params.connectionId,agentId:row.agent_id,sourceName:row.display_name,jobId:job.jobId,jobState:job.state};
     };
     const row=await read();
-    if(!row||!['postgres','sql_server','snowflake','excel'].includes(row.connector_type))return reply.code(404).send({error:'connection_not_found'});
+    if(!row||!['postgres','sql_server','snowflake','databricks','excel'].includes(row.connector_type))return reply.code(404).send({error:'connection_not_found'});
     if(row.status==='active')return reply.send(await activeResult(row));
     if(row.status!=='draft')return reply.code(409).send({error:'connection_retired'});
-    let connector:ReadOnlyConnector;try{connector=await connectorForConnection(current.tenantId,request.params.connectionId);const checked=await connector.test();if(!checked.ok)return reply.code(400).send({error:'connection_test_failed'});}catch(error){const code=error instanceof Error?error.message:'connection_test_failed';if(code==='artifact_file_missing')return reply.code(409).send(WORKBOOK_FILE_MISSING);if(['postgres_connector_role_not_read_only','sqlserver_connector_role_not_read_only','snowflake_connector_role_not_read_only','snowflake_key_invalid','snowflake_credentials_invalid','snowflake_query_denied','source_login_failed','source_unreachable','source_connection_requires_credentials','excel_workbook_not_uploaded','excel_workbook_not_xlsx','excel_workbook_size_invalid','excel_workbook_has_no_header_rows'].includes(code))return reply.code(400).send({error:code});throw error;}
+    let connector:ReadOnlyConnector;try{connector=await connectorForConnection(current.tenantId,request.params.connectionId);const checked=await connector.test();if(!checked.ok)return reply.code(400).send({error:'connection_test_failed'});}catch(error){const code=error instanceof Error?error.message:'connection_test_failed';if(code==='artifact_file_missing')return reply.code(409).send(WORKBOOK_FILE_MISSING);if(['postgres_connector_role_not_read_only','sqlserver_connector_role_not_read_only','snowflake_connector_role_not_read_only','snowflake_key_invalid','snowflake_credentials_invalid','snowflake_query_denied','databricks_connector_role_not_read_only','databricks_read_only_unverifiable','databricks_credentials_invalid','databricks_query_denied','databricks_catalog_not_found','source_warehouse_starting','source_login_failed','source_unreachable','source_connection_requires_credentials','excel_workbook_not_uploaded','excel_workbook_not_xlsx','excel_workbook_size_invalid','excel_workbook_has_no_header_rows'].includes(code))return reply.code(400).send({error:code});throw error;}
     const scope=request.body?.scope??[];
     let activated:{connectionId:string;agentId:string};
-    try{activated=await activateConnection(options.pool,{tenantId:current.tenantId,principalId:current.userId,connectorType:row.connector_type as 'postgres'|'sql_server'|'snowflake'|'excel',connectionId:request.params.connectionId,...(row.source_ref?{sourceRef:row.source_ref}:{}),scope});}
+    try{activated=await activateConnection(options.pool,{tenantId:current.tenantId,principalId:current.userId,connectorType:row.connector_type as 'postgres'|'sql_server'|'snowflake'|'databricks'|'excel',connectionId:request.params.connectionId,...(row.source_ref?{sourceRef:row.source_ref}:{}),scope});}
     catch(error){
       // Another request activated it while this one was testing the connection: answer with that result.
       if(error instanceof Error&&error.message==='connection_draft_invalid'){const now=await read();if(now?.status==='active')return reply.send(await activeResult(now));}
@@ -1346,7 +1359,7 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
     if(!/^[0-9a-f-]{36}$/i.test(request.params.connectionId))return reply.code(404).send({error:'connection_not_found'});
     const job=await withTenant(options.pool,current.tenantId,async(client)=>{
       const row=(await client.query<{status:string;connector_type:string}>('SELECT status,connector_type FROM registry.connections WHERE tenant_id=$1 AND connection_id=$2',[current.tenantId,request.params.connectionId])).rows[0];
-      if(!row||row.status!=='active'||!['postgres','sql_server','snowflake','excel'].includes(row.connector_type))return null;
+      if(!row||row.status!=='active'||!['postgres','sql_server','snowflake','databricks','excel'].includes(row.connector_type))return null;
       return queueDiscovery(client,current.tenantId,request.params.connectionId);
     });
     if(!job)return reply.code(404).send({error:'connection_not_found'});
