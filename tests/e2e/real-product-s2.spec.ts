@@ -48,6 +48,8 @@ test('s2_empty_tenant_adds_real_sql_server_profiles_and_relationships', async ({
   await page.screenshot({ path: 'docs/acceptance/s2/add-sql-server.png', fullPage: true });
   await page.getByRole('button', { name: 'Test connection' }).click();
   await expect(page.getByRole('heading', { name: 'Choose scope' })).toBeVisible();
+  // The scope step lists the source's schemas from its catalog, every object on Profile and query by default.
+  await expect(page.getByRole('status').filter({ hasText: /to profile · 0 list only · 0 excluded$/ })).toBeVisible();
   // A double click on Start profiling (bug 5): one activation, one discovery job, and the Profile page with live progress.
   await page.getByRole('button', { name: 'Start profiling' }).dblclick();
   await expect(page.getByRole('alert')).toHaveCount(0);
