@@ -41,6 +41,21 @@ export function words(text: string): string[] {
 
 const tableOf = (field: string) => field.slice(0, field.lastIndexOf('.'));
 
+/**
+ * The tables a question points at (the Locate step's relevance), whatever the catalog's size: named, or matching the
+ * question's words by table, schema or column name. Used to choose the SAME_AS candidates offered to the planner (K23).
+ */
+export function questionTables(input: { question: string; context?: string; assets: CatalogAsset[] }): Set<string> {
+  const text = `${input.question}\n${input.context ?? ''}`.toLowerCase();
+  const asked = new Set(words(`${input.question} ${input.context ?? ''}`).filter((word) => !STOP.has(word) && word.length > 1));
+  return new Set(input.assets.filter((asset) => {
+    const bare = asset.qualified_name.slice(asset.qualified_name.lastIndexOf('.') + 1);
+    const named = text.includes(asset.qualified_name.toLowerCase()) || (bare.includes('_') && new RegExp(`\\b${bare.toLowerCase().replace(/[^a-z0-9_]/g, '')}\\b`).test(text));
+    const names = new Set([...words(bare), ...words(asset.qualified_name.slice(0, Math.max(0, asset.qualified_name.lastIndexOf('.')))), ...asset.columns.flatMap((column) => [...words(column.name), ...words(column.label ?? '')])]);
+    return named || [...asked].some((word) => names.has(word));
+  }).map((asset) => asset.qualified_name));
+}
+
 export function selectCatalogTables<T extends CatalogAsset>(input: { question: string; context?: string; assets: T[]; joins: CatalogJoin[]; limit?: number; joinAllowance?: number }): { assets: T[]; total: number; narrowed: boolean } {
   const limit = input.limit ?? CATALOG_TABLE_LIMIT;
   if (input.assets.length <= limit) return { assets: input.assets, total: input.assets.length, narrowed: false };

@@ -83,9 +83,8 @@ async function connect(): Promise<string[]> {
   await withTenant(pool, tenantId, (client) => client.query("UPDATE core.tenants SET cross_source_minimum_cell_size=1, cross_source_join_limits=jsonb_build_object('inputRows',300000) WHERE tenant_id=$1", [tenantId]));
   // The spec's fixture joins PostgreSQL encounters to SQL Server orders ("charges") on encounter_id. The profiles infer
   // SAME_AS only between same-named tables (encounters with encounters, orders with orders), so the fixture states this
-  // key pair itself, as the c5 worker test does: one inferred, unreviewed SAME_AS with synthetic evidence, at full overlap (1, as the
-  // profiles' own full matches), so it is among the planner's eight candidates (K23). It is labelled in the results; it is
-  // not evidence the product found.
+  // key pair itself, as the c5 worker test does: one inferred, unreviewed SAME_AS with synthetic evidence, at its real confidence (0.98).
+  // It is labelled in the results; it is not evidence the product found.
   await withTenant(pool, tenantId, async (client) => {
     const field = async (sourceId: string, name: string) => (await client.query<{ asset_id: string }>("SELECT asset_id FROM graph.assets WHERE tenant_id=$1 AND source_id=$2 AND asset_type='field' AND qualified_name=$3 AND active", [tenantId, sourceId, name])).rows[0]?.asset_id;
     const left = await field(ids[0]!, 'public.encounters.encounter_id'); const right = await field(ids[1]!, 'dbo.orders.encounter_id');
@@ -93,7 +92,7 @@ async function connect(): Promise<string[]> {
     const relationship = (await client.query<{ relationship_id: string }>("INSERT INTO graph.relationships(tenant_id,family,relationship_type,from_asset_id,to_asset_id,granularity) VALUES($1,'structural','SAME_AS',$2,$3,'field') ON CONFLICT DO NOTHING RETURNING relationship_id", [tenantId, left, right])).rows[0]?.relationship_id;
     if (!relationship) return;
     const evidence = (await client.query<{ evidence_id: string }>("INSERT INTO graph.evidence(tenant_id,evidence_type,safe_metadata) VALUES($1,'synthetic','{\"fixture\":\"cross-source-joins\"}'::jsonb) RETURNING evidence_id", [tenantId])).rows[0]!.evidence_id;
-    await client.query("INSERT INTO graph.assertions(tenant_id,relationship_id,evidence_method,evidence_ids,confidence_score,collector_version) VALUES($1,$2,'inferred',ARRAY[$3::uuid],1,'cross-source-eval-fixture')", [tenantId, relationship, evidence]);
+    await client.query("INSERT INTO graph.assertions(tenant_id,relationship_id,evidence_method,evidence_ids,confidence_score,collector_version) VALUES($1,$2,'inferred',ARRAY[$3::uuid],0.98,'cross-source-eval-fixture')", [tenantId, relationship, evidence]);
   });
   return ids;
 }

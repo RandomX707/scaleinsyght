@@ -165,3 +165,21 @@ export function describeCrossSourceJoin(join:CrossSourceJoin):string {
     ...(filter.value===undefined?[]:[JSON.stringify(filter.value)])].join(' ')).join(', ');
   return `${join.metric}${join.retain_left_count?' and an independent left count':''}, ${join.kind} join on ${join.left.column} and ${join.right.column} using ${join.probable?'a probable':'a verified'} SAME_AS assertion ${join.assertion_id}${join.probable&&join.confidence!==null?` (confidence ${join.confidence})`:''}${filters?'; source filters: '+filters:''}`;
 }
+
+/**
+ * The SAME_AS candidates offered to the planner (K23): only pairs that touch a table the question points at, with both
+ * tables in the question's catalog, each oriented by the question's source order, sorted by its columns, and only then
+ * capped. Pairs over the cap are counted, never dropped silently: the count goes into the planner's input and the plan.
+ */
+export function selectCrossCandidates(input: { candidates: CrossSourceCandidate[]; questionTables: Array<Set<string>>; catalogTables: Array<Set<string>>; cap?: number }): { offered: CrossSourceCandidate[]; omitted: number } {
+  const tableOf = (column: string) => column.slice(0, column.lastIndexOf('.'));
+  const inCatalog = (endpoint: CrossSourceCandidate['left']) => input.catalogTables[endpoint.source_index]?.has(tableOf(endpoint.column)) ?? false;
+  const located = (endpoint: CrossSourceCandidate['left']) => input.questionTables[endpoint.source_index]?.has(tableOf(endpoint.column)) ?? false;
+  const relevant = input.candidates
+    .map((candidate) => (candidate.left.source_index <= candidate.right.source_index ? candidate : { ...candidate, left: candidate.right, right: candidate.left }))
+    .filter((candidate) => inCatalog(candidate.left) && inCatalog(candidate.right) && (located(candidate.left) || located(candidate.right)))
+    .sort((a, b) => a.left.column.localeCompare(b.left.column) || a.right.column.localeCompare(b.right.column));
+  const cap = input.cap ?? 8;
+  return { offered: relevant.slice(0, cap), omitted: Math.max(0, relevant.length - cap) };
+}
+
