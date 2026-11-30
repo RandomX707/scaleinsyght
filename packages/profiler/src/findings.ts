@@ -1,4 +1,5 @@
 import type { Pool } from 'pg';
+import { reviewCopyAssertions } from './probable-copy.js';
 import { withTenant } from '@scaleinsyght/db';
 
 /** A row count that moves by at least this share (and at least ROW_CHANGE_MIN rows) between runs is a data anomaly. */
@@ -152,6 +153,11 @@ export async function decideFinding(pool: Pool, input: { tenantId: string; princ
         `INSERT INTO profiler.tag_reviews(tenant_id,asset_id,tag,decision,decided_by,finding_id) VALUES($1,$2,$3,$4,$5,$6)
          ON CONFLICT(tenant_id,asset_id,tag) DO UPDATE SET decision=EXCLUDED.decision,decided_by=EXCLUDED.decided_by,decided_at=clock_timestamp(),finding_id=EXCLUDED.finding_id`,
         [input.tenantId, finding.asset_id, finding.detail.tag, input.decision === 'approved' ? 'confirmed' : 'dismissed', input.principalId, input.findingId]);
+    }
+    if (finding.kind === 'probable_copy' && finding.assertion_id) {
+      // Decision 76: the table link and its column links together; review status only.
+      const columns = Array.isArray((finding.detail as { columnAssertionIds?: unknown }).columnAssertionIds) ? (finding.detail as { columnAssertionIds: string[] }).columnAssertionIds : [];
+      await reviewCopyAssertions(client, input.tenantId, [finding.assertion_id, ...columns], input.decision === 'approved' ? 'accepted' : 'rejected', input.principalId);
     }
     if ((finding.kind === 'probable_relationship' || finding.kind === 'id_match') && finding.assertion_id) {
       await client.query('UPDATE graph.assertions SET review_status=$3,reviewer_id=$4,reviewed_at=clock_timestamp() WHERE tenant_id=$1 AND assertion_id=$2',

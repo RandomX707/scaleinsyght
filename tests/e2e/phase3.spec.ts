@@ -38,3 +38,38 @@ test('empty_graph_does_not_offer_canned_inferred_assertions', async ({ page }) =
   const response = await page.evaluate(async () => fetch('/api/lineage/assets').then(result => result.json()) as Promise<{ assets: unknown[] }>);
   expect(response.assets).toEqual([]);
 });
+
+test('probable_copy_is_a_dashed_amber_link_that_anyone_can_flip_or_reject', async ({ page }) => {
+  // Decision 76. The API's answers are stubbed here; inference, flip and reject are proved against PostgreSQL in
+  // tests/contracts/c6_probable_copies_are_inferred_unverified_and_reviewable.
+  await signInToTestWorkspace(page, 'phase3-lineage@synthetic.example');
+  const pg = '00000000-0000-4000-8000-0000000000a1'; const sf = '00000000-0000-4000-8000-0000000000a2'; const link = '00000000-0000-4000-8000-0000000000a3';
+  const edge = (from: string, to: string, direction: string) => ({ relationshipId: link, from, to, methods: ['inferred'], method: 'inferred', reviewStatus: 'unreviewed', verification: 'unverified', evidenceCount: 1,
+    explanations: ['Probable copy: same table name, the same 2 columns with compatible types, and row counts that agree (1,000 in Keystone, 1,003 in Aurora Cloud).'], transformation: 'probable_copy', collectors: ['probable-copy-v1'], probableCopy: { direction } });
+  let tableEdges = [edge(pg, sf, 'operational_to_warehouse')];
+  const actions: string[] = [];
+  await page.route('**/api/lineage/graph', (route) => route.fulfill({ json: { datasets: [
+    { assetId: pg, name: 'public.patients', sourceId: 'c1', sourceName: 'Keystone', connectorType: 'postgres', objectType: 'table' },
+    { assetId: sf, name: 'RAW.PATIENTS', sourceId: 'c2', sourceName: 'Aurora Cloud', connectorType: 'snowflake', objectType: 'table' }], fields: [], tableEdges, columnEdges: [], gaps: [] } }));
+  await page.route(`**/api/lineage/probable-copies/${link}/*`, async (route) => {
+    const action = route.request().url().split('/').pop()!; actions.push(action);
+    tableEdges = action === 'flip' ? [edge(sf, pg, 'set_by_person')] : [];
+    await route.fulfill({ json: { ok: true, relationshipId: action === 'flip' ? link : null } });
+  });
+  await page.goto('/lineage');
+  const drawn = page.locator('[data-probable-copy="true"]');
+  await expect(drawn).toHaveAttribute('aria-label', 'public.patients to RAW.PATIENTS, probable copy');
+  // Dashed amber: the inferred evidence colour, drawn without any approval.
+  await expect(drawn.locator('path').nth(1)).toHaveAttribute('stroke', '#CA8A04');
+  await expect(drawn.locator('path').nth(1)).toHaveAttribute('stroke-dasharray', '7 5');
+  await drawn.focus(); await page.keyboard.press('Enter'); // the link is keyboard reachable; its centre point is not on the line
+  await expect(page.locator('.lineage-detail').getByText('Probable copy', { exact: true })).toBeVisible();
+  await expect(page.getByText('Direction: from the operational database to the warehouse (the default).', { exact: false })).toBeVisible();
+  await expect(page.getByText('Not verified by a run yet')).toBeVisible();
+  await page.getByRole('button', { name: 'Flip direction' }).click();
+  await expect(page.locator('[data-probable-copy="true"]')).toHaveAttribute('aria-label', 'RAW.PATIENTS to public.patients, probable copy');
+  await expect(page.getByText('Direction: set by a person.', { exact: false })).toBeVisible();
+  await page.getByRole('button', { name: 'Reject' }).click();
+  await expect(page.locator('[data-probable-copy="true"]')).toHaveCount(0);
+  expect(actions).toEqual(['flip', 'reject']);
+});
