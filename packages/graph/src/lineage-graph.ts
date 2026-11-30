@@ -4,6 +4,8 @@ export type EvidenceMethod = 'declared' | 'parsed' | 'observed' | 'inferred';
 export type LineageGraphEdge = {
   relationshipId: string; from: string; to: string; methods: EvidenceMethod[]; method: EvidenceMethod;
   reviewStatus: string; verification: string; evidenceCount: number; explanations: string[]; transformation: string | null; collectors: string[];
+  /** Decision 76: an inferred probable copy across connections, and how its direction was chosen. */
+  probableCopy: { direction: 'operational_to_warehouse' | 'older_first' | 'unknown' | 'set_by_person' } | null;
 };
 export type LineageGraph = {
   datasets: Array<{ assetId: string; name: string; sourceId: string; sourceName: string; connectorType: string; objectType: string | null }>;
@@ -18,10 +20,11 @@ const ORDER: EvidenceMethod[] = ['declared', 'parsed', 'observed', 'inferred'];
 /** Every current data-flow edge in the tenant, at table and column level, with its evidence, plus every open gap. */
 export async function getLineageGraph(pool: Pool, tenantId: string): Promise<LineageGraph> {
   return withTenant(pool, tenantId, async (client) => {
-    const edges = await client.query<{ relationship_id: string; from_asset_id: string; to_asset_id: string; granularity: string; methods: EvidenceMethod[]; review_statuses: string[]; verifications: string[]; evidence: number; explanations: string[]; transformations: string[]; collectors: string[] }>(
+    const edges = await client.query<{ relationship_id: string; from_asset_id: string; to_asset_id: string; granularity: string; methods: EvidenceMethod[]; review_statuses: string[]; verifications: string[]; evidence: number; explanations: string[]; transformations: string[]; collectors: string[]; copy_directions: string[] }>(
       `SELECT r.relationship_id,r.from_asset_id,r.to_asset_id,r.granularity,array_agg(DISTINCT a.evidence_method) AS methods,array_agg(DISTINCT a.review_status) AS review_statuses,
          array_agg(DISTINCT a.verification) AS verifications,sum(cardinality(a.evidence_ids))::int AS evidence,array_remove(array_agg(DISTINCT a.explanation),NULL) AS explanations,
-         array_remove(array_agg(DISTINCT a.transformation->>'kind'),NULL) AS transformations,array_agg(DISTINCT a.collector_version) AS collectors
+         array_remove(array_agg(DISTINCT a.transformation->>'kind'),NULL) AS transformations,array_agg(DISTINCT a.collector_version) AS collectors,
+         COALESCE(array_remove(array_agg(DISTINCT a.transformation->>'direction') FILTER (WHERE a.transformation->>'kind'='probable_copy'),NULL),'{}') AS copy_directions
        FROM graph.relationships r JOIN graph.assertions a ON a.tenant_id=r.tenant_id AND a.relationship_id=r.relationship_id AND a.valid_to IS NULL AND a.review_status NOT IN ('rejected','stale')
        JOIN graph.assets f ON f.tenant_id=r.tenant_id AND f.asset_id=r.from_asset_id AND f.active JOIN graph.assets t ON t.tenant_id=r.tenant_id AND t.asset_id=r.to_asset_id AND t.active
        WHERE r.tenant_id=$1 AND r.family='data_flow' AND r.granularity IN ('dataset','field') GROUP BY r.tenant_id,r.relationship_id`, [tenantId]);
@@ -46,7 +49,8 @@ export async function getLineageGraph(pool: Pool, tenantId: string): Promise<Lin
       return { relationshipId: row.relationship_id, from: row.from_asset_id, to: row.to_asset_id, methods, method: methods[0] ?? 'inferred',
         reviewStatus: row.review_statuses.includes('accepted') ? 'accepted' : row.review_statuses.includes('disputed') ? 'disputed' : 'unreviewed',
         verification: row.verifications.includes('reconciled') ? 'reconciled' : row.verifications.includes('run_verified') ? 'run_verified' : 'unverified',
-        evidenceCount: row.evidence, explanations: row.explanations, transformation: row.transformations.includes('derived') ? 'derived' : row.transformations[0] ?? null, collectors: row.collectors };
+        evidenceCount: row.evidence, explanations: row.explanations, transformation: row.transformations.includes('derived') ? 'derived' : row.transformations[0] ?? null, collectors: row.collectors,
+        probableCopy: row.copy_directions.length ? { direction: row.copy_directions[0] as NonNullable<LineageGraphEdge['probableCopy']>['direction'] } : null };
     };
     const datasetSet = new Set(datasets.rows.map((row) => row.asset_id));
     const fieldSet = new Set(fields.rows.map((row) => row.asset_id));

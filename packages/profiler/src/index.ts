@@ -10,6 +10,8 @@ export { analyseDefinition, captureDefinitions, classifyCatalogReferences, type 
 import { readProfileState, recordFindings } from './findings.js';
 import { isObjectError, sourceErrorCode } from './source-errors.js';
 import { detectCopies } from './copies.js';
+import { inferProbableCopies } from './probable-copy.js';
+export { inferProbableCopies, flipProbableCopy, rejectProbableCopy, findProbableCopies, copyDirection, typeFamily, rowCountsAgree, columnsMatch, copyDifferences, copyExplanation, COLLECTOR as PROBABLE_COPY_COLLECTOR, type CopyTable, type CopyDirection } from './probable-copy.js';
 import { claimDiscovery, finishDiscovery, heartbeat, holdDiscovery, reportDiscovery, StaleDiscoveryJobError, type DiscoveryJob } from './discovery-jobs.js';
 import { relinkDbtWarehouseSources, parseStatementLineage, statementHash, writeStatementLineage, SqlParserUnavailable, type LineageDialect, type StatementLineage } from '@scaleinsyght/graph';
 
@@ -427,6 +429,11 @@ export async function runProfile(
   await withTenant(pool, input.tenantId, async client => {
     await relinkDbtWarehouseSources(client, input.tenantId, input.connectionId,
       job ? () => holdDiscovery(client, job) : undefined);
+  });
+  // Decision 76: probable copies of this connection's tables in the tenant's other connections, from stored metadata only.
+  await withTenant(pool, input.tenantId, async (client) => {
+    if (job) await holdDiscovery(client, job);
+    await inferProbableCopies(client, { tenantId: input.tenantId, connectionId: input.connectionId, jobId });
   });
   if (job && !(await finishDiscovery(pool, job, { state: 'COMPLETED' }))) throw new StaleDiscoveryJobError();
   return {

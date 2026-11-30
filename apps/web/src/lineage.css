@@ -69,3 +69,6 @@
   word-break: normal;
   text-overflow: ellipsis;
 }
+/* Decision 76: a probable copy across connections (inferred, dashed amber). */
+.lineage-copy { color: #A16207; background: #CA8A041a; margin-left: 6px; }
+.lineage-copy-panel { display: flex; flex-direction: column; gap: 8px; }

@@ -9,7 +9,7 @@ import { recordAgentRun, tenantAgent } from '@scaleinsyght/registry';
 import { activateConnection, approveGovernedVersion, createConnectionDraft, createGovernedDraft, deletePersonalMemory, getApprovedGovernedVersion, getPersonalMemory, moveConnectionToGroup, putPersonalMemory, type ConnectorType, type PersonalMemoryData } from '@scaleinsyght/registry';
 import { isConnectionTestFailure, type ConnectionTestResult, type ConnectionTestStep, connectionConnectTimeout, connectionQueryTimeout, decryptConnectionSecret, encryptConnectionSecret, createExcelConnector, createPostgresConnector, createSqlServerConnector, createSnowflakeConnector, snowflakeCredentialProblem, type SnowflakeCredential, createDatabricksConnector, databricksCredentialProblem, type DatabricksCredential, type ReadOnlyConnector, type Routine, type SourceConnectorType } from '@scaleinsyght/connectors';
 import { EncryptedArtifactStore } from '@scaleinsyght/artifacts';
-import { decideFinding, getNotifications, latestDiscovery, listFindings, queueDiscovery, queueProfileJob, markNotificationRead, readConnectionScope, readWorkbook, retireConnection, saveConnectionScope, storeWorkbook } from '@scaleinsyght/profiler';
+import { flipProbableCopy, rejectProbableCopy, decideFinding, getNotifications, latestDiscovery, listFindings, queueDiscovery, queueProfileJob, markNotificationRead, readConnectionScope, readWorkbook, retireConnection, saveConnectionScope, storeWorkbook } from '@scaleinsyght/profiler';
 import { applyPersonalContext, createAnalyticPlan, parseLineageRequest, startAnalyticRun, submitFeedback, type StructuredAnswer } from '@scaleinsyght/analytic';
 import { eventsAfter } from '@scaleinsyght/runner';
 import { AnalyticPlanSchema, FlowSpecSchema, hashPlan, parseQueryIntent, type QueryIntent } from '@scaleinsyght/contracts';
@@ -564,6 +564,16 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
     if(!key)return reply.code(503).send({error:'identifier_trace_unavailable'});
     try{return reply.send({matches:await traceIdentifier(options.pool,{tenantId:current.tenantId,assetId:request.params.assetId,value:request.body.value,masterKey:Buffer.from(key,'base64')})});}
     catch(error){if(error instanceof Error&&error.message==='invalid_identifier_input')return reply.code(503).send({error:'identifier_trace_unavailable'});throw error;}
+  });
+  // Decision 76: anyone in the tenant can flip a probable copy's direction or reject it from its Lineage detail panel.
+  app.post<{Params:{relationshipId:string;action:string}}>('/api/lineage/probable-copies/:relationshipId/:action',async(request,reply)=>{
+    const current=await authenticatedSession(request);if(!current)return reply.code(401).send({error:'unauthorized'});
+    if(!/^[0-9a-f-]{36}$/i.test(request.params.relationshipId))return reply.code(404).send({error:'probable_copy_not_found'});
+    if(!['flip','reject'].includes(request.params.action))return reply.code(404).send({error:'probable_copy_action_unknown'});
+    const input={tenantId:current.tenantId,principalId:current.userId,relationshipId:request.params.relationshipId};
+    const result=await withTenant(options.pool,current.tenantId,async(client)=>request.params.action==='flip'?await flipProbableCopy(client,input):await rejectProbableCopy(client,input)?{relationshipId:null}:null);
+    if(!result)return reply.code(404).send({error:'probable_copy_not_found'});
+    return reply.send({ok:true,relationshipId:result.relationshipId});
   });
   app.post<{Params:{assertionId:string};Body:{status?:string}}>('/api/lineage/assertions/:assertionId/review',async(request,reply)=>{
     const current=await authenticatedSession(request);if(!current)return reply.code(401).send({error:'unauthorized'});

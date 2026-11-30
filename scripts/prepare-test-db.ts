@@ -1,16 +1,21 @@
+import { lstatSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { config } from 'dotenv';
+import { config, parse } from 'dotenv';
 import { Client } from 'pg';
 import { adminUrl } from '@scaleinsyght/db';
 
-config({ path: resolve(process.cwd(), '.env'), override: true });
-
-// SI_TEST_DATABASE lets parallel worktrees use separate test databases (default si_test).
-// Only names starting with si_test are accepted, so this script can never drop another database.
-const testDatabase = process.env.SI_TEST_DATABASE ?? 'si_test';
-if (!/^si_test(_[a-z0-9]+)*$/.test(testDatabase) || testDatabase.startsWith('si_testbed')) {
-  throw new Error(`SI_TEST_DATABASE must be si_test or si_test_<suffix>; got ${testDatabase}`);
+const envPath = resolve(process.cwd(), '.env');
+const requestedDatabase = process.env.SI_TEST_DATABASE;
+if (!lstatSync(envPath, { throwIfNoEntry: false })?.isFile()) process.exit(1);
+const testDatabase = parse(readFileSync(envPath)).SI_TEST_DATABASE;
+if (!testDatabase || !/^si_test(?:_[a-z0-9]+)*$/.test(testDatabase) || testDatabase.startsWith('si_testbed')) {
+  process.exit(1);
 }
+if (requestedDatabase !== undefined && requestedDatabase !== testDatabase) {
+  console.error(testDatabase);
+  process.exit(1);
+}
+config({ path: envPath, override: true });
 
 if (!process.env.DATABASE_URL) {
   throw new Error('DATABASE_URL is required to prepare the real PostgreSQL contract-test database');
@@ -43,7 +48,7 @@ try {
   await admin.query(`GRANT TEMPORARY ON DATABASE ${testDatabase} TO si_migrate, si_app, si_worker`);
   await admin.query(`GRANT CONNECT ON DATABASE ${testDatabase} TO si_migrate, si_app, si_worker, si_backup, si_admin`);
   await admin.query('RESET ROLE');
-  console.log(`Reset only ${testDatabase}; development database scale_insyght was not touched.`);
+  console.log(testDatabase);
 } finally {
   await admin.end();
 }

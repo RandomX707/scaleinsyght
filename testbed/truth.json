@@ -519,6 +519,43 @@
       ]
     }
   },
+  "sameDataTwins": [
+    {
+      "postgres": "public.departments",
+      "sqlServer": "dbo.departments",
+      "direction": "unknown",
+      "evidenceMethod": "inferred",
+      "verification": "unverified"
+    },
+    {
+      "postgres": "public.providers",
+      "sqlServer": "dbo.providers",
+      "direction": "unknown",
+      "evidenceMethod": "inferred",
+      "verification": "unverified"
+    },
+    {
+      "postgres": "public.patients",
+      "sqlServer": "dbo.patients",
+      "direction": "unknown",
+      "evidenceMethod": "inferred",
+      "verification": "unverified"
+    },
+    {
+      "postgres": "public.encounters",
+      "sqlServer": "dbo.encounters",
+      "direction": "unknown",
+      "evidenceMethod": "inferred",
+      "verification": "unverified"
+    },
+    {
+      "postgres": "public.orders",
+      "sqlServer": "dbo.orders",
+      "direction": "unknown",
+      "evidenceMethod": "inferred",
+      "verification": "unverified"
+    }
+  ],
   "excel": {
     "file": "testbed/excel/hospital-operations.xlsx",
     "sheets": [
