@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { ChoiceSegments, Input } from '@scaleinsyght/ui';
+import { Button, ChoiceSegments, Input } from '@scaleinsyght/ui';
 import { MODES, type Mode } from './connector-controls.js';
 
 /** One object from the source's catalog, read before the connection is activated (no profiling, no samples). */
@@ -38,9 +38,9 @@ export function ScopeStep({ objects, modes, onChange }: { objects: CatalogObject
         const types = [...new Set(members.map((object) => object.type))].map((type) => count(members.filter((object) => object.type === type).length, type)).join(' · ');
         return <li key={schema}>
           <div className="scope-step__row">
-            <button type="button" className="scope-step__toggle" aria-expanded={expanded} onClick={() => setOpen({ ...open, [schema]: !open[schema] })}>
+            <Button type="button" variant="ghost" className="scope-step__toggle" aria-expanded={expanded} onClick={() => setOpen({ ...open, [schema]: !open[schema] })}>
               <span aria-hidden="true">{expanded ? '▾' : '▸'}</span><strong>{schema}</strong><span className="scope-step__meta">{types}{values.size > 1 ? ' · mixed' : ''}</span>
-            </button>
+            </Button>
             <ChoiceSegments label={`Scope for ${schema}`} options={MODES} value={(values.size === 1 ? [...values][0] : '') as Mode} onChange={(value) => set(members.map((object) => object.qualifiedName), value)} />
           </div>
           {expanded && <ul className="scope-step__objects">{shown.map((object) => <li key={object.qualifiedName} className="scope-step__row">
