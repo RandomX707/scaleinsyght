@@ -57,7 +57,7 @@ async function compute(input: WorkerRequest): Promise<{ cells: CrossSourceCell[]
     const rows = reader.getRowObjectsJS();
     if (rows.length > input.limits.cells) return { reason: 'cross_source_result_limit' };
 
-    const primary = rows.map(row => Number(row.cell_size) < input.minimumCellSize);
+    const primary = rows.map(row => input.minimumCellSize > Number(row.cell_size));
     // Margins and totals are absent from the release. When exactly one cell is withheld, withhold one
     // additional cell as protection against reconstruction from independently known aggregate counts.
     const complementary = primary.filter(Boolean).length === 1 ? primary.indexOf(false) : -1;
