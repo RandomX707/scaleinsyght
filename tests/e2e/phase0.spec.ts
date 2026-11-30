@@ -150,6 +150,34 @@ test('connector_test_gives_a_specific_reason_and_a_write_capable_login_needs_con
  await expect(page.locator('.connector-card-status').getByText('Write-capable login',{exact:true}).first()).toBeVisible();
 });
 
+test('connector_card_refreshes_a_queued_profile_and_always_offers_run_profile_now',async({page})=>{
+ // Finding 2: the card read the job list once and kept showing "Profile queued" after the profile completed.
+ await signIn(page,'phase1-profile@synthetic.example');
+ const id='00000000-0000-4000-8000-000000000078';
+ let state='QUEUED';
+ await page.route('**/api/connections',async(route)=>{if(route.request().method()!=='GET')return route.fallback();const response=await route.fetch();const body=await response.json() as {connections:Array<Record<string,unknown>>};
+  const at=new Date().toISOString();
+  await route.fulfill({response,json:{...body,connections:[{connectionId:id,connectorType:'snowflake',status:'active',displayName:'Harbor cloud',agentId:'00000000-0000-4000-8000-000000000079',lastJobState:state,lastJobAt:at,lastCompletedAt:state==='QUEUED'?null:at},...body.connections]}});});
+ await page.getByRole('link',{name:/Connectors/}).click();
+ const card=page.locator('article').filter({hasText:'Harbor cloud'});
+ await expect(card).toContainText('Profile queued');
+ await expect(card.getByRole('button',{name:'Run profile now'})).toBeVisible();
+ state='COMPLETED';
+ await expect(card).toContainText('Profiled',{timeout:15_000});
+ await expect(card).toContainText('Last profile: completed');
+ await expect(card.getByRole('button',{name:'Run profile now'})).toBeVisible();
+ // A nightly run skipped on a suspended warehouse says so, with the last completed profile.
+ state='CANCELLED';
+ await page.route('**/api/connections',async(route)=>{if(route.request().method()!=='GET')return route.fallback();const response=await route.fetch();const body=await response.json() as {connections:Array<Record<string,unknown>>};
+  await route.fulfill({response,json:{...body,connections:[{connectionId:id,connectorType:'snowflake',status:'active',displayName:'Harbor cloud',agentId:'00000000-0000-4000-8000-000000000079',lastJobState:'CANCELLED',lastJobFailure:'source_warehouse_suspended',lastJobAt:new Date().toISOString(),lastCompletedAt:'2026-11-30T10:43:00Z'},...body.connections]}});});
+ await page.getByRole('link',{name:/Home/}).first().click();
+ await page.getByRole('link',{name:/Connectors/}).click();
+ await expect(card).toContainText('Skipped: warehouse suspended');
+ await expect(card).toContainText('the warehouse was suspended or stopped');
+ await expect(card).toContainText('Last completed profile: 30 Nov');
+ await expect(card.getByRole('button',{name:'Run profile now'})).toBeVisible();
+});
+
 test('empty_home_never_starts_an_answer_or_returns_fixture_data',async({page})=>{
  await signIn(page,'phase1-search@synthetic.example');
  await expect(page.getByRole('heading',{name:'Connect a source to get started'})).toBeVisible();
