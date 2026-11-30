@@ -1,11 +1,13 @@
 import { config } from 'dotenv';
 import { Pool } from 'pg';
+import { assertRuntimeDatabaseUrl } from '@scaleinsyght/db';
 import { fileURLToPath } from 'node:url';
 import { buildServer } from './server.js';
 import { EncryptedArtifactStore, artifactVolumePath } from '@scaleinsyght/artifacts';
 
 config({ path: fileURLToPath(new URL('../../../.env', import.meta.url)) });
-const pool=new Pool({connectionString:process.env.DATABASE_URL});
+// Decision 74: refuse si_admin and si_backup, and a backup URL in this environment, before connecting.
+const pool=new Pool({connectionString:assertRuntimeDatabaseUrl('DATABASE_URL')});
 // A connection the database closes while idle is replaced on next use; it must not crash the process.
 pool.on('error',(error)=>{console.error('Database connection closed:',(error as {code?:string}).code??'unknown');});
 const artifactMasterKey=process.env.ARTIFACT_MASTER_KEY;

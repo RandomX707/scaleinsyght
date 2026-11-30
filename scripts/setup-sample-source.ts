@@ -3,6 +3,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { config } from 'dotenv';
 import { Client } from 'pg';
+import { adminUrl } from '@scaleinsyght/db';
 
 config({ path: resolve('.env') });
 const database = 'si_sample_source';
@@ -20,19 +21,17 @@ function saveEnvValue(key: string, value: string): void {
   writeFileSync(path, `${lines.filter((entry, index) => entry || index < lines.length - 1).join('\n').replace(/\n+$/, '')}\n`, { mode: 0o600 });
 }
 
-const admin = new Client(process.env.DATABASE_URL_ADMIN
-  ? { connectionString: process.env.DATABASE_URL_ADMIN }
-  : { host: process.env.PGHOST || '/tmp', port: Number(process.env.PGPORT || 5432), user: process.env.USER || process.env.LOGNAME, database: 'postgres' });
+// Decision 74: si_admin creates and owns the sample source; the superuser is never used here.
+const admin = new Client({ connectionString: adminUrl() });
 await admin.connect();
 const rolePassword = process.env.SAMPLE_SOURCE_PASSWORD && process.env.SAMPLE_SOURCE_PASSWORD!=='replace-me'
   ? process.env.SAMPLE_SOURCE_PASSWORD : randomBytes(32).toString('base64url');
 const envUrl = new URL(`postgresql://${role}@127.0.0.1:${process.env.PGPORT || 5432}/${database}`);
 envUrl.password = rolePassword;
 try {
-  const identity = await admin.query<{ rolsuper: boolean; current_user:string }>('SELECT r.rolsuper,current_user FROM pg_roles r WHERE r.rolname=current_user');
-  if (!identity.rows[0]?.rolsuper) throw new Error('Sample source setup requires the local PostgreSQL superuser.');
+  const identity = await admin.query<{ current_user:string }>('SELECT current_user');
   const existingRole = await admin.query('SELECT 1 FROM pg_roles WHERE rolname=$1', [role]);
-  if (existingRole.rowCount) await admin.query(`ALTER ROLE ${role} WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS PASSWORD ${quoteLiteral(rolePassword)}`);
+  if (existingRole.rowCount) await admin.query(`ALTER ROLE ${role} WITH LOGIN NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD ${quoteLiteral(rolePassword)}`);
   else await admin.query(`CREATE ROLE ${role} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS PASSWORD ${quoteLiteral(rolePassword)}`);
   const existingDb = await admin.query('SELECT 1 FROM pg_database WHERE datname=$1', [database]);
   const owner=quoteIdentifier(identity.rows[0]!.current_user);
@@ -43,9 +42,7 @@ try {
   await admin.end();
 }
 
-const sourceAdminUrl=process.env.DATABASE_URL_ADMIN?new URL(process.env.DATABASE_URL_ADMIN):null;
-if(sourceAdminUrl)sourceAdminUrl.pathname=`/${database}`;
-const source = new Client(sourceAdminUrl?{connectionString:sourceAdminUrl.toString()}:{host:process.env.PGHOST||'/tmp',port:Number(process.env.PGPORT||5432),user:process.env.USER||process.env.LOGNAME,database});
+const source = new Client({ connectionString: adminUrl(database) });
 await source.connect();
 try {
   await source.query('BEGIN');

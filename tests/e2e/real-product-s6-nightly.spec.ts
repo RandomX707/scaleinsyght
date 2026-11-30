@@ -1,9 +1,8 @@
 import { test, expect } from '@playwright/test';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { userInfo } from 'node:os';
 import { config } from 'dotenv';
 import { Client, Pool } from 'pg';
-import { withTenant } from '@scaleinsyght/db';
+import { adminUrl, withTenant } from '@scaleinsyght/db';
 import { createTenant } from '../../scripts/tenant-create.js';
 import { activateAndWait } from '../support/e2e-profile.js';
 
@@ -12,7 +11,8 @@ import { activateAndWait } from '../support/e2e-profile.js';
 config({ path: '.env' });
 const migrateUrl = () => { const value = process.env.DATABASE_URL_MIGRATE; if (!value) throw new Error('DATABASE_URL_MIGRATE is required for the nightly walkthrough.'); const url = new URL(value); url.pathname = `/${process.env.SI_TEST_DATABASE??'si_test'}`; return url.toString(); };
 const adminPool = new Pool({ connectionString: migrateUrl() });
-const admin = (() => { const configured = process.env.DATABASE_URL_ADMIN; const url = configured ? new URL(configured) : new URL('postgresql://127.0.0.1:5432/postgres'); if (!configured) { url.username = userInfo().username; url.password = ''; } return url; })();
+// Decision 74: si_admin creates, owns and drops this source database and its reader; never the superuser.
+const admin = new URL(adminUrl());
 const database = 'si_test_nightly_walkthrough'; const reader = 'si_nightly_walkthrough_reader'; const readerPassword = randomBytes(18).toString('base64url');
 const run = async (sql: string, db = database) => { const url = new URL(admin.toString()); url.pathname = `/${db}`; const client = new Client({ connectionString: url.toString() }); await client.connect(); try { await client.query(sql); } finally { await client.end(); } };
 
@@ -20,7 +20,7 @@ test('s6_refresh_from_the_approval_matrix_finds_source_changes_and_a_dismissal_i
   test.setTimeout(180_000);
   await run(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`, 'postgres'); await run(`CREATE DATABASE ${database}`, 'postgres');
   const role = new Client({ connectionString: admin.toString() }); await role.connect();
-  try { const exists = await role.query('SELECT 1 FROM pg_roles WHERE rolname=$1', [reader]); await role.query(`${exists.rowCount ? 'ALTER' : 'CREATE'} ROLE ${reader} WITH LOGIN PASSWORD '${readerPassword}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS`); await role.query(`REVOKE CREATE, TEMPORARY ON DATABASE ${database} FROM PUBLIC; GRANT CONNECT ON DATABASE ${database} TO ${reader}`); } finally { await role.end(); }
+  try { const exists = await role.query('SELECT 1 FROM pg_roles WHERE rolname=$1', [reader]); await role.query(`${exists.rowCount ? 'ALTER' : 'CREATE'} ROLE ${reader} WITH LOGIN PASSWORD '${readerPassword}' NOCREATEDB NOCREATEROLE NOINHERIT`); await role.query(`REVOKE CREATE, TEMPORARY ON DATABASE ${database} FROM PUBLIC; GRANT CONNECT ON DATABASE ${database} TO ${reader}`); } finally { await role.end(); }
   await run(`REVOKE CREATE ON SCHEMA public FROM PUBLIC; GRANT USAGE ON SCHEMA public TO ${reader};
     CREATE TABLE shop_orders(order_id integer PRIMARY KEY, amount numeric(9,2) NOT NULL); INSERT INTO shop_orders SELECT n, n FROM generate_series(1,100) n;
     CREATE TABLE customers(customer_id integer PRIMARY KEY, contact_email text NOT NULL); INSERT INTO customers SELECT n, 'person' || lpad(n::text,3,'0') || '@example.test' FROM generate_series(1,30) n;

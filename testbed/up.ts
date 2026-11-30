@@ -1,21 +1,15 @@
 import { randomBytes } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { userInfo } from 'node:os';
 import { config } from 'dotenv';
 import { Client } from 'pg';
+import { adminUrl as siAdminUrl } from '@scaleinsyght/db';
 
 config({ path: resolve('.env') });
 const databaseName = 'si_testbed_pg';
 const readerRole = 'si_testbed_reader';
-const configuredAdmin = process.env.DATABASE_URL_ADMIN;
-const adminUrl = configuredAdmin ? new URL(configuredAdmin) : new URL(process.env.DATABASE_URL_MIGRATE ?? 'postgresql://127.0.0.1/postgres');
-if (!configuredAdmin) {
-  adminUrl.pathname = '/postgres';
-  adminUrl.username = userInfo().username;
-  adminUrl.password = '';
-  adminUrl.search = '';
-}
+// Decision 74: si_admin creates and owns the testbed database; the superuser is never used here.
+const adminUrl = new URL(siAdminUrl());
 const admin = new Client({ connectionString: adminUrl.toString() });
 const password = randomBytes(32).toString('base64url');
 const literal = (value: string): string => `'${value.replaceAll("'", "''")}'`;
@@ -31,11 +25,10 @@ function saveEnvValue(key: string, value: string): void {
 
 try {
   await admin.connect();
-  const current = await admin.query<{ current_user: string; rolsuper: boolean }>(`SELECT current_user, rolsuper FROM pg_roles WHERE rolname=current_user`);
-  if (!current.rows[0]?.rolsuper) throw new Error('testbed:up requires a local PostgreSQL superuser; set DATABASE_URL_ADMIN in .env to a local administrator connection.');
+  const current = await admin.query<{ current_user: string }>(`SELECT current_user`);
   const role = await admin.query('SELECT 1 FROM pg_roles WHERE rolname=$1', [readerRole]);
   if (role.rowCount) {
-    await admin.query(`ALTER ROLE ${readerRole} WITH LOGIN PASSWORD ${literal(password)} NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS`);
+    await admin.query(`ALTER ROLE ${readerRole} WITH LOGIN PASSWORD ${literal(password)} NOCREATEDB NOCREATEROLE NOINHERIT`);
   } else {
     await admin.query(`CREATE ROLE ${readerRole} WITH LOGIN PASSWORD ${literal(password)} NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS`);
   }
@@ -44,8 +37,7 @@ try {
   await admin.query(`REVOKE CREATE, TEMPORARY ON DATABASE ${identifier(databaseName)} FROM PUBLIC`);
   await admin.query(`GRANT CONNECT ON DATABASE ${identifier(databaseName)} TO ${readerRole}`);
 } catch (error) {
-  if (error instanceof Error && error.message.includes('testbed:up requires')) throw error;
-  throw new Error(`Unable to prepare local PostgreSQL testbed. Confirm PostgreSQL 16 is reachable and this user is a local superuser: ${error instanceof Error ? error.message : 'connection failed'}`);
+    throw new Error(`Unable to prepare local PostgreSQL testbed. Confirm PostgreSQL 16 is reachable and pnpm db:setup has created si_admin: ${error instanceof Error ? error.message : 'connection failed'}`);
 } finally {
   await admin.end().catch(() => undefined);
 }

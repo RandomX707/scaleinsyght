@@ -1,14 +1,14 @@
 import { randomBytes } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { userInfo } from 'node:os';
 import { config } from 'dotenv';
 import { Client } from 'pg';
+import { adminUrl } from '@scaleinsyght/db';
 
 // K2: a second read-only login for the PostgreSQL testbed that also reads the dbt `analytics` schema (staging views and
 // marts), as a warehouse login would. The product's usual testbed login (si_testbed_reader) is not changed, so the
 // lineage truth and other walkthroughs keep their catalog; billing stays unreadable for both logins.
-// Idempotent; writes DATABASE_URL_TESTBED_WAREHOUSE to .env. Run as the local superuser that owns the testbed.
+// Idempotent; writes DATABASE_URL_TESTBED_WAREHOUSE to .env. Runs as si_admin, which owns the testbed (decision 74).
 config({ path: resolve('.env') });
 const role = 'si_testbed_dw_reader';
 const database = 'si_testbed_pg';
@@ -24,13 +24,12 @@ function saveEnvValue(key: string, value: string): void {
 
 const existing = process.env.DATABASE_URL_TESTBED_WAREHOUSE ? new URL(process.env.DATABASE_URL_TESTBED_WAREHOUSE) : null;
 const password = existing && decodeURIComponent(existing.username) === role ? decodeURIComponent(existing.password) : randomBytes(32).toString('base64url');
-const ownerUrl = process.env.DATABASE_URL_ADMIN ? new URL(process.env.DATABASE_URL_ADMIN) : new URL(`postgresql://${userInfo().username}@127.0.0.1:5432/postgres`);
-ownerUrl.pathname = `/${database}`;
+const ownerUrl = new URL(adminUrl(database));
 const owner = new Client({ connectionString: ownerUrl.toString() });
 await owner.connect();
 try {
   const found = await owner.query('SELECT 1 FROM pg_roles WHERE rolname=$1', [role]);
-  await owner.query(`${found.rowCount ? 'ALTER' : 'CREATE'} ROLE ${role} WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS PASSWORD ${quoteLiteral(password)}`);
+  await owner.query(`${found.rowCount ? 'ALTER' : 'CREATE'} ROLE ${role} WITH LOGIN NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD ${quoteLiteral(password)}`);
   await owner.query(`GRANT CONNECT ON DATABASE ${database} TO ${role};
     GRANT USAGE ON SCHEMA public, analytics TO ${role};
     GRANT SELECT ON ALL TABLES IN SCHEMA public, analytics TO ${role};

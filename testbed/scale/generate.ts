@@ -1,9 +1,9 @@
 import { randomBytes } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { userInfo } from 'node:os';
 import { config } from 'dotenv';
 import { Client } from 'pg';
+import { adminUrl as siAdminUrl } from '@scaleinsyght/db';
 
 // Scale testbed: a synthetic PostgreSQL catalog of 5,000 tables (structure only, a few rows each) in its own database,
 // si_scale_pg, with its own read-only login. 50 schemas (business domains) × 100 tables. In each schema, 5 lookup tables
@@ -46,7 +46,8 @@ function saveEnvValue(key: string, value: string): void {
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const database = 'si_scale_pg'; const role = 'si_scale_reader';
-  const adminUrl = process.env.DATABASE_URL_ADMIN ? new URL(process.env.DATABASE_URL_ADMIN) : new URL(`postgresql://${userInfo().username}@127.0.0.1:5432/postgres`);
+  // Decision 74: si_admin creates, owns and drops the scale testbed; the superuser is never used here.
+  const adminUrl = new URL(siAdminUrl());
   const existing = process.env.DATABASE_URL_SCALE ? new URL(process.env.DATABASE_URL_SCALE) : null;
   const password = existing ? decodeURIComponent(existing.password) : randomBytes(32).toString('base64url');
   const admin = new Client({ connectionString: adminUrl.toString() });
@@ -56,7 +57,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     await admin.query(`DROP DATABASE IF EXISTS ${database}`);
     await admin.query(`CREATE DATABASE ${database}`);
     const found = await admin.query('SELECT 1 FROM pg_roles WHERE rolname=$1', [role]);
-    await admin.query(`${found.rowCount ? 'ALTER' : 'CREATE'} ROLE ${role} WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS PASSWORD '${password.replaceAll("'", "''")}'`);
+    await admin.query(`${found.rowCount ? 'ALTER' : 'CREATE'} ROLE ${role} WITH LOGIN NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD '${password.replaceAll("'", "''")}'`);
     await admin.query(`REVOKE CONNECT ON DATABASE ${database} FROM PUBLIC; GRANT CONNECT ON DATABASE ${database} TO ${role}`);
   } finally { await admin.end(); }
   const ownerUrl = new URL(adminUrl); ownerUrl.pathname = `/${database}`;

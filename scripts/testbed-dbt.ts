@@ -1,18 +1,15 @@
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { userInfo } from 'node:os';
 import { config } from 'dotenv';
 import { Client } from 'pg';
+import { adminUrl } from '@scaleinsyght/db';
 
 // Builds the testbed dbt project (testbed/dbt) into the PostgreSQL testbed and writes manifest.json and catalog.json
-// to testbed/dbt/target for upload through the product. Runs as the local superuser that owns the testbed. The product's
+// to testbed/dbt/target for upload through the product. Runs as si_admin, which owns the testbed (decision 74). The product's
 // read-only role sees neither the analytics schema nor the billing schema.
 config({ path: resolve('.env') });
-const configured = process.env.DATABASE_URL_ADMIN;
-const ownerUrl = configured ? new URL(configured) : new URL('postgresql://127.0.0.1:5432/postgres');
-if (!configured) { ownerUrl.username = userInfo().username; ownerUrl.password = ''; }
-ownerUrl.pathname = '/si_testbed_pg';
+const ownerUrl = new URL(adminUrl('si_testbed_pg'));
 // --docs-only regenerates manifest.json and catalog.json from the existing build with `dbt docs generate`, which only
 // reads the database: no schema is dropped, rebuilt or re-granted, so other users of the shared testbed are unaffected.
 const docsOnly = process.argv.includes('--docs-only');

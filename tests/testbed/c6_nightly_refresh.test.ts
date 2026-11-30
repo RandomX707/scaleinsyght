@@ -1,9 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { userInfo } from 'node:os';
 import { config } from 'dotenv';
 import { Client, Pool } from 'pg';
-import { withTenant } from '@scaleinsyght/db';
+import { adminUrl, withTenant } from '@scaleinsyght/db';
 import { hashPassword } from '@scaleinsyght/api/server';
 import { claimDueNightly, connectorForConnection, runProfile } from '@scaleinsyght/profiler';
 import { buildTestServer } from '../support/test-api.js';
@@ -16,7 +15,8 @@ import { runQueuedDiscoveries } from '../support/discovery.js';
 config({ path: '.env' });
 const testUrl = (key: 'DATABASE_URL' | 'DATABASE_URL_MIGRATE' | 'DATABASE_URL_WORKER') => { const value = process.env[key]; if (!value) throw new Error(`${key} is required; nightly contracts are never skipped`); const url = new URL(value); url.pathname = `/${process.env.SI_TEST_DATABASE??'si_test'}`; return url.toString(); };
 const appPool = new Pool({ connectionString: testUrl('DATABASE_URL') }); const adminPool = new Pool({ connectionString: testUrl('DATABASE_URL_MIGRATE') }); const workerPool = new Pool({ connectionString: testUrl('DATABASE_URL_WORKER') });
-const admin = (() => { const configured = process.env.DATABASE_URL_ADMIN; const url = configured ? new URL(configured) : new URL('postgresql://127.0.0.1:5432/postgres'); if (!configured) { url.username = userInfo().username; url.password = ''; } return url; })();
+// Decision 74: si_admin creates, owns and drops this source database and its reader; never the superuser.
+const admin = new URL(adminUrl());
 const database = 'si_test_nightly_source'; const reader = 'si_nightly_reader'; const readerPassword = randomBytes(18).toString('base64url');
 const tenantId = `nightly-${randomUUID()}`; const email = `admin@${tenantId}.synthetic.invalid`; const password = 'nightly-refresh-test-password';
 let server: Awaited<ReturnType<typeof buildTestServer>>; let cookie = ''; let parser: Awaited<ReturnType<typeof startSqlParser>>; let connectionId = '';
@@ -31,7 +31,7 @@ describe('S6 nightly refresh, findings and review', () => {
     try {
       await root.query(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`); await root.query(`CREATE DATABASE ${database}`);
       const role = await root.query('SELECT 1 FROM pg_roles WHERE rolname=$1', [reader]);
-      await root.query(`${role.rowCount ? 'ALTER' : 'CREATE'} ROLE ${reader} WITH LOGIN PASSWORD '${readerPassword}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS`);
+      await root.query(`${role.rowCount ? 'ALTER' : 'CREATE'} ROLE ${reader} WITH LOGIN PASSWORD '${readerPassword}' NOCREATEDB NOCREATEROLE NOINHERIT`);
       await root.query(`REVOKE CREATE, TEMPORARY ON DATABASE ${database} FROM PUBLIC; GRANT CONNECT ON DATABASE ${database} TO ${reader}`);
     } finally { await root.end(); }
     await source(`REVOKE CREATE ON SCHEMA public FROM PUBLIC; GRANT USAGE ON SCHEMA public TO ${reader};
