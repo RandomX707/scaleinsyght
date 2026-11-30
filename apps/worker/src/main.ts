@@ -15,7 +15,7 @@ import { OpenAIModelGateway } from '@scaleinsyght/model-gateway';
 import { authorise } from '@scaleinsyght/policy';
 import { checkStepAgent } from '@scaleinsyght/registry';
 import { answerLineageRequest } from '@scaleinsyght/graph';
-import { connectorForConnection, checkQueryScope, draftModelDescriptions, OutOfScopeError, queueDueNightly, runNextDiscovery, sourceErrorCode } from '@scaleinsyght/profiler';
+import { connectorForConnection, checkQueryScope, draftModelDescriptions, OutOfScopeError, queueDueNightly, removeStaleDrafts, runNextDiscovery, sourceErrorCode } from '@scaleinsyght/profiler';
 import { claimDueSchedule, markScheduleSlotSkipped, markScheduleSlotStarted, persistReportSnapshot, startScheduledReportRun } from '@scaleinsyght/reports';
 
 config({path:fileURLToPath(new URL('../../../.env',import.meta.url))});
@@ -114,8 +114,16 @@ async function describeAfterProfile(tenantId:string,connectionId:string):Promise
 }
 /** Profiling runs in its own loop beside run steps (decision 57): a discovery or nightly profile of a large source can
  * take minutes, and must never hold up a question being answered. */
+/** Connection drafts never activated (a failed or abandoned test) are removed after 24 hours, checked hourly. */
+let nextDraftSweep=0;
+async function sweepStaleDrafts():Promise<void>{
+ if(Date.now()<nextDraftSweep)return;nextDraftSweep=Date.now()+3_600_000;
+ try{const swept=await removeStaleDrafts(pool,{...(artifactStore?{store:artifactStore}:{})});if(swept.removed)console.log(`Removed ${swept.removed} unactivated connection ${swept.removed===1?'draft':'drafts'} older than 24 hours`);}
+ catch(error){console.error('Stale draft cleanup failed:',error instanceof Error&&/^[a-z_]+$/.test(error.message)?error.message:(error as {code?:string})?.code??'draft_cleanup_failed');}
+}
 async function profilingLoop():Promise<void>{
  while(!stopping){
+  await sweepStaleDrafts();
   try{
    if(await runNextDiscovery(pool,(tenantId,connectionId)=>connectorForConnection(pool,tenantId,connectionId,artifactStore??undefined),undefined,undefined,describeAfterProfile))continue;
    if(await dispatchDueNightly())continue;

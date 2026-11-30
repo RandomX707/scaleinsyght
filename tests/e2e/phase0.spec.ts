@@ -115,7 +115,8 @@ test('connector_test_gives_a_specific_reason_and_a_write_capable_login_needs_con
  const id='00000000-0000-4000-8000-000000000075';
  let test:{status:number;body:unknown}={status:400,body:{error:'snowflake_password_sign_in_refused',step:'connecting'}};
  let activated:unknown=null;
- await page.route('**/api/connections',async(route)=>{if(route.request().method()==='POST')await route.fulfill({status:201,json:{connectionId:id,status:'draft',connectorType:'snowflake',sourceName:'Harbor cloud'}});else await route.fallback();});
+ const drafts:Array<Record<string,unknown>>=[];
+ await page.route('**/api/connections',async(route)=>{if(route.request().method()==='POST'){drafts.push(route.request().postDataJSON());await route.fulfill({status:201,json:{connectionId:id,status:'draft',connectorType:'snowflake',sourceName:'Harbor cloud'}});}else await route.fallback();});
  await page.route(`**/api/connections/${id}/test`,route=>route.fulfill({status:test.status,json:test.body}));
  await page.route(`**/api/connections/${id}/catalog`,route=>route.fulfill({status:200,json:{objects:[{qualifiedName:'FINANCE.LEDGER',type:'table'},{qualifiedName:'SALES.CUSTOMERS',type:'table'},{qualifiedName:'SALES.ORDERS',type:'table'}]}}));
  await page.route(`**/api/connections/${id}/activate`,async(route)=>{activated=route.request().postDataJSON();await route.fulfill({status:409,json:{error:'connection_write_capable_unconfirmed'}});});
@@ -137,6 +138,8 @@ test('connector_test_gives_a_specific_reason_and_a_write_capable_login_needs_con
  test={status:200,body:{ok:true,capabilities:['discover','profile'],readOnly:false,writeAccess:{reason:'administrative_role'}}};
  await page.getByRole('button',{name:'Test connection'}).click();
  await expect(page.getByRole('heading',{name:'This login can create or change objects'})).toBeVisible();
+ // The retry reuses the draft the first, failed test made, so drafts do not pile up.
+ expect(drafts.map(body=>body.draftConnectionId)).toEqual([undefined,id]);
  await expect(page.getByText('This role can create or change objects. Scale Insyght only reads, and every statement goes through the SQL guard, but a read-only role is safer.',{exact:true})).toBeVisible();
  await expect(page.getByText('The role is an administrative role.',{exact:false})).toBeVisible();
  expect(await fill('Cancel')).toBe('rgb(255, 255, 255)');

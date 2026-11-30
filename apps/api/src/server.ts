@@ -91,6 +91,21 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
   const app=Fastify({logger:false,bodyLimit:25*1024*1024});
   const oidcFetch=options.oidcFetch??fetch;
   const postgresConnectors=new Map<string,{connector:ReadOnlyConnector;timeout:number;connectTimeout:number}>();
+  /** Stores a database connection's draft. A retry after a failed test passes the draft it already made
+   *  (`draftConnectionId`): if that is still an unactivated draft of the same type, its name and encrypted secret are
+   *  replaced and its cached connector dropped, so drafts do not pile up; otherwise a new draft is made. */
+  const saveDraft=async(tenantId:string,connectorType:string,displayName:string,encrypted:{ciphertext:string;nonce:string;authTag:string},reuse:unknown)=>{
+    const reused=typeof reuse==='string'&&/^[0-9a-f-]{36}$/i.test(reuse)?await withTenant(options.pool,tenantId,async(client)=>{
+      const kept=await client.query("UPDATE registry.connections SET display_name=$4 WHERE tenant_id=$1 AND connection_id=$2 AND connector_type=$3 AND status='draft' AND connector_agent_id IS NULL RETURNING connection_id",[tenantId,reuse,connectorType,displayName]);
+      if(!kept.rowCount)return null;
+      await client.query('DELETE FROM registry.connection_secrets WHERE tenant_id=$1 AND connection_id=$2',[tenantId,reuse]);
+      await client.query('INSERT INTO registry.connection_secrets(tenant_id,connection_id,secret_version,ciphertext,nonce,auth_tag) VALUES($1,$2,1,$3,$4,$5)',[tenantId,reuse,Buffer.from(encrypted.ciphertext,'base64'),Buffer.from(encrypted.nonce,'base64'),Buffer.from(encrypted.authTag,'base64')]);
+      return reuse;
+    }):null;
+    if(reused){const key=JSON.stringify([tenantId,reused]);const cached=postgresConnectors.get(key);postgresConnectors.delete(key);await (cached?.connector as {close?:()=>Promise<void>}|undefined)?.close?.().catch(()=>undefined);return reused;}
+    return withTenant(options.pool,tenantId,async(client)=>{const id=(await client.query<{connection_id:string}>("INSERT INTO registry.connections(tenant_id,connector_type,status,display_name) VALUES($1,$2,'draft',$3) RETURNING connection_id",[tenantId,connectorType,displayName])).rows[0]!.connection_id;
+      await client.query('INSERT INTO registry.connection_secrets(tenant_id,connection_id,secret_version,ciphertext,nonce,auth_tag) VALUES($1,$2,1,$3,$4,$5)',[tenantId,id,Buffer.from(encrypted.ciphertext,'base64'),Buffer.from(encrypted.nonce,'base64'),Buffer.from(encrypted.authTag,'base64')]);return id;});
+  };
   const connectorForConnection=async(tenantId:string,connectionId:string):Promise<ReadOnlyConnector>=>{
     const saved=await withTenant(options.pool,tenantId,async(client)=>client.query<{connector_type:string;source_ref:string|null;display_name:string;profile_query_timeout_ms:number|null;connect_timeout_ms:number|null;ciphertext:Buffer|null;nonce:Buffer|null;auth_tag:Buffer|null}>(
       `SELECT c.connector_type,c.source_ref,c.display_name,c.profile_query_timeout_ms,c.connect_timeout_ms,s.ciphertext,s.nonce,s.auth_tag
@@ -1266,7 +1281,7 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
       return reply.code(201).send({...run,governedId:request.params.governedId,version:approved.version});
     }catch(error){const code=error instanceof Error?error.message:'governed_run_failed';if(['governed_version_not_found','governed_version_not_approved'].includes(code))return reply.code(404).send({error:code});if(code==='principal_not_entitled')return reply.code(403).send({error:code});if(code==='governed_plan_mismatch'||code.startsWith('analytic_plan'))return reply.code(400).send({error:code});throw error;}
   });
-  app.post<{Body:{sourceId?:string;connectorType?:string;displayName?:string;warehouseConnectionId?:string;snowflake?:Partial<SnowflakeCredential>;databricks?:Partial<DatabricksCredential>;credential?:{host?:string;port?:number;database?:string;username?:string;password?:string;sslMode?:string;trustServerCertificate?:boolean}}}>('/api/connections',async(request,reply)=>{
+  app.post<{Body:{draftConnectionId?:string;sourceId?:string;connectorType?:string;displayName?:string;warehouseConnectionId?:string;snowflake?:Partial<SnowflakeCredential>;databricks?:Partial<DatabricksCredential>;credential?:{host?:string;port?:number;database?:string;username?:string;password?:string;sslMode?:string;trustServerCertificate?:boolean}}}>('/api/connections',async(request,reply)=>{
     const current=await authenticatedSession(request);if(!current)return reply.code(401).send({error:'unauthorized'});
     const source=request.body?.sourceId?availableConnectorSources().find((item)=>item.id===request.body?.sourceId):undefined;
     if(request.body?.sourceId&&!source)return reply.code(400).send({error:'connector_source_not_found'});
@@ -1308,7 +1323,7 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
       const given=request.body?.databricks;const problem=databricksCredentialProblem(given);if(problem)return reply.code(400).send({error:problem});
       const secret:DatabricksCredential={host:given!.host!,httpPath:given!.httpPath!,catalog:given!.catalog!,schemas:given!.schemas?.length?given!.schemas:null,authMethod:given!.authMethod!,...(given!.authMethod==='pat'?{token:given!.token!}:{clientId:given!.clientId!,clientSecret:given!.clientSecret!})};
       const encrypted=encryptConnectionSecret(secret);
-      const id=await withTenant(options.pool,current.tenantId,async(client)=>{const inserted=await client.query<{connection_id:string}>("INSERT INTO registry.connections(tenant_id,connector_type,status,display_name) VALUES($1,'databricks','draft',$2) RETURNING connection_id",[current.tenantId,displayName]);const connectionId=inserted.rows[0]!.connection_id;await client.query('INSERT INTO registry.connection_secrets(tenant_id,connection_id,secret_version,ciphertext,nonce,auth_tag) VALUES($1,$2,1,$3,$4,$5)',[current.tenantId,connectionId,Buffer.from(encrypted.ciphertext,'base64'),Buffer.from(encrypted.nonce,'base64'),Buffer.from(encrypted.authTag,'base64')]);return connectionId;});
+      const id=await saveDraft(current.tenantId,'databricks',displayName,encrypted,request.body?.draftConnectionId);
       return reply.code(201).send({connectionId:id,status:'draft',connectorType,sourceName:displayName});
     }
     if(connectorType==='snowflake'){
@@ -1317,7 +1332,7 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
       const given=request.body?.snowflake;const problem=snowflakeCredentialProblem(given);if(problem)return reply.code(400).send({error:problem});
       const secret:SnowflakeCredential={account:given!.account!,warehouse:given!.warehouse!,database:given!.database!,role:given!.role||null,username:given!.username!,authMethod:given!.authMethod!,...(given!.authMethod==='password'?{password:given!.password!}:{privateKey:given!.privateKey!,...(given!.passphrase?{passphrase:given!.passphrase}:{})})};
       const encrypted=encryptConnectionSecret(secret);
-      const id=await withTenant(options.pool,current.tenantId,async(client)=>{const inserted=await client.query<{connection_id:string}>("INSERT INTO registry.connections(tenant_id,connector_type,status,display_name) VALUES($1,'snowflake','draft',$2) RETURNING connection_id",[current.tenantId,displayName]);const connectionId=inserted.rows[0]!.connection_id;await client.query('INSERT INTO registry.connection_secrets(tenant_id,connection_id,secret_version,ciphertext,nonce,auth_tag) VALUES($1,$2,1,$3,$4,$5)',[current.tenantId,connectionId,Buffer.from(encrypted.ciphertext,'base64'),Buffer.from(encrypted.nonce,'base64'),Buffer.from(encrypted.authTag,'base64')]);return connectionId;});
+      const id=await saveDraft(current.tenantId,'snowflake',displayName,encrypted,request.body?.draftConnectionId);
       return reply.code(201).send({connectionId:id,status:'draft',connectorType,sourceName:displayName});
     }
     const input=request.body?.credential;
@@ -1331,7 +1346,7 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
     const encrypted=connectorType==='sql_server'
       ?encryptConnectionSecret({host:input!.host!,port:input!.port!,database:input!.database!,username:input!.username!,password:input!.password!,trustServerCertificate:input!.trustServerCertificate!})
       :encryptConnectionSecret({host:input!.host!,port:input!.port!,database:input!.database!,username:input!.username!,password:input!.password!,sslMode:input!.sslMode??'require'});
-    const draft=await withTenant(options.pool,current.tenantId,async(client)=>{const inserted=await client.query<{connection_id:string}>("INSERT INTO registry.connections(tenant_id,connector_type,status,display_name) VALUES($1,$2,'draft',$3) RETURNING connection_id",[current.tenantId,connectorType,displayName]);const id=inserted.rows[0]!.connection_id;await client.query('INSERT INTO registry.connection_secrets(tenant_id,connection_id,secret_version,ciphertext,nonce,auth_tag) VALUES($1,$2,1,$3,$4,$5)',[current.tenantId,id,Buffer.from(encrypted.ciphertext,'base64'),Buffer.from(encrypted.nonce,'base64'),Buffer.from(encrypted.authTag,'base64')]);return{id};});
+    const draft={id:await saveDraft(current.tenantId,connectorType,displayName,encrypted,request.body?.draftConnectionId)};
     return reply.code(201).send({connectionId:draft.id,status:'draft',connectorType,sourceName:displayName});
   });
   app.post<{Params:{connectionId:string}}>('/api/connections/:connectionId/test',async(request,reply)=>{

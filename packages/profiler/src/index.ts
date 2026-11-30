@@ -691,6 +691,7 @@ export { queueProfileJob, type ProfileJobType } from './discovery-jobs.js';
 export { claimDiscovery, finishDiscovery, latestDiscovery, queueDiscovery, StaleDiscoveryJobError, DISCOVERY_LEASE_MS, type DiscoveryJob } from './discovery-jobs.js';
 export { readProfileState, recordFindings, listFindings, decideFinding, ROW_CHANGE_SHARE, type FindingRow } from './findings.js';
 export { claimDueNightly, queueDueNightly } from './nightly.js';
+export { removeStaleDrafts } from './drafts.js';
 export { connectorForConnection } from './connector-for.js';
 
 export { getControls, saveControls, listControlChanges, decideControlChange } from './controls.js';
