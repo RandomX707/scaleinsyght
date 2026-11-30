@@ -12,7 +12,7 @@ import { createAnalyticPlan, createCrossSourceAnalyticPlan, startAnalyticRun, MI
 import type { AnalyticPlan } from '@scaleinsyght/contracts';
 import { connectionConnectTimeout, connectionQueryTimeout, createExcelConnector, createPostgresConnector, createSnowflakeConnector, createDatabricksConnector, createSqlServerConnector, decryptConnectionSecret, type ReadOnlyConnector, type SnowflakeCredential, type DatabricksCredential } from '@scaleinsyght/connectors';
 import { EncryptedArtifactStore, artifactVolumePath } from '@scaleinsyght/artifacts';
-import { OpenAIModelGateway } from '@scaleinsyght/model-gateway';
+import { ModelGatewayError, OpenAIModelGateway, type ProviderFailure } from '@scaleinsyght/model-gateway';
 import { authorise } from '@scaleinsyght/policy';
 import { checkStepAgent } from '@scaleinsyght/registry';
 import { answerLineageRequest } from '@scaleinsyght/graph';
@@ -54,6 +54,7 @@ async function processPlanning(claim: StepClaim): Promise<boolean> {
   let reason = 'analytic_planning_failed';
   let attempts: Array<{model:string;inputTokens:number;outputTokens:number;purpose?:'plan'|'verify';error?:string}> = [];
   let options: unknown;
+  let provider: ProviderFailure | undefined;
   try {
     const allowed = await withRunTenant(pool,claim.runId,async client => (await client.query(
       `SELECT c.connection_id FROM registry.connections c
@@ -90,6 +91,8 @@ async function processPlanning(claim: StepClaim): Promise<boolean> {
     if (planned.kind === 'choice') options = planned.options;
   } catch (error) {
     if (error instanceof Error && /^[a-z][a-z0-9_]{0,63}$/.test(error.message)) reason = error.message;
+    // A model provider failure keeps its status, error type and code, request id and Retry-After (never any text).
+    if (error instanceof ModelGatewayError && error.provider) provider = error.provider;
   }
   await withRunTenant(pool,claim.runId,async client=>{
     const failed=await client.query(`UPDATE runs.steps SET state='FAILED',lease_owner=NULL,lease_expires_at=NULL
@@ -102,13 +105,16 @@ async function processPlanning(claim: StepClaim): Promise<boolean> {
     for (const attempt of attempts) await client.query(
       `INSERT INTO runs.model_provenance(tenant_id,run_id,call_purpose,model_name,input_tokens,output_tokens,typed_plan)
        VALUES($1,$2,'plan',$3,$4,$5,$6::jsonb)`,[claim.tenantId,claim.runId,attempt.model,attempt.inputTokens,attempt.outputTokens,JSON.stringify({error:attempt.error??reason,...(attempt.purpose?{attempt:attempt.purpose}:{})})]);
+    if (provider) await client.query(
+      `INSERT INTO runs.model_provenance(tenant_id,run_id,call_purpose,model_name,input_tokens,output_tokens,typed_plan)
+       VALUES($1,$2,'plan','unknown',0,0,$3::jsonb)`,[claim.tenantId,claim.runId,JSON.stringify({error:reason,provider})]);
     const latest=await client.query(`SELECT coalesce(max(sequence),0) AS last FROM runs.events WHERE run_id=$1`,[claim.runId]);
     const sequence=Number(latest.rows[0]!.last);
     await client.query(`INSERT INTO runs.events(tenant_id,run_id,sequence,event_type,step_id,fencing_token,safe_payload)
       VALUES($1,$2,$3,'step_failed',$4,$5,$6::jsonb),($1,$2,$7,'run_terminal',NULL,NULL,$8::jsonb)`,
       [claim.tenantId,claim.runId,sequence+1,claim.stepId,claim.fencingToken,
-        JSON.stringify({step_id:claim.stepId,attempt:claim.attempt,fencing_token:claim.fencingToken,reason_codes:[reason]}),sequence+2,
-        JSON.stringify({state:'FAILED',state_version:run.rows[0]!.state_version,reason,...(options?{options}:{})})]);
+        JSON.stringify({step_id:claim.stepId,attempt:claim.attempt,fencing_token:claim.fencingToken,reason_codes:[reason],...(provider?{provider}:{})}),sequence+2,
+        JSON.stringify({state:'FAILED',state_version:run.rows[0]!.state_version,reason,...(options?{options}:{}),...(provider?{provider}:{})})]);
   });
   return true;
 }
