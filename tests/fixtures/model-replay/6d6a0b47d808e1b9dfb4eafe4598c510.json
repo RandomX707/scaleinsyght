@@ -1,0 +1,25 @@
+{
+ "hash": "6d6a0b47d808e1b9dfb4eafe4598c510",
+ "recordedAt": "2026-11-30T16:55:42.441Z",
+ "model": "gpt-6.2-sol",
+ "purpose": "answer",
+ "request": {
+  "max_completion_tokens": 400,
+  "messages": [
+   {
+    "content": "Answer only from the disclosed metadata. Do not infer hidden row values. If metadata is insufficient, say so.",
+    "role": "system"
+   },
+   {
+    "content": "{\"question\":\"Write one concise answer to the exact user question using the disclosed aggregate statistics. Include a result value. Use each executed query and its disclosed filters to interpret its statistic. Group labels appear in the results table and chart below your sentence, so name no group labels. For grouped results, summarise them: give the highest and lowest values and the spread between them, using the disclosed highest, lowest and spread statistics. If difference_between_sources is disclosed you may state it. If tie statistics are disclosed, state each tie, for example '<string>', using the question'<string>'s source field. Do not invent facts. Question: Give counts by order type in the SQL Server testbed.\",\"metadata\":{\"structural\":{\"sources\":[{\"source\":\"SQL Server testbed\",\"connector_type\":\"sql_server\",\"executed_query\":\"SELECT TOP (100) CAST([order_type] AS nvarchar(4000)) AS group_value,COUNT_BIG(*) AS value,COUNT_BIG(*) AS cell_size FROM [dbo].[orders] GROUP BY [order_type] ORDER BY [order_type] ASC\",\"filters\":[]}]},\"statistical\":{\"source_1_aggregate_count\":4,\"source_1_aggregate_1\":257,\"source_1_aggregate_2\":548,\"source_1_aggregate_3\":467,\"source_1_aggregate_4\":228,\"source_1_group_count\":4,\"source_1_highest\":548,\"source_1_lowest\":228,\"source_1_spread\":320}},\"identifier_fingerprints\":[]}",
+    "role": "user"
+   }
+  ],
+  "model": "gpt-6.2-sol"
+ },
+ "response": {
+  "content": "Across the four order types in the unfiltered SQL Server testbed results, the highest count was 548 orders and the lowest was 228, a spread of 320 orders.",
+  "promptTokens": 346,
+  "completionTokens": 39
+ }
+}
