@@ -34,7 +34,7 @@ const TAB_LABEL: Record<Tab, string> = { standard: 'Standard', custom: 'Custom' 
 /** Information only: copy detection never changes the tab. */
 const copyLabel = (copyOf: string, similarity?: number) => `Copy of ${objectTitle(copyOf)}${similarity ? ` · ${Math.round(similarity * 100)}% similar` : ''}`;
 type ObjectList = { tab: Tab; hasVendorDictionary: boolean; counts: { standard: number; custom: number }; drafted: number; descriptions?: DescriptionStates; sqlCoverage: { routines: number; captured: number; encrypted: number } | null; groups: Group[]; sqlHits: Array<{ name: string; kind: string; matches: number; lines: Array<{ line: number; text: string }> }> };
-type Column = { statisticsEstimated?: boolean; name: string; label: string | null; dataType: string | null; nullable: boolean | null; tags: string[]; inferredTags?: string[]; key: boolean; statsWithheld: boolean; withheldReason?: string; nullRate: number | null; distinctCount: number | null; description: string | null; usedBy: number };
+type Column = { statisticsEstimated?: boolean; distinctFromSample?: boolean; name: string; label: string | null; dataType: string | null; nullable: boolean | null; tags: string[]; inferredTags?: string[]; key: boolean; statsWithheld: boolean; withheldReason?: string; nullRate: number | null; distinctCount: number | null; description: string | null; usedBy: number };
 type Detail = {
   source: { connectionId: string; name: string; type: string };
   name: string; kind: string; custom: boolean; origin?: Tab; copyOf?: string; copySimilarity?: number; procedureKind: string | null;
@@ -451,7 +451,7 @@ function ObjectView(props: { detail: Detail; base: string; isOpen: (id: string) 
           <td className="mono">{column.dataType ?? '—'}{column.nullable === false ? ' not null' : ''}</td>
           {detail.columns.some((item) => item.label && item.label !== item.name) && <td>{column.label && column.label !== column.name ? column.label : ''}</td>}
           <td>{column.statsWithheld ? <span title={column.withheldReason}>Withheld</span> : column.nullRate === null ? '—' : <>{estimate(column)}{`${(column.nullRate * 100).toLocaleString('en-US', { maximumFractionDigits: column.nullRate < 0.01 && column.nullRate > 0 ? 2 : 1 })}%`}</>}</td>
-          <td>{column.statsWithheld ? <span title={column.withheldReason}>Withheld</span> : column.distinctCount === null ? '—' : <>{estimate(column)}{number(column.distinctCount)}</>}</td>
+          <td>{column.statsWithheld ? <span title={column.withheldReason}>Withheld</span> : column.distinctCount === null ? <span title="Not measured for this column: its type has no distinct count, or the table timed out while profiling.">—</span> : column.distinctFromSample ? <span title="Distinct values in a sample of up to 100,000 rows of this large table (APPROX_COUNT_DISTINCT), not the whole table; reading the whole table would use warehouse credits.">{number(column.distinctCount)} in a sample</span> : <>{estimate(column)}{number(column.distinctCount)}</>}</td>
           <td>{column.usedBy ? `${number(column.usedBy)}` : '—'}</td>
           <td className="dict-cell-actions">{column.tags.map((tag) => <Badge key={tag} tone="bad">{tag.charAt(0).toUpperCase() + tag.slice(1).replaceAll('_', ' ')}{column.inferredTags?.includes(tag) ? ' · inferred' : ''}</Badge>)}<Button size="small" onClick={() => props.navigate('/lineage/columns', { back })}>Lineage</Button></td>
         </tr>)}</tbody></table> : <p>No columns recorded.</p>}

@@ -90,7 +90,7 @@ function LineageWorkspace(props: { path: string; navigate: Navigate }) {
   </section>;
 }
 
-type ErProfile={name:string;stats:{rows:number|null;rowsEstimated?:boolean;lastProfiled:string|null}|null;columns:Array<{name:string;label:string|null;dataType:string|null;key:boolean;tags:string[];statsWithheld:boolean;nullRate:number|null;distinctCount:number|null;statisticsEstimated?:boolean}>};
+type ErProfile={name:string;stats:{rows:number|null;rowsEstimated?:boolean;lastProfiled:string|null}|null;columns:Array<{name:string;label:string|null;dataType:string|null;key:boolean;tags:string[];statsWithheld:boolean;nullRate:number|null;distinctCount:number|null;statisticsEstimated?:boolean;distinctFromSample?:boolean}>};
 /** The profile of the chosen table, below the diagram (prototype V.explorer), from the Dictionary's object detail. */
 function ErProfilePanel(props:{profile:ErProfile|null;table:string;onAsk:()=>void;onOpen:()=>void}){
   const profile=props.profile;if(!props.table)return null;
@@ -100,7 +100,7 @@ function ErProfilePanel(props:{profile:ErProfile|null;table:string;onAsk:()=>voi
     {!profile?<p role="status">Loading profile…</p>:<Table caption={`Columns of ${props.table}`} headers={['Column','Nulls','Distinct','Notes']} rows={profile.columns.map(column=>[
       <code key="c">{column.name}</code>,
       column.statsWithheld?'Withheld':column.nullRate===null?'—':<span key="n" className="er-nulls"><span className="er-nullbar" aria-hidden="true"><i style={{width:`${Math.min(100,column.nullRate*100)}%`}}/></span>{`${column.statisticsEstimated?'≈ ':''}${(column.nullRate*100).toLocaleString('en-US',{maximumFractionDigits:1})}%`}</span>,
-      column.statsWithheld?'Withheld':column.distinctCount===null?'—':`${column.statisticsEstimated?'≈ ':''}${column.distinctCount.toLocaleString('en-US')}`,
+      column.statsWithheld?'Withheld':column.distinctCount===null?'—':column.distinctFromSample?`${column.distinctCount.toLocaleString('en-US')} in a sample`:`${column.statisticsEstimated?'≈ ':''}${column.distinctCount.toLocaleString('en-US')}`,
       [column.key?'Key':'',column.tags.length?`Tagged ${column.tags.join(', ')}`:'',column.label&&column.label!==column.name?`Shown as ${column.label}`:''].filter(Boolean).join(' · ')||'—'])}/>}
     <p className="faint">Values in tagged columns are never sampled, stored or sent to the AI model, so their statistics are withheld.</p></section>;
 }

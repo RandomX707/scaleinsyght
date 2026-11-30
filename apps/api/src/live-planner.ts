@@ -39,7 +39,7 @@ export async function planLiveQuestion(pool:Pool, tenantId:string, question:stri
   const profiled=await withTenant(pool,tenantId,client=>client.query<{source_id:string;table_name:string;row_count:string|null;column_name:string|null;distinct_count:string|null;null_rate:string|null;average_length:number|null}>(`SELECT d.source_id,d.qualified_name AS table_name,v.statistics->>'row_count' AS row_count,p.field_name AS column_name,p.distinct_count::text,p.null_rate::text,p.average_length
     FROM graph.assets d LEFT JOIN LATERAL(SELECT statistics FROM graph.asset_versions WHERE tenant_id=d.tenant_id AND asset_id=d.asset_id ORDER BY version DESC LIMIT 1)v ON true
     LEFT JOIN graph.relationships r ON r.tenant_id=d.tenant_id AND r.from_asset_id=d.asset_id AND r.relationship_type='CONTAINS' LEFT JOIN graph.assets f ON f.tenant_id=r.tenant_id AND f.asset_id=r.to_asset_id
-    LEFT JOIN LATERAL(SELECT field_name,distinct_count,null_rate,average_length FROM profiler.field_profiles WHERE tenant_id=f.tenant_id AND asset_id=f.asset_id ORDER BY profile_version DESC LIMIT 1)p ON true
+    LEFT JOIN LATERAL(SELECT field_name,CASE WHEN distinct_from_sample THEN NULL ELSE distinct_count END AS distinct_count,null_rate,average_length FROM profiler.field_profiles WHERE tenant_id=f.tenant_id AND asset_id=f.asset_id ORDER BY profile_version DESC LIMIT 1)p ON true
     WHERE d.tenant_id=$1 AND d.source_id=ANY($2::uuid[]) AND d.asset_type='dataset' AND d.active`,[tenantId,candidates.map(row=>row.source_id)]));
   const facts:PlannerFacts=candidates.map(()=>({}));
   const number=(value:string|number|null)=>value===null?null:Number(value);
