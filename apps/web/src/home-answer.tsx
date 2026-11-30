@@ -149,6 +149,9 @@ export function refusalCopy(reason: string | undefined, objects: string[] | unde
     case 'analytic_query_unsupported': case 'analytic_plan_rejected':
       return { title: 'Not a question I can answer yet', explanation: 'I can count records, add up a numeric column, compare sources and group by one column, with conditions; this question needs something else.',
         alternative: { label: 'Try a count or a breakdown', kind: 'ask', question: 'How many records are there, by one column?' } };
+    case 'planner_schema_too_large':
+      return { title: 'Too many tables at once', explanation: 'The selected sources have too many tables and columns to plan this question in one go, even narrowed to the tables it mentions. Nothing was run.',
+        alternative: { label: 'Name the tables or pick fewer sources', kind: 'ask', question: 'How many records are there in one table, by one column?' } };
     case 'model_budget_exhausted': case 'daily_budget_exceeded':
       return { title: 'Daily budget reached', explanation: 'Today\'s model budget for your workspace or for you is used up, so this question was not planned.', alternative: null };
     case 'cross_source_filter_unsupported':

@@ -20,6 +20,17 @@ export const CATALOG_JOIN_ALLOWANCE = 15;
 export const SCHEMA_ENUM_BUDGET = 900;
 
 /** Every value of every enum in a JSON schema. */
+/**
+ * Narrows step by step (the table limit from CATALOG_TABLE_LIMIT down to 5, five at a time) until the response schema
+ * holds at most SCHEMA_ENUM_BUDGET enum values, whatever the catalog's size (K22). Null when even five tables per source
+ * do not fit: the caller fails before sending a request the provider would reject.
+ */
+export function narrowToEnumBudget<T>(narrow: (limit: number, joinAllowance: number) => T, enumCount: (chosen: T) => number): T | null {
+  let chosen = narrow(CATALOG_TABLE_LIMIT, CATALOG_JOIN_ALLOWANCE);
+  for (let limit = CATALOG_TABLE_LIMIT - 5; limit >= 5 && enumCount(chosen) > SCHEMA_ENUM_BUDGET; limit -= 5) chosen = narrow(limit, Math.ceil(limit / 2));
+  return enumCount(chosen) <= SCHEMA_ENUM_BUDGET ? chosen : null;
+}
+
 export function countEnumValues(schema: unknown): number {
   if (Array.isArray(schema)) return schema.reduce((total: number, item) => total + countEnumValues(item), 0);
   if (!schema || typeof schema !== 'object') return 0;
