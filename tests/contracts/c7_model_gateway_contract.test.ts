@@ -87,6 +87,31 @@ describe('contract 7 OpenAI gateway disclosure and budget boundary',()=>{
     const row=await withTenant(migrate,tenantId,async(db)=>db.query<{input_tokens:number;output_tokens:number;cost_usd:string;outcome:string}>('SELECT input_tokens,output_tokens,cost_usd,outcome FROM core.model_usage WHERE tenant_id=$1',[tenantId]));
     expect(row.rows[0]).toEqual({input_tokens:0,output_tokens:0,cost_usd:'0.00000000',outcome:'failed'});
   });
+  it('c7_live_calls_are_tallied_as_recorded_and_replayed_calls_write_nothing',async()=>{
+    const {mkdtempSync,readFileSync,existsSync}=await import('node:fs');const {tmpdir}=await import('node:os');const {join}=await import('node:path');
+    const {replayFetcher,tallyPath}=await import('@scaleinsyght/model-gateway');
+    const tenantId=`spend-tally-${crypto.randomUUID()}`;
+    await withTenant(migrate,tenantId,async(db)=>{await db.query('INSERT INTO core.tenants(tenant_id,name) VALUES($1,$1)',[tenantId]);});
+    const dir=mkdtempSync(join(tmpdir(),'spend-tally-'));const template=join(dir,'spend-{date}.txt');
+    const env={OPENAI_API_KEY:'synthetic-test-key-never-real',MODEL_BASE_URL:'https://gateway.invalid/v1',MODEL_CHEAP:'test-cheap',MODEL_DEFAULT:'test-strong',MODEL_DAILY_COST_CAP_USD:'2',IDENTIFIER_FINGERPRINT_KEY:'f'.repeat(48),MODEL_PRICING_JSON:JSON.stringify({'test-cheap':{inputPerMillionUsd:1,outputPerMillionUsd:2},'test-strong':{inputPerMillionUsd:3,outputPerMillionUsd:4}}),MODEL_REPLAY_DIR:join(dir,'recordings'),SPEND_TALLY_FILE:template,SPEND_LABEL:'#tally-contract'};
+    const request={tenantId,alias:'cheap' as const,question:'How many departments are there?',metadata:{classification:'METADATA_STRUCTURAL' as const,structural:{qualified_name:'public.departments'},descriptive:{},statistical:{},sensitivityTags:[]}};
+    const lines=()=>{const path=tallyPath(template,new Date());return existsSync(path)?readFileSync(path,'utf8').split('\n').filter(Boolean):[];};
+    // A live call (recorded through a stand-in provider): one line, with its time, label, model, tokens and cost.
+    const live=new OpenAIModelGateway(app,env,replayFetcher('record',async()=>new Response(JSON.stringify({choices:[{message:{content:'There are 12 departments.'}}],usage:{prompt_tokens:400,completion_tokens:60}}),{status:200}),env));
+    const paid=await live.complete(request);
+    expect(lines()).toHaveLength(1);
+    expect(lines()[0]).toMatch(new RegExp(`^\\d{2}:\\d{2}:\\d{2} · #tally-contract · test-cheap · 400 in / 60 out tokens · ${paid.costUsd.toFixed(6)} · live call$`));
+    expect(lines()[0]).not.toContain('departments');
+    // The same request replayed: no line.
+    const replayer=new OpenAIModelGateway(app,env,replayFetcher('replay',async()=>{throw new Error('must not go live');},env));
+    expect((await replayer.complete(request)).costUsd).toBe(0);
+    expect(lines()).toHaveLength(1);
+    // Off unless SPEND_TALLY_FILE is set, and never in a deployment.
+    const withoutTally:Record<string,string>={...env};delete withoutTally.SPEND_TALLY_FILE;
+    await new OpenAIModelGateway(app,withoutTally,replayFetcher('record',async()=>new Response(JSON.stringify({choices:[{message:{content:'Twelve.'}}],usage:{prompt_tokens:1,completion_tokens:1}}),{status:200}),withoutTally)).complete({...request,question:'Count the departments.'});
+    await new OpenAIModelGateway(app,{...env,SI_DEPLOYMENT:'true'},replayFetcher('record',async()=>new Response(JSON.stringify({choices:[{message:{content:'Twelve.'}}],usage:{prompt_tokens:1,completion_tokens:1}}),{status:200}),env)).complete({...request,question:'How many departments exist?'});
+    expect(lines()).toHaveLength(1);
+  });
   it('c7_replayed_model_calls_cost_nothing_and_never_reach_the_provider',async()=>{
     const {mkdtempSync}=await import('node:fs');const {tmpdir}=await import('node:os');const {join}=await import('node:path');
     const tenantId=`model-replay-${crypto.randomUUID()}`;

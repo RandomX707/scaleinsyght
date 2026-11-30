@@ -53,6 +53,33 @@ describe('operational roles (decision 74)', () => {
     }
   }, 120_000);
 
+  it('si_backups_url_is_used_only_by_the_backup_step', () => {
+    const walk = (dir: string): string[] => readdirSync(dir).flatMap((entry) => {
+      const path = join(dir, entry);
+      if (['node_modules', 'dist', 'target', 'results'].includes(entry) || entry.startsWith('.')) return [];
+      return statSync(path).isDirectory() ? walk(path) : /\.(ts|tsx|mts|mjs|js|sh|ya?ml|json)$/.test(entry) ? [path] : [];
+    });
+    const files = [...['scripts', 'testbed', 'tests', 'apps', 'packages'].flatMap(walk), 'package.json', '.env.example', 'compose.yaml', '.github/workflows/ci.yml'];
+    const reaches = /backupUrl\(|backupEnvPath\(|DATABASE_URL_BACKUP|backup\.env\b/;
+    // The only files that may name si_backup's URL: where it is defined and refused (packages/db), where db:setup creates
+    // it, the backup step (the backup drill), the contract that proves si_backup's bounds, and this test.
+    const allowed = new Set(['packages/db/src/operational-roles.ts', 'packages/db/src/index.ts', 'scripts/db-setup.ts', 'scripts/backup-drill.ts',
+      'tests/contracts/c1_operational_roles_are_bounded.test.ts', 'tests/unit/operational-roles.test.ts']);
+    expect(files.filter((file) => !allowed.has(file) && reaches.test(readFileSync(file, 'utf8')))).toEqual([]);
+    // Named explicitly: the API, the worker, the test reset and the spend tally never load it.
+    for (const file of ['apps/api/src/main.ts', 'apps/api/src/server.ts', 'apps/worker/src/main.ts', 'scripts/prepare-test-db.ts',
+      'packages/model-gateway/src/index.ts', 'packages/model-gateway/src/spend-tally.ts', 'tests/support/e2e-api-main.ts', 'tests/support/e2e-worker.ts']) {
+      expect(readFileSync(file, 'utf8'), file).not.toMatch(reaches);
+    }
+    // It is never in an .env (which every process loads): not in the example, and db:setup writes it only to its own file.
+    expect(readFileSync('.env.example', 'utf8')).not.toMatch(/DATABASE_URL_BACKUP/);
+    expect(readFileSync('scripts/db-setup.ts', 'utf8')).not.toMatch(/envPath[^\n]*DATABASE_URL_BACKUP/);
+    // The backup drill dumps through it; the restore and the drill's own setup do not.
+    const drill = readFileSync('scripts/backup-drill.ts', 'utf8');
+    expect(drill.match(/backupUrl\(/g)?.length).toBe(1);
+    expect(drill).toMatch(/execFile\('pg_dump',[^\n]*pgEnv\(backupUrl\(sourceName\)\)/);
+  });
+
   it('only_db_setup_reaches_the_superuser', () => {
     const roots = ['scripts', 'testbed', 'tests', 'apps', 'packages'];
     const walk = (dir: string): string[] => readdirSync(dir).flatMap((entry) => {
