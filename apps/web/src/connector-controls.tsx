@@ -12,6 +12,7 @@ type Policy = {
   newObjects:'approve'|'rules'|'ignore';
   leavingScope:'keep';
   approval:boolean;
+  resumeWarehouseForNightly?:boolean;
 };
 type Controls = {revision:number;policy:Policy;overrides:Rule[];nightlyEstimateMs:number|null;objects:Array<{name:string;type:string;mode:Mode;inaccessible:boolean}>};
 const labels:Record<Mode,string>={profile:'Profile and query',list_only:'List only',exclude:'Exclude'};
@@ -47,10 +48,11 @@ export function describeChanges(baseline: Controls, draft: Controls): string[] {
   if (JSON.stringify(baseline.policy.nameRules) !== JSON.stringify(draft.policy.nameRules)) out.push(`name rules changed (${draft.policy.nameRules.length} now)`);
   if (JSON.stringify(baseline.policy.columnRules) !== JSON.stringify(draft.policy.columnRules)) out.push(`column rules changed (${draft.policy.columnRules.length} now)`);
   if (baseline.policy.newObjects !== draft.policy.newObjects || baseline.policy.approval !== draft.policy.approval) out.push('change handling updated');
+  if (Boolean(baseline.policy.resumeWarehouseForNightly) !== Boolean(draft.policy.resumeWarehouseForNightly)) out.push(`nightly run ${draft.policy.resumeWarehouseForNightly ? 'may' : 'may not'} resume a suspended warehouse`);
   return out;
 }
 
-export function ConnectorControls({connectionId,request}:{connectionId:string;request:Request}) {
+export function ConnectorControls({connectionId,connectorType,request}:{connectionId:string;connectorType?:string|undefined;request:Request}) {
   const [baseline,setBaseline]=useState<Controls|null>(null);
   const [draft,setDraft]=useState<Controls|null>(null);
   const [open,setOpen]=useState<Record<string,boolean>>({});
@@ -102,6 +104,7 @@ export function ConnectorControls({connectionId,request}:{connectionId:string;re
     </div>
     <p className="control-boundary"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z"/></svg>
       <span>The connector’s read-only login is the real access boundary. These controls can only narrow it, never widen it: anything the login cannot see stays out whatever you choose here.</span></p>
+    {connectorType==='snowflake'&&<p className="control-boundary"><span>Profiling runs on your Snowflake warehouse and uses its credits. A nightly run never resumes a suspended warehouse unless you allow it below.</span></p>}
     {changes.length>0&&<div className="control-diff" role="region" aria-label="Unsaved changes"><div><strong>{changes.length} unsaved {changes.length===1?'change':'changes'}</strong><p>{changes.join(' · ')}</p></div><div className="control-actions">
       <Button size="small" disabled={saving} onClick={()=>{setDraft(baseline);setError('');setStatus('Changes discarded.');}}>Discard</Button>
       <Button size="small" disabled={saving} variant="primary" onClick={()=>void save()}>{needsApproval?'Send for approval':'Save controls'}</Button>
@@ -171,6 +174,7 @@ export function ConnectorControls({connectionId,request}:{connectionId:string;re
           <p className="control-muted">Deleting history is not offered: assets and assertions are never deleted, only marked out of scope.</p>
         </div>
       </div>
+      {connectorType==='snowflake'&&<label className="control-radio"><Input type="checkbox" checked={Boolean(policy.resumeWarehouseForNightly)} onChange={event=>update({resumeWarehouseForNightly:event.target.checked})}/><span><b>Allow the nightly run to resume a suspended warehouse</b><span>Off: when the warehouse is suspended the nightly run is skipped and says so. On: Snowflake resumes it and bills the time it runs</span></span></label>}
       <label className="control-radio"><Input type="checkbox" checked={policy.approval} onChange={event=>update({approval:event.target.checked})}/><span><b>Changes need approval</b><span>Saving creates an item in the Approval matrix instead of applying straight away</span></span></label>
     </article>
   </div>;

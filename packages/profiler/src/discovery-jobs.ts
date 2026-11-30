@@ -87,7 +87,7 @@ export async function holdDiscovery(client: PoolClient, job: DiscoveryJob): Prom
   if (!held.rowCount) throw new StaleDiscoveryJobError();
 }
 
-export async function finishDiscovery(pool: Pool, job: DiscoveryJob, outcome: { state: 'COMPLETED' } | { state: 'FAILED' | 'PARTIAL'; failureCode: string }): Promise<boolean> {
+export async function finishDiscovery(pool: Pool, job: DiscoveryJob, outcome: { state: 'COMPLETED' } | { state: 'FAILED' | 'PARTIAL' | 'CANCELLED'; failureCode: string }): Promise<boolean> {
   const updated = await withTenant(pool, job.tenantId, (client) => client.query(
     `UPDATE profiler.jobs SET state=$4,phase=CASE WHEN $4='COMPLETED' THEN 'done' ELSE phase END,failure_code=$5,lease_expires_at=NULL,state_version=state_version+1,updated_at=clock_timestamp()
      WHERE tenant_id=$1 AND job_id=$2 AND claim_token=$3 AND state='RUNNING'`,

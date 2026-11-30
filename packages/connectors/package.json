@@ -9,8 +9,10 @@
   "dependencies": {
     "@duckdb/node-api": "2.0.1-r.1",
     "@scaleinsyght/classification": "workspace:*",
+    "@scaleinsyght/sql-guard": "workspace:*",
     "exceljs": "^4.4.0",
-    "mssql": "^12.8.1"
+    "mssql": "^12.8.1",
+    "snowflake-sdk": "3.4.1"
   },
   "devDependencies": {
     "@types/mssql": "^12.3.0"

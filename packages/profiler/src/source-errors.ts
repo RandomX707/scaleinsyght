@@ -5,6 +5,7 @@
 const KNOWN = new Set([
   'postgres_connector_role_not_read_only', 'sqlserver_connector_role_not_read_only', 'artifact_file_missing', 'source_connection_requires_credentials',
   'excel_workbook_not_uploaded', 'excel_workbook_not_xlsx', 'excel_workbook_size_invalid', 'excel_workbook_has_no_header_rows', 'postgres_connector_result_limit_exceeded',
+  'snowflake_connector_role_not_read_only', 'snowflake_connector_result_limit_exceeded', 'snowflake_query_denied', 'snowflake_key_invalid', 'snowflake_credentials_invalid', 'snowflake_connection_failed',
 ]);
 
 export function sourceErrorCode(error: unknown): string {

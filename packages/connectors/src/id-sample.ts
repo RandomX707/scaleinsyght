@@ -31,3 +31,9 @@ export function postgresIdSampleCondition(text: string): string {
 export function sqlServerIdSampleCondition(text: string): string {
   return `(CASE WHEN ${text} = N'0' THEN 1 WHEN LEN(${text}) BETWEEN 1 AND 18 AND ${text} NOT LIKE N'%[^0-9]%' AND ${text} NOT LIKE N'0%' THEN CASE WHEN CAST(${text} AS decimal(38,0)) % ${ID_SAMPLE_MODULUS} = 0 THEN 1 ELSE 0 END WHEN LEFT(CONVERT(varchar(32), HASHBYTES('MD5', CAST(${text} AS varchar(400))), 2), 1) = '0' THEN 1 ELSE 0 END) = 1`;
 }
+
+/** The same rule in Snowflake, over a VARCHAR expression. Snowflake's MD5 hashes the UTF-8 bytes, so it matches the
+ * code exactly; the rule is still checked again in code. */
+export function snowflakeIdSampleCondition(text: string): string {
+  return `(CASE WHEN ${text} = '0' THEN TRUE WHEN REGEXP_LIKE(${text}, '^[1-9][0-9]{0,17}$') THEN MOD(CAST(${text} AS NUMBER(38,0)), ${ID_SAMPLE_MODULUS}) = 0 ELSE LEFT(MD5(${text}), 1) = '0' END)`;
+}
