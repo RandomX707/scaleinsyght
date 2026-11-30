@@ -8,7 +8,7 @@ import { buildServer, hashPassword } from '@scaleinsyght/api/server';
 import { withTenant } from '@scaleinsyght/db';
 import { activateConnection } from '@scaleinsyght/registry';
 import { decideFinding, inferProbableCopies, PROBABLE_COPY_COLLECTOR } from '@scaleinsyght/profiler';
-import { getLineageGraph } from '@scaleinsyght/graph';
+import { answerLineageRequest, getLineageGraph } from '@scaleinsyght/graph';
 
 // Decision 76, contract 6: a probable copy across connections is found from stored metadata alone, recorded per table and
 // per column as inferred and unverified, shown in Lineage at once, offered in the Approval matrix, and can be flipped or
@@ -137,6 +137,38 @@ describe('contract 6 probable copies (decision 76)', () => {
       expect(kept.rows[0]!.n).toBe(6);
     } finally { await server.close(); }
   }, 120_000);
+
+  it('c6_lineage_answers_never_walk_a_copy_with_direction_unknown', async () => {
+    // Two operational sources holding the same table (the testbed's twins): a probable copy with direction unknown is
+    // "same data in both", never upstream or downstream; a copy with a known direction is walked and says "probably".
+    const tenantId = `copy-answer-${randomUUID()}`;
+    const userId = await withTenant(migratePool, tenantId, async (db) => {
+      await db.query('INSERT INTO core.tenants(tenant_id,name) VALUES($1,$1)', [tenantId]);
+      return (await db.query<{ user_id: string }>('INSERT INTO core.users(tenant_id,email,password_hash) VALUES($1,$2,$3) RETURNING user_id', [tenantId, `${tenantId}@synthetic.example`, hashPassword('synthetic-password')])).rows[0]!.user_id;
+    });
+    const pg = await activateConnection(appPool, { tenantId, principalId: userId, connectorType: 'postgres' });
+    const ms = await activateConnection(appPool, { tenantId, principalId: userId, connectorType: 'sql_server' });
+    const sf = await activateConnection(appPool, { tenantId, principalId: userId, connectorType: 'snowflake' });
+    const jobs = await withTenant(migratePool, tenantId, async (db) => {
+      await db.query("UPDATE registry.connections SET display_name=CASE connector_type WHEN 'postgres' THEN 'Keystone' WHEN 'sql_server' THEN 'Lumen' ELSE 'Aurora Cloud' END WHERE tenant_id=$1", [tenantId]);
+      const job = async (connectionId: string) => (await db.query<{ job_id: string }>("INSERT INTO profiler.jobs(tenant_id,connection_id,job_type,state) VALUES($1,$2,'discovery','COMPLETED') RETURNING job_id", [tenantId, connectionId])).rows[0]!.job_id;
+      await dataset(db, tenantId, pg.connectionId, 'public.orders', [{ name: 'amount', data_type: 'numeric' }], 1500);
+      await dataset(db, tenantId, ms.connectionId, 'dbo.orders', [{ name: 'amount', data_type: 'decimal' }], 1500);
+      await dataset(db, tenantId, sf.connectionId, 'RAW.ORDERS', [{ name: 'AMOUNT', data_type: 'NUMBER' }], 1500);
+      return { ms: await job(ms.connectionId), sf: await job(sf.connectionId) };
+    });
+    await withTenant(workerPool, tenantId, (client) => inferProbableCopies(client, { tenantId, connectionId: ms.connectionId, jobId: jobs.ms }));
+    await withTenant(workerPool, tenantId, (client) => inferProbableCopies(client, { tenantId, connectionId: sf.connectionId, jobId: jobs.sf }));
+    const downstream = await answerLineageRequest(appPool, { tenantId, sourceId: pg.connectionId, sourceName: 'Keystone', asset: 'public.orders.amount', direction: 'downstream' });
+    // Only the warehouse copy (operational to warehouse) is downstream; the SQL Server twin is stated, not counted.
+    expect(downstream.value).toBe(1);
+    expect(downstream.lineage.steps.map((step) => [step.to, step.how])).toEqual([['RAW.ORDERS.AMOUNT', 'Inferred, not verified: probably copied from public.orders.amount']]);
+    expect(downstream.claims.map((claim) => claim.statement)).toContain('dbo.orders.amount holds the same data as public.orders.amount (probable copy, direction unknown; inferred, not verified), so it is not counted as downstream.');
+    const upstream = await answerLineageRequest(appPool, { tenantId, sourceId: ms.connectionId, sourceName: 'Lumen', asset: 'dbo.orders.amount', direction: 'upstream' });
+    expect(upstream.value).toBe(0);
+    expect(upstream.claims.some((claim) => /^public\.orders\.amount holds the same data as dbo\.orders\.amount/.test(claim.statement))).toBe(true);
+    expect(upstream.evidence.every((ref) => !/parsed from the source's view SQL/.test(ref.redacted_summary))).toBe(true);
+  }, 60_000);
 
   it('c6_lineage_graph_loads_ordinary_edges_beside_probable_copies', async () => {
     // Regression (replay of #105): an edge with no probable-copy assertion aggregated its copy directions to NULL, and
