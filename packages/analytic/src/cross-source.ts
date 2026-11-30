@@ -47,6 +47,7 @@ type Request = {
   observeWorker?: (resource: { pid: number; peakRssKiB: number }) => void;
   /** Already disclosure-cleared evidence from independent steps. */
   independentEvidence?: readonly CrossSourceEvidence[];
+  retainLeftCount?: boolean;
 };
 
 type Outcome = { attempts: readonly CrossSourceAttempt[]; independentEvidence: readonly CrossSourceEvidence[] } & (
@@ -192,6 +193,12 @@ export async function runCrossSourceJoin(input: Request): Promise<Outcome> {
     try {
       const groups = await partition(input[side], input, key, controller.signal);
       outstanding.delete(side);
+      if (side === 'left' && input.retainLeftCount && !independent.some(item => item.source === 'left')) {
+        const protectedUnits = new Set(groups.flatMap(row => row.token === null ? [] : [row.token]));
+        if (protectedUnits.size >= input.minimumCellSize) {
+          independent.push({source:'left',count:groups.reduce((count,row)=>count+row.count,0n).toString()});
+        }
+      }
       return groups;
     } catch (error) {
       if (controller.signal.aborted) throw controller.signal.reason;
