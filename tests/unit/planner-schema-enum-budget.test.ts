@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { CATALOG_TABLE_LIMIT, SCHEMA_ENUM_BUDGET, countEnumValues, narrowToEnumBudget, selectCatalogTables } from '../../apps/api/src/catalog-selection.js';
+import { CATALOG_TABLE_LIMIT, PROVIDER_ENUM_LIMIT, countEnumValues, narrowToEnumBudget, selectCatalogTables } from '../../apps/api/src/catalog-selection.js';
 import { plannerSchema } from '../../apps/api/src/structured-planner.js';
 
 // K22: the provider rejects a structured-output schema with more than 1,000 enum values (HTTP 400,
@@ -20,19 +20,21 @@ describe('planner response schema within the provider enum limit (K22)', () => {
   it('the rejected request was over the limit although neither source has more than 30 tables', () => {
     expect(fixture.rejected_enum_values).toBeGreaterThan(1000);
     expect(fixture.sources.every((source) => source.assets.length <= CATALOG_TABLE_LIMIT)).toBe(true);
-    expect(countEnumValues(schemaFor(fixture.sources))).toBeGreaterThan(SCHEMA_ENUM_BUDGET);
+    expect(countEnumValues(schemaFor(fixture.sources))).toBeGreaterThan(PROVIDER_ENUM_LIMIT);
   });
   it('narrowing now fits it within the budget and keeps the tables the question asks about', () => {
-    const fitted = narrowToEnumBudget(narrow, (chosen) => countEnumValues(schemaFor(chosen)));
+    const count = (chosen: Fixture['sources']) => countEnumValues(schemaFor(chosen));
+    const fitted = narrowToEnumBudget(narrow, (chosen) => count(chosen) > PROVIDER_ENUM_LIMIT, count);
     expect(fitted).not.toBeNull();
-    expect(countEnumValues(schemaFor(fitted!))).toBeLessThanOrEqual(SCHEMA_ENUM_BUDGET);
+    expect(count(fitted!)).toBeLessThanOrEqual(PROVIDER_ENUM_LIMIT);
     for (const source of fitted!) expect(source.assets.map((asset) => asset.qualified_name).some((name) => /orders/.test(name)), source.name).toBe(true);
   });
   it('a catalog already within the budget is left as it is', () => {
     const small = fixture.sources.map((source) => ({ ...source, assets: source.assets.slice(0, 3) }));
-    expect(narrowToEnumBudget(() => small, (chosen) => countEnumValues(schemaFor(chosen)))).toBe(small);
+    const count = (chosen: Fixture['sources']) => countEnumValues(schemaFor(chosen));
+    expect(narrowToEnumBudget(() => small, (chosen) => count(chosen) > PROVIDER_ENUM_LIMIT, count)).toBe(small);
   });
   it('a catalog that cannot fit even at five tables per source fails before any request is sent', () => {
-    expect(narrowToEnumBudget(() => fixture.sources, () => SCHEMA_ENUM_BUDGET + 1)).toBeNull();
+    expect(narrowToEnumBudget(() => fixture.sources, () => true, () => PROVIDER_ENUM_LIMIT + 1)).toBeNull();
   });
 });

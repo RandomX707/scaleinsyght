@@ -21,14 +21,21 @@ export const SCHEMA_ENUM_BUDGET = 900;
 
 /** Every value of every enum in a JSON schema. */
 /**
- * Narrows step by step (the table limit from CATALOG_TABLE_LIMIT down to 5, five at a time) until the response schema
- * holds at most SCHEMA_ENUM_BUDGET enum values, whatever the catalog's size (K22). Null when even five tables per source
- * do not fit: the caller fails before sending a request the provider would reject.
+ * The provider's own limit on enum values in one structured-output schema ("Expected at most 1000 enum values"). On the
+ * recordings of 1 Dec 2026 countEnumValues separates exactly: every accepted schema holds at most 997 and every rejected
+ * one at least 1,043 (K22). Any overcount only narrows sooner, never sends a schema the provider rejects.
  */
-export function narrowToEnumBudget<T>(narrow: (limit: number, joinAllowance: number) => T, enumCount: (chosen: T) => number): T | null {
+export const PROVIDER_ENUM_LIMIT = 1000;
+
+/**
+ * Narrows step by step (the table limit from CATALOG_TABLE_LIMIT down to 5, five at a time) while `over` says the
+ * schema is too large. Null when it is still over the provider's limit at five tables per source: the caller fails
+ * before sending a request the provider would reject (K22).
+ */
+export function narrowToEnumBudget<T>(narrow: (limit: number, joinAllowance: number) => T, over: (chosen: T) => boolean, fullCount: (chosen: T) => number): T | null {
   let chosen = narrow(CATALOG_TABLE_LIMIT, CATALOG_JOIN_ALLOWANCE);
-  for (let limit = CATALOG_TABLE_LIMIT - 5; limit >= 5 && enumCount(chosen) > SCHEMA_ENUM_BUDGET; limit -= 5) chosen = narrow(limit, Math.ceil(limit / 2));
-  return enumCount(chosen) <= SCHEMA_ENUM_BUDGET ? chosen : null;
+  for (let limit = CATALOG_TABLE_LIMIT - 5; limit >= 5 && over(chosen); limit -= 5) chosen = narrow(limit, Math.ceil(limit / 2));
+  return fullCount(chosen) <= PROVIDER_ENUM_LIMIT ? chosen : null;
 }
 
 export function countEnumValues(schema: unknown): number {

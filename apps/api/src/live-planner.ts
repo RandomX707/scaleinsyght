@@ -4,7 +4,7 @@ import { OpenAIModelGateway } from '@scaleinsyght/model-gateway';
 import { describeCrossSourceJoin, selectCrossCandidates, type CrossSourceCandidate } from './cross-source-planner.js';
 import type { CrossSourceJoin, QueryIntent } from '@scaleinsyght/contracts';
 import { selectSources,type CandidateSource } from './source-selection.js';
-import { countEnumValues, narrowToEnumBudget, questionTables, selectCatalogTables } from './catalog-selection.js';
+import { CATALOG_TABLE_LIMIT, PROVIDER_ENUM_LIMIT, SCHEMA_ENUM_BUDGET, countEnumValues, narrowToEnumBudget, questionTables, selectCatalogTables } from './catalog-selection.js';
 import { isColumnDeclarationError,decodePlannerOutput,describeLineage,describePlan,normalizeCatalogMentions,plannerSchema,verificationSchema,type DisplayLabel,type LineageRequest,type PlannerFacts } from './structured-planner.js';
 
 export type PlanningSource = {source_id:string;agent_id:string;group_id:string;group_version:number;display_name:string;connector_type:string};
@@ -61,13 +61,19 @@ export async function planLiveQuestion(pool:Pool, tenantId:string, question:stri
     questionTables:candidates.map(row=>{const assets=chosen.get(row.source_id)??[];const located=questionTables({question,context:priorTurns.map(turn=>turn.content).join('\n'),assets});return located.size?located:new Set(assets.map(asset=>asset.qualified_name));}),
     catalogTables:candidates.map(row=>new Set((chosen.get(row.source_id)??[]).map(asset=>asset.qualified_name)))}):undefined;
   // K22: the whole response schema (catalog, joins, lineage names and cross-source candidates) must stay within the
-  // provider's limit on enum values (1,000; our budget is 900), whatever the catalog's table count. Two sources of 12 and
+  // provider's limit on enum values (1,000), whatever the catalog's table count. Two sources of 12 and
   // 7 tables with 86 columns reached 1,043-1,277 and the provider rejected the request (HTTP 400). Narrow step by step
   // to the tables the question points at; if it still does not fit, fail here, before any request is sent.
   const draftSchema=(chosen:Map<string,typeof catalogue.rows[number]['assets']>)=>plannerSchema(
     candidates.map((row,index)=>({index,name:row.display_name||row.connector_type,type:row.connector_type,assets:chosen.get(row.source_id)??[]})),
     joinsWithin(chosen),lineageExtras,chooseCross(chosen)?.offered);
-  const fitted=narrowToEnumBudget(narrow,chosen=>countEnumValues(draftSchema(chosen)));
+  // A catalog of more than 30 tables keeps its earlier rule (catalog and joins within SCHEMA_ENUM_BUDGET); every
+  // question's whole schema must also be within the provider's limit.
+  const isNarrowed=candidates.some(row=>(catalogById.get(row.source_id)??[]).length>CATALOG_TABLE_LIMIT);
+  const catalogOnly=(chosen:Map<string,typeof catalogue.rows[number]['assets']>)=>countEnumValues(plannerSchema(
+    candidates.map((row,index)=>({index,name:row.display_name||row.connector_type,type:row.connector_type,assets:chosen.get(row.source_id)??[]})),joinsWithin(chosen),[]));
+  const fullCount=(chosen:Map<string,typeof catalogue.rows[number]['assets']>)=>countEnumValues(draftSchema(chosen));
+  const fitted=narrowToEnumBudget(narrow,chosen=>(isNarrowed&&catalogOnly(chosen)>SCHEMA_ENUM_BUDGET)||fullCount(chosen)>PROVIDER_ENUM_LIMIT,fullCount);
   if(!fitted)throw new PlannerSchemaTooLargeError();
   const plannerCatalogById=fitted;
   const plannerJoins=joinsWithin(plannerCatalogById);
