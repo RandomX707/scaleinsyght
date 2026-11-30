@@ -64,7 +64,9 @@ export async function planLiveQuestion(pool:Pool, tenantId:string, question:stri
        WHERE a.tenant_id=$1 AND a.valid_to IS NULL AND a.review_status IN ('accepted','unreviewed')
          AND l.active AND rr.active AND l.asset_type='field' AND rr.asset_type='field' AND r.relationship_type='SAME_AS'
          AND l.source_id=ANY($2::uuid[]) AND rr.source_id=ANY($2::uuid[]) AND l.source_id<>rr.source_id
-       ORDER BY a.confidence_score DESC NULLS LAST, a.assertion_id LIMIT 8`,
+       -- Ties are broken by the two columns' names, which are stable; assertion ids are random per tenant, so ordering by
+       -- them gave each run a different candidate order (and request), which could never replay.
+       ORDER BY a.confidence_score DESC NULLS LAST, l.qualified_name, rr.qualified_name, a.assertion_id LIMIT 8`,
       [tenantId,candidates.filter(source=>['postgres','sql_server'].includes(source.connector_type)).map(source=>source.source_id).length===candidates.length
         ? candidates.map(source=>source.source_id) : []])).rows)
     : undefined;
