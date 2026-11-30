@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { AnalyticPlanSchema, hashPlan, parseQueryIntent, type AnalyticPlan, type QueryIntent } from '@scaleinsyght/contracts';
+import { AnalyticPlanSchema, hashPlan, parseQueryIntent, type AnalyticPlan, type CrossSourceJoin, type QueryIntent } from '@scaleinsyght/contracts';
 import { withTenant } from '@scaleinsyght/db';
 import type { Pool } from 'pg';
 
@@ -49,6 +49,33 @@ export async function createAnalyticPlan(input: { question: string; runId: strin
   const parsed = AnalyticPlanSchema.parse(base);
   parsed.plan_hash = await planDigest(parsed);
   return AnalyticPlanSchema.parse(parsed);
+}
+
+/** Builds the versioned compute handoff. The ordinary single-source runner must not schedule these ephemeral reads. */
+export async function createCrossSourceAnalyticPlan(input: {
+  question: string; runId: string; sources: [AnalyticSource,AnalyticSource]; join: CrossSourceJoin;
+}): Promise<AnalyticPlan> {
+  const base = await createAnalyticPlan(input);
+  const [left,right] = base.steps;
+  const sameGroup = input.sources[0].groupId === input.sources[1].groupId;
+  if (!left || !right || left.source_id !== input.join.left.source_id || right.source_id !== input.join.right.source_id) {
+    throw new Error('cross_source_step_binding_mismatch');
+  }
+  const join = input.join;
+  const parsed = AnalyticPlanSchema.parse({
+    ...base, version:2,
+    steps:[
+      {...left,inputs:{cross_source_projection:{side:'left',key:join.left.column,group:join.left_group,amount:null}}},
+      {...right,inputs:{cross_source_projection:{side:'right',key:join.right.column,group:join.right_group,amount:join.right_amount}}},
+    ],
+    combine:[{
+      level:sameGroup?'group':'cross_group',collating_agent_id:sameGroup?left.via_collating_agent_id:null,
+      inputs:[left.step_id,right.step_id],join_keys:[{left:join.left.column,right:join.right.column,assertion_id:join.assertion_id}],
+      cross_source_join:join,output_schema:{type:'object'},
+    }],
+  });
+  parsed.plan_hash = await planDigest(parsed);
+  return parsed;
 }
 
 export { MINIMUM_ANALYTIC_CELL_SIZE, collateGroupResults, criticCheck, finalizeAnalyticRun, type StructuredAnswer, type StructuredResult } from './executor.js';

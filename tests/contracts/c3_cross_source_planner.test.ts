@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { PlanCombineSchema, hashPlan } from '@scaleinsyght/contracts';
+import { AnalyticPlanSchema, PlanCombineSchema, hashPlan } from '@scaleinsyght/contracts';
 import { decodePlannerOutput, plannerSchema, type PlannerCatalog } from '../../apps/api/src/structured-planner.js';
+import { createCrossSourceAnalyticPlan } from '@scaleinsyght/analytic';
 import { describeCrossSourceJoin, type CrossSourceCandidate } from '../../apps/api/src/cross-source-planner.js';
 
 const catalog: PlannerCatalog = [
@@ -36,6 +37,20 @@ describe('contract 3 cross-source planner replay', () => {
     expect(PlanCombineSchema.safeParse(combine).success).toBe(true);
     expect(PlanCombineSchema.safeParse({...combine,join_keys:[{...combine.join_keys[0],assertion_id:randomUUID()}]}).success).toBe(false);
     expect(await hashPlan(combine)).not.toBe(await hashPlan({...combine,cross_source_join:{...join,kind:'left'}}));
+  });
+
+  it('builds a canonical plan with two source-bound, fenced projections', async () => {
+    const join=decode();
+    const plan=await createCrossSourceAnalyticPlan({
+      question:'Total linked charges by department',runId:randomUUID(),join,
+      sources:[{sourceId:join.left.source_id,agentId:randomUUID(),groupId:'g1',groupVersion:2},
+        {sourceId:join.right.source_id,agentId:randomUUID(),groupId:'g2',groupVersion:3}],
+    });
+    expect(plan.version).toBe(2);
+    expect(plan.plan_hash).toBe(await hashPlan({...plan,plan_hash:''}));
+    expect(plan.combine[0]).toMatchObject({level:'cross_group',inputs:plan.steps.map(step=>step.step_id),cross_source_join:join});
+    const references=plan.combine[0]!.inputs;
+    expect(AnalyticPlanSchema.safeParse({...plan,combine:[{...plan.combine[0],inputs:[...references].reverse()}]}).success).toBe(false);
   });
 
   it('rejects stale, forged and ambiguous assertions', () => {
