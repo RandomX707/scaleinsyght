@@ -87,6 +87,40 @@ describe('contract 7 OpenAI gateway disclosure and budget boundary',()=>{
     const row=await withTenant(migrate,tenantId,async(db)=>db.query<{input_tokens:number;output_tokens:number;cost_usd:string;outcome:string}>('SELECT input_tokens,output_tokens,cost_usd,outcome FROM core.model_usage WHERE tenant_id=$1',[tenantId]));
     expect(row.rows[0]).toEqual({input_tokens:0,output_tokens:0,cost_usd:'0.00000000',outcome:'failed'});
   });
+  it('c7_provider_failures_keep_status_type_code_request_id_and_retry_after_without_text',async()=>{
+    // Decision 78: 429, 500 and a client timeout from a faked provider. One call each (no retries); the details are kept in
+    // core.model_usage and the server log; no prompt, message or response text is.
+    const tenantId=`model-provider-failure-${crypto.randomUUID()}`;
+    await withTenant(migrate,tenantId,async(db)=>{await db.query('INSERT INTO core.tenants(tenant_id,name) VALUES($1,$1)',[tenantId]);});
+    const env={OPENAI_API_KEY:'synthetic-test-key-never-real',MODEL_BASE_URL:'https://gateway.invalid/v1',MODEL_CHEAP:'test-cheap',MODEL_DEFAULT:'test-strong',MODEL_DAILY_COST_CAP_USD:'2',IDENTIFIER_FINGERPRINT_KEY:'f'.repeat(48),MODEL_PRICING_JSON:JSON.stringify({'test-cheap':{inputPerMillionUsd:0.1,outputPerMillionUsd:0.4},'test-strong':{inputPerMillionUsd:1,outputPerMillionUsd:4}}),MODEL_REQUEST_TIMEOUT_MS:'100'};
+    const prompt='Summarize the safe schema of public.encounters';
+    const replies:Array<()=>Promise<Response>>=[
+      async()=>new Response(JSON.stringify({error:{type:'requests',code:'rate_limit_exceeded',message:`Rate limit reached for: ${prompt}`}}),{status:429,headers:{'x-request-id':'req_429','retry-after':'20'}}),
+      async()=>new Response(JSON.stringify({error:{type:'server_error',message:'The server had an error'}}),{status:500,headers:{'x-request-id':'req_500'}}),
+    ];
+    let calls=0;
+    const fetcher:FetchLike=async(_url,init)=>{const reply=replies[calls++];if(reply)return reply();
+      return new Promise<Response>((_resolve,reject)=>init?.signal?.addEventListener('abort',()=>reject(init.signal!.reason)));};
+    const gateway=new OpenAIModelGateway(app,env,fetcher);
+    const logged=vi.spyOn(console,'error').mockImplementation(()=>undefined);
+    try{
+      const ask=()=>gateway.complete({tenantId,alias:'cheap',question:prompt,metadata:{classification:'METADATA_STRUCTURAL',structural:{qualified_name:'public.encounters'},descriptive:{},statistical:{},sensitivityTags:[]}});
+      await expect(ask()).rejects.toMatchObject({code:'model_provider_rate_limited',provider:{kind:'http',status:429,type:'requests',code:'rate_limit_exceeded',requestId:'req_429',retryAfter:'20'}});
+      await expect(ask()).rejects.toMatchObject({code:'model_provider_server_error',provider:{kind:'http',status:500,type:'server_error',requestId:'req_500'}});
+      await expect(ask()).rejects.toMatchObject({code:'model_provider_timeout',provider:{kind:'timeout'}});
+      expect(calls).toBe(3); // one provider call per request: no retries
+      const rows=await withTenant(migrate,tenantId,async(db)=>(await db.query<{safe_error_code:string;provider_failure:unknown}>("SELECT safe_error_code,provider_failure FROM core.model_usage WHERE tenant_id=$1 AND outcome='failed' ORDER BY created_at",[tenantId])).rows);
+      expect(rows).toEqual([
+        {safe_error_code:'model_provider_rate_limited',provider_failure:{kind:'http',status:429,type:'requests',code:'rate_limit_exceeded',requestId:'req_429',retryAfter:'20'}},
+        {safe_error_code:'model_provider_server_error',provider_failure:{kind:'http',status:500,type:'server_error',requestId:'req_500'}},
+        {safe_error_code:'model_provider_timeout',provider_failure:{kind:'timeout'}},
+      ]);
+      const lines=logged.mock.calls.map((call)=>String(call[0])).filter((line)=>line.startsWith('Model provider failure'));
+      expect(lines).toHaveLength(3);
+      expect(lines[0]).toMatch(/model_provider_rate_limited \(http, status 429, type requests, code rate_limit_exceeded, provider request req_429, retry after 20\)$/);
+      expect(JSON.stringify({rows,lines})).not.toMatch(/Rate limit reached|public\.encounters|had an error/);
+    }finally{logged.mockRestore();}
+  });
   it('c7_live_calls_are_tallied_as_recorded_and_replayed_calls_write_nothing',async()=>{
     const {mkdtempSync,readFileSync,existsSync}=await import('node:fs');const {tmpdir}=await import('node:os');const {join}=await import('node:path');
     const {replayFetcher,tallyPath}=await import('@scaleinsyght/model-gateway');

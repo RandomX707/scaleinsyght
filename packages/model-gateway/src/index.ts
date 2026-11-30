@@ -21,8 +21,39 @@ const SYSTEM_INSTRUCTIONS={
 export type GatewayResponse={text:string;requestId:string;model:string;inputTokens:number;outputTokens:number;costUsd:number};
 export type FetchLike=(input:URL|string,init?:RequestInit)=>Promise<Response>;
 
+/**
+ * What a failed provider call can say about itself, kept on the error, in core.model_usage, in the run's failure record
+ * and in the server log: the HTTP status, the provider's error type and code, its request id and Retry-After. Never the
+ * provider's message, the prompt or any response text.
+ */
+export type ProviderFailure={kind:'http'|'timeout'|'network';status?:number;type?:string;code?:string;requestId?:string;retryAfter?:string};
 export class ModelGatewayError extends Error {
-  constructor(readonly code:string){super(code);this.name='ModelGatewayError';}
+  constructor(readonly code:string,readonly provider?:ProviderFailure){super(code);this.name='ModelGatewayError';}
+}
+
+/** A short token from the provider (an error type or code): letters, digits and _.-: only, at most 64 characters. */
+const token=(value:unknown)=>typeof value==='string'&&/^[A-Za-z0-9_.:-]{1,64}$/.test(value)?value:undefined;
+/** The details of a failed HTTP response. Only the error object's type and code are read from its body. */
+export async function httpFailure(response:Response):Promise<ModelGatewayError>{
+  let type:string|undefined,code:string|undefined;
+  try{const body=await response.json() as {error?:{type?:unknown;code?:unknown}};type=token(body?.error?.type);code=token(body?.error?.code);}catch{/* no JSON body */}
+  const requestId=token(response.headers.get('x-request-id')??response.headers.get('request-id')??undefined);
+  const retryAfter=response.headers.get('retry-after')??undefined;
+  const failure:ProviderFailure={kind:'http',status:response.status,...(type?{type}:{}),...(code?{code}:{}),...(requestId?{requestId}:{}),...(retryAfter&&/^[0-9A-Za-z ,:.-]{1,40}$/.test(retryAfter)?{retryAfter}:{})};
+  const name=response.status===429?'model_provider_rate_limited':response.status>=500?'model_provider_server_error':'model_provider_request_failed';
+  return new ModelGatewayError(name,failure);
+}
+/** A call that never got a response: the client deadline, or the network. */
+export function transportFailure(error:unknown):ModelGatewayError{
+  const name=(error as {name?:unknown})?.name;
+  if(name==='TimeoutError'||name==='AbortError')return new ModelGatewayError('model_provider_timeout',{kind:'timeout'});
+  const code=token((error as {cause?:{code?:unknown};code?:unknown})?.cause?.code??(error as {code?:unknown})?.code);
+  return new ModelGatewayError('model_provider_unreachable',{kind:'network',...(code?{code}:{})});
+}
+/** One line for the server log: the request, the code and the provider's details (no text from the call). */
+export function failureLogLine(requestId:string,error:ModelGatewayError):string{
+  const p=error.provider;
+  return `Model provider failure for request ${requestId}: ${error.code}${p?` (${[p.kind,p.status!==undefined?`status ${p.status}`:'',p.type?`type ${p.type}`:'',p.code?`code ${p.code}`:'',p.requestId?`provider request ${p.requestId}`:'',p.retryAfter?`retry after ${p.retryAfter}`:''].filter(Boolean).join(', ')})`:''}`;
 }
 
 export function assertLiveModelTestAllowed(env:NodeJS.ProcessEnv):void{
@@ -86,7 +117,9 @@ export class OpenAIModelGateway{
   private readonly config:GatewayConfig;
   // The default fetcher honours MODEL_REPLAY (decision 69): tests replay recordings and never reach the live model.
   private readonly fetcher:FetchLike;
-  constructor(private readonly pool:Pool,private readonly env:NodeJS.ProcessEnv=process.env,fetcher?:FetchLike){this.fetcher=fetcher??replayFetcher(replayModeFrom(env),fetch,env);this.config=readConfig(env);if(!Number.isFinite(this.config.dailyCostCapUsd)||this.config.dailyCostCapUsd<=0||!Number.isFinite(this.config.dailyUserCostCapUsd)||this.config.dailyUserCostCapUsd<=0)throw new ModelGatewayError('invalid_model_budget_config');}
+  /** The client deadline for one provider call (MODEL_REQUEST_TIMEOUT_MS, default 60 s). */
+  private readonly timeoutMs:number;
+  constructor(private readonly pool:Pool,private readonly env:NodeJS.ProcessEnv=process.env,fetcher?:FetchLike){this.timeoutMs=Math.max(1,Number(env.MODEL_REQUEST_TIMEOUT_MS??60_000)||60_000);this.fetcher=fetcher??replayFetcher(replayModeFrom(env),fetch,env);this.config=readConfig(env);if(!Number.isFinite(this.config.dailyCostCapUsd)||this.config.dailyCostCapUsd<=0||!Number.isFinite(this.config.dailyUserCostCapUsd)||this.config.dailyUserCostCapUsd<=0)throw new ModelGatewayError('invalid_model_budget_config');}
 
   async complete(input:GatewayRequest):Promise<GatewayResponse>{
     if(!input.tenantId||input.question.length>4000||!input.question.trim())throw new ModelGatewayError('invalid_model_request');
@@ -118,8 +151,11 @@ export class OpenAIModelGateway{
     });
     if(reservation)throw new ModelGatewayError(reservation);
     try{
-      const response=await this.fetcher(`${this.config.baseUrl}/chat/completions`,{method:'POST',headers:{authorization:`Bearer ${this.config.apiKey}`,'content-type':'application/json'},body,signal:AbortSignal.timeout(60_000)});
-      if(!response.ok)throw new ModelGatewayError('model_provider_request_failed');
+      let response:Response;
+      try{response=await this.fetcher(`${this.config.baseUrl}/chat/completions`,{method:'POST',headers:{authorization:`Bearer ${this.config.apiKey}`,'content-type':'application/json'},body,signal:AbortSignal.timeout(this.timeoutMs)});}
+      catch(error){throw error instanceof ModelReplayMissingError?error:transportFailure(error);}
+      // No retries yet: the failure, with what the provider said about it, goes to the caller and the run's record.
+      if(!response.ok)throw await httpFailure(response);
       const data=await response.json() as {choices?:Array<{message?:{content?:unknown}}>;usage?:{prompt_tokens?:number;completion_tokens?:number}};
       const text=typeof data.choices?.[0]?.message?.content==='string'?data.choices[0].message.content:null;
       const inputTokens=data.usage?.prompt_tokens,outputTokens=data.usage?.completion_tokens;
@@ -137,8 +173,10 @@ export class OpenAIModelGateway{
       return {text,requestId:id,model,inputTokens,outputTokens,costUsd};
     }catch(error){
       const code=error instanceof ModelGatewayError||error instanceof ModelReplayMissingError?error.code:'model_provider_request_failed';
+      const provider=error instanceof ModelGatewayError?error.provider:undefined;
+      if(provider)console.error(failureLogLine(id,error as ModelGatewayError));
       await withTenant(this.pool,input.tenantId,async(client)=>{
-        await client.query('INSERT INTO core.model_usage(tenant_id,request_id,model_alias,model_name,input_tokens,output_tokens,cost_usd,outcome,safe_error_code,principal_id) VALUES($1,$2,$3,$4,0,0,0,\'failed\',$5,$6)',[input.tenantId,id,input.alias,model,code,input.principalId??null]);
+        await client.query('INSERT INTO core.model_usage(tenant_id,request_id,model_alias,model_name,input_tokens,output_tokens,cost_usd,outcome,safe_error_code,principal_id,provider_failure) VALUES($1,$2,$3,$4,0,0,0,\'failed\',$5,$6,$7::jsonb)',[input.tenantId,id,input.alias,model,code,input.principalId??null,provider?JSON.stringify(provider):null]);
         await client.query('DELETE FROM core.model_budget_reservations WHERE tenant_id=$1 AND request_id=$2',[input.tenantId,id]);
       });
       throw error instanceof ModelGatewayError?error:new ModelGatewayError(code);
