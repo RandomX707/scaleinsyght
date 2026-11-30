@@ -426,6 +426,9 @@ importers:
 
   packages/analytic:
     dependencies:
+      '@duckdb/node-api':
+        specifier: 2.0.1-r.1
+        version: 2.0.1-r.1
       '@scaleinsyght/contracts':
         specifier: workspace:*
         version: link:../contracts
