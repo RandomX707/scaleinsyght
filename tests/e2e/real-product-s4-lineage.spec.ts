@@ -75,7 +75,9 @@ test('s4_dbt_upload_view_sql_and_lineage_graph_columns_gaps_and_chat_answers_mat
   await expect(page.locator('.lineage-tiles div').filter({ hasText: 'probable or missing links' }).locator('b')).toHaveText(String(truth.dbt.gaps.length + twins.length));
   await expect(page.locator('[data-probable-copy="true"]')).toHaveCount(twins.length);
   // Direction unknown: each is labelled "same data in both".
-  await expect(page.locator('[data-probable-copy="true"] text.ledge-label')).toHaveText(twins.map(() => 'same data in both'));
+  // Direction unknown: "same data in both" in each link's hover text, never as a label on the canvas.
+  await expect(page.locator('[data-probable-copy="true"] > title')).toHaveText(twins.map(() => /same data in both$/));
+  await expect(page.locator('svg.lgraph text.ledge-label')).toHaveCount(0);
   await expect(page.getByRole('button', { name: /^Missing/ })).toContainText(String(truth.dbt.gaps.length));
   await page.screenshot({ path: 'docs/acceptance/s4/lineage-graph.png', fullPage: true });
   // Finding 5: a long name is cut with an ellipsis before its type label ("dbt model", "view"), never drawn under it.

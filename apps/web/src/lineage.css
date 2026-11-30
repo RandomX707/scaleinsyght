@@ -80,9 +80,11 @@
 .lineage-map-head p { margin: 0; flex: 1; min-width: 240px; }
 .lineage-map-wrap { overflow-x: auto; }
 .lineage-map-node, .lineage-map-pair { cursor: pointer; }
-.lineage-map-node:focus-visible rect, .lineage-map-pair:focus-visible .lineage-map-line { outline: none; stroke-width: 4; }
-.lineage-map-node:focus-visible { outline: 2px solid var(--primary, #5A67D8); outline-offset: 2px; }
-.lineage-map-pair:focus-visible { outline: 2px solid var(--primary, #5A67D8); }
+.lineage-map-node, .lineage-map-pair { outline: none; }
+/* Focus is shown on the shape itself (a thicker line, a primary border), never as a box around the whole group. */
+.lineage-map-pair:focus-visible .lineage-map-line { stroke-width: 4.5; }
+.lineage-map-pair:focus-visible .lineage-map-label { text-decoration: underline; }
+.lineage-map-node:focus-visible rect { stroke: var(--primary, #5A67D8); stroke-width: 3; }
 .lineage-map-name { font: 600 13px Inter, system-ui, sans-serif; fill: var(--ink, #0f172a); }
 .lineage-map-type { font: 500 11.5px Inter, system-ui, sans-serif; fill: #64748B; }
 .lineage-map-label { font: 600 11px Inter, system-ui, sans-serif; }
@@ -93,3 +95,4 @@
 .lineage-bundle i { display: inline-block; width: 28px; flex: none; }
 .lineage-bundle .faint { margin-left: auto; }
 @media (prefers-reduced-motion: reduce) { .lineage-map * { transition: none; } }
+.lineage-tile-neutral b { color: #64748B; }

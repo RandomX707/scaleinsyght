@@ -53,7 +53,7 @@ test('probable_copy_with_direction_unknown_is_drawn_without_an_arrowhead_as_same
   const drawn = page.locator('[data-probable-copy="true"]');
   await expect(drawn).toHaveAttribute('aria-label', 'public.patients and dbo.patients, probable copy, same data in both');
   await expect(drawn.locator('path').nth(1)).not.toHaveAttribute('marker-end', /.+/);
-  await expect(drawn.locator('text.ledge-label')).toHaveText('same data in both');
+  await expect(drawn.locator('> title')).toHaveText('public.patients ↔ dbo.patients: probable copy, same data in both'); // on hover, not on the canvas
   await drawn.focus(); await page.keyboard.press('Enter');
   await expect(page.locator('.lineage-detail h2')).toHaveText('public.patients ↔ dbo.patients');
   await expect(page.getByText('Same data in both. Direction unknown', { exact: false })).toBeVisible();
@@ -100,6 +100,43 @@ test('lineage_systems_map_scopes_the_graph_and_groups_272_probable_copies', asyn
   await expect(map.locator('[data-pair="flow:s-keystone:s-dbt"]')).toHaveAttribute('aria-label', 'Keystone to Hospital dbt: 1 declared');
   await expect(map.locator('[data-system="s-dbt"]')).toHaveAttribute('aria-label', /1 declared inside, 1 missing link$/); // the gap stays visible
   await page.screenshot({ path: 'docs/acceptance/lineage-map/systems-map.png' });
+  // Tiles: links counted by evidence, as on the filter chips; "nothing reads these yet" is neutral, not red.
+  await expect(page.locator('.lineage-tiles div').filter({ hasText: 'declared or parsed' }).locator('span')).toHaveText('links: 3 declared or parsed, 277 inferred');
+  await expect(page.locator('.lineage-tile-neutral span')).toHaveText('nothing reads these yet');
+  expect(await page.locator('.lineage-tile-neutral b').evaluate((element) => getComputedStyle(element).color)).toBe('rgb(100, 116, 139)');
+  await expect(page.getByText('unused', { exact: true })).toHaveCount(0);
+
+  // No label on top of a box or a heading, in the map or in the detailed graph.
+  const overlaps = await page.evaluate(() => {
+    const boxes = (selector: string) => [...document.querySelectorAll(selector)].map((element) => element.getBoundingClientRect());
+    const hit = (a: DOMRect, b: DOMRect) => a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1;
+    const found: string[] = [];
+    for (const label of document.querySelectorAll('.lineage-map-label, .lineage-map-missing')) for (const box of boxes('.lineage-map-node rect')) if (hit(label.getBoundingClientRect(), box)) found.push(`map: ${label.textContent}`);
+    const mapLabels = [...document.querySelectorAll('.lineage-map-label, .lineage-map-missing')];
+    mapLabels.forEach((label, index) => mapLabels.slice(index + 1).forEach((other) => { if (hit(label.getBoundingClientRect(), other.getBoundingClientRect())) found.push(`map: ${label.textContent} / ${other.textContent}`); }));
+    const graphLabels = [...document.querySelectorAll('svg.lgraph text')].filter((element) => !element.closest('g.lnode2'));
+    for (const label of graphLabels) for (const box of boxes('svg.lgraph g.lnode2 rect')) if (hit(label.getBoundingClientRect(), box)) found.push(`graph: ${label.textContent}`);
+    return found;
+  });
+  expect(overlaps).toEqual([]);
+
+  // "Same data in both" twins sit side by side at the same level (same row, the partner's column headed "· same data"),
+  // joined by an undirected line; never one "built from" the other.
+  await expect(page.locator('svg.lgraph text.lh')).toContainText(['Source tables', 'Source tables · same data']);
+  for (const name of ['departments', 'patients']) {
+    const box = (qualified: string) => page.locator('svg.lgraph g.lnode2').filter({ has: page.getByRole('button', { name: `${qualified}, show columns` }) }).locator('rect').first();
+    const [left, right] = [box(`public.${name}`), box(`dbo.${name}`)];
+    expect(await right.getAttribute('y')).toBe(await left.getAttribute('y'));
+    expect(Number(await right.getAttribute('x')) - Number(await left.getAttribute('x'))).toBe(300);
+  }
+  await expect(page.locator('svg.lgraph [data-probable-copy="true"] path[marker-end]')).toHaveCount(0);
+
+  // Clicking an arrow filters the detailed graph to exactly its two systems (its grouped links open).
+  await copies.click();
+  await expect(page.getByRole('status').filter({ hasText: 'Showing' })).toHaveText(/^Showing Keystone to Aurora Cloud: 544 of 558 tables and views\./);
+  expect([...new Set(await page.locator('svg.lgraph text.gh').allTextContents())].sort()).toEqual(['Aurora Cloud · Snowflake', 'Keystone · PostgreSQL']);
+  await expect(page.locator('svg.lgraph [data-probable-copy="true"]')).toHaveCount(272);
+  await map.getByRole('button', { name: 'Show everything' }).click();
 
   // The 272 copies are one grouped row, not 544 boxes; expanding draws them.
   const graph = page.locator('svg.lgraph');
@@ -115,13 +152,14 @@ test('lineage_systems_map_scopes_the_graph_and_groups_272_probable_copies', asyn
   // A pair scopes the graph to it; Show everything clears it.
   await twins.click();
   await expect(page.getByRole('status').filter({ hasText: 'Showing' })).toHaveText(/^Showing (Keystone and Lumen|Lumen and Keystone): 10 of 558 tables and views\./);
-  await expect(graph.locator('text.ledge-label')).toHaveCount(5);
+  await expect(graph.locator('[data-probable-copy="true"]')).toHaveCount(5);
   await map.getByRole('button', { name: 'Show everything' }).click();
   await expect(page.getByRole('status').filter({ hasText: 'Showing' })).toHaveCount(0);
 
   // A system scopes the graph to its links; the dbt gap is still drawn.
   await map.locator('[data-system="s-dbt"]').click();
-  await expect(page.getByRole('status').filter({ hasText: 'Showing' })).toHaveText(/^Showing Hospital dbt: 3 of 558 tables and views\./);
+  await expect(page.getByRole('status').filter({ hasText: 'Showing' })).toHaveText(/^Showing Hospital dbt: 2 of 558 tables and views\./);
+  await expect(graph.locator('text.gh')).toHaveText(['Hospital dbt · dbt', 'Hospital dbt · dbt']); // only that system's tables
   await expect(graph.locator('path[stroke="#B91C1C"]')).toHaveCount(1);
 
   // Find jumps to the matching system and shows the table even inside the grouped copies.
