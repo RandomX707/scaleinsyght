@@ -6,15 +6,15 @@ import { readWorkbook } from './index.js';
 
 /** Builds the read-only connector for one stored connection, for scheduled refreshes outside a request. Credentials
  * are decrypted in memory for this connector only; a workbook is decrypted from the artifact store. */
-export async function connectorForConnection(pool: Pool, tenantId: string, connectionId: string, artifactStore?: EncryptedArtifactStore): Promise<ReadOnlyConnector> {
-  const saved = await withTenant(pool, tenantId, (client) => client.query<{ connector_type: string; display_name: string; status: string; profile_query_timeout_ms: number | null; connect_timeout_ms: number | null; ciphertext: Buffer | null; nonce: Buffer | null; auth_tag: Buffer | null }>(
-    `SELECT c.connector_type,c.display_name,c.status,c.profile_query_timeout_ms,c.connect_timeout_ms,s.ciphertext,s.nonce,s.auth_tag FROM registry.connections c
+export async function connectorForConnection(pool: Pool, tenantId: string, connectionId: string, artifactStore?: EncryptedArtifactStore, queryMode: 'profile' | 'analytic' = 'profile'): Promise<ReadOnlyConnector> {
+  const saved = await withTenant(pool, tenantId, (client) => client.query<{ connector_type: string; display_name: string; status: string; profile_query_timeout_ms: number | null; analytic_query_timeout_ms: number | null; connect_timeout_ms: number | null; ciphertext: Buffer | null; nonce: Buffer | null; auth_tag: Buffer | null }>(
+    `SELECT c.connector_type,c.display_name,c.status,c.profile_query_timeout_ms,c.analytic_query_timeout_ms,c.connect_timeout_ms,s.ciphertext,s.nonce,s.auth_tag FROM registry.connections c
      LEFT JOIN LATERAL(SELECT ciphertext,nonce,auth_tag FROM registry.connection_secrets WHERE tenant_id=c.tenant_id AND connection_id=c.connection_id ORDER BY secret_version DESC LIMIT 1)s ON true
      WHERE c.tenant_id=$1 AND c.connection_id=$2`, [tenantId, connectionId]));
   const row = saved.rows[0];
   if (!row || row.status !== 'active') throw new Error('connection_not_active');
   const connectTimeoutMs = connectionConnectTimeout(row.connect_timeout_ms);
-  const statementTimeoutMs = connectionQueryTimeout('profile', row.profile_query_timeout_ms);
+  const statementTimeoutMs = connectionQueryTimeout(queryMode, queryMode === 'analytic' ? row.analytic_query_timeout_ms : row.profile_query_timeout_ms);
   if (row.connector_type === 'excel') {
     if (!artifactStore) throw new Error('artifact_store_unavailable');
     const latest = await withTenant(pool, tenantId, (client) => client.query<{ artifact_id: string }>('SELECT artifact_id FROM artifacts.workbooks WHERE tenant_id=$1 AND connection_id=$2 ORDER BY created_at DESC LIMIT 1', [tenantId, connectionId]));

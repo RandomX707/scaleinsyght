@@ -1,4 +1,4 @@
-import { executeCrossSourceStep } from './cross-source-step.js';
+import { crossSourcePlanLimits, executeCrossSourceStep } from './cross-source-step.js';
 import { nameSingleGroup } from './group-answer.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { config } from 'dotenv';
@@ -64,7 +64,7 @@ async function processPlanning(claim: StepClaim): Promise<boolean> {
     const planned = await planLiveQuestion(pool,claim.tenantId,request.question,request.sources,request.context,request.principal_id);
     if(planned.kind==='cross_source'){
       const [left,right]=planned.sources.map(source=>({sourceId:source.source_id,agentId:source.agent_id,groupId:source.group_id,groupVersion:source.group_version}));
-      const plan=await createCrossSourceAnalyticPlan({runId:claim.runId,question:request.question,join:planned.join,sources:[left!,right!]});
+      const plan=await createCrossSourceAnalyticPlan({runId:claim.runId,question:request.question,join:{...planned.join,limits:await crossSourcePlanLimits(pool,claim.tenantId)},sources:[left!,right!]});
       await startAnalyticRun(pool,{tenantId:claim.tenantId,principalId:request.principal_id,conversationId:request.conversation_id,
         plan,planningClaim:claim,plannerProvenance:planned.provenance});
       return true;

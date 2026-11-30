@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { finalizeAnalyticRun, validateAnalyticPlan, type StructuredResult } from '@scaleinsyght/analytic';
-import { CrossSourceProjectionSchema, type AnalyticPlan } from '@scaleinsyght/contracts';
+import { CrossSourceProjectionSchema, type AnalyticPlan, type CrossSourceJoin } from '@scaleinsyght/contracts';
 import { withRunTenant, withTenant, type Pool } from '@scaleinsyght/db';
 import { checkQueryScope, connectorForConnection } from '@scaleinsyght/profiler';
 import { completeStep, failStep, type StepClaim } from '@scaleinsyght/runner';
@@ -11,8 +11,8 @@ type Reader={readJoinInput(input:{table:string;keyColumn:string;groupColumn?:str
   signal:AbortSignal,scope?:Awaited<ReturnType<typeof checkQueryScope>>):AsyncIterable<Row>};
 type Limits={inputRows:number;inputBytes:number;groups:number;intermediateRows:number;cells:number;memoryMiB:number;attemptMs:number};
 type Attempt={attempt:number;reads:Partial<Record<Side,string>>};
-type Result={attempts:Attempt[];independentEvidence:Array<{source:Side;count:string}>} & (
-  {state:'COMPLETED';cells:Array<{leftGroup:string|null;rightGroup:string|null;count:string|null;amountMinor:string|null;suppression:string|null}>}
+type Result={attempts:readonly Attempt[];independentEvidence:ReadonlyArray<{source:Side;count:string}>} & (
+  {state:'COMPLETED';cells:ReadonlyArray<{leftGroup:string|null;rightGroup:string|null;count:string|null;amountMinor:string|null;suppression:string|null}>}
   | {state:'FAILED'|'PARTIAL'|'CANCELLED';reason:string;missing?:Side|'both'}
 );
 type Runtime = {
@@ -26,17 +26,29 @@ type Runtime = {
 };
 const split=(column:string)=>[column.slice(0,column.lastIndexOf('.')),column.slice(column.lastIndexOf('.')+1)] as const;
 
+// The planner stays independently buildable on the S2 branch. The deployment
+// must contain the compute package before cross-source planning is enabled.
+async function computeRuntime(){
+  const runtime=await import('@scaleinsyght/analytic') as Runtime;
+  if(!runtime.runCrossSourceJoin||!runtime.readCrossSourceLimits)throw new Error('cross_source_compute_unavailable');
+  return {runJoin:runtime.runCrossSourceJoin,readLimits:runtime.readCrossSourceLimits};
+}
+
+export async function crossSourcePlanLimits(pool:Pool,tenantId:string):Promise<CrossSourceJoin['limits']>{
+  const {readLimits}=await computeRuntime();
+  const limits=await readLimits(pool,tenantId);
+  return {input_rows:limits.inputRows,input_bytes:limits.inputBytes,groups:limits.groups,
+    intermediate_rows:limits.intermediateRows,cells:limits.cells,memory_mib:limits.memoryMiB,attempt_ms:limits.attemptMs};
+}
+
 export async function executeCrossSourceStep(pool:Pool,claim:StepClaim,plan:AnalyticPlan,principalId:string):Promise<void>{
   const combined=plan.combine.find(item=>item.cross_source_join);
   const join=combined?.cross_source_join;
   if(!join||combined.inputs[0]!==claim.stepId)throw new Error('cross_source_step_binding_mismatch');
   await validateAnalyticPlan(pool,{tenantId:claim.tenantId,principalId,plan});
-  // The planner stays independently buildable on PR #82. The compute package is
-  // supplied by PR #92 and must be present before a cross-source execution starts.
-  const runtime=await import('@scaleinsyght/analytic') as Runtime;
-  if(!runtime.runCrossSourceJoin||!runtime.readCrossSourceLimits)throw new Error('cross_source_compute_unavailable');
+  const {runJoin,readLimits}=await computeRuntime();
   const [configured,policy]=await Promise.all([
-    runtime.readCrossSourceLimits(pool,claim.tenantId),
+    readLimits(pool,claim.tenantId),
     withTenant(pool,claim.tenantId,async client=>(await client.query<{cross_source_minimum_cell_size:number|null}>(
       'SELECT cross_source_minimum_cell_size FROM core.tenants WHERE tenant_id=$1',[claim.tenantId])).rows[0]),
   ]);
@@ -55,7 +67,7 @@ export async function executeCrossSourceStep(pool:Pool,claim:StepClaim,plan:Anal
       const amountColumn=projection.amount?split(projection.amount)[1]:undefined;
       const scope=await checkQueryScope(pool,claim.tenantId,endpoint.source_id,[table],
         new Set([groupColumn,amountColumn].filter((field):field is string=>field!==undefined)),new Set([keyColumn]));
-      const connector=await connectorForConnection(pool,claim.tenantId,endpoint.source_id);
+      const connector=await connectorForConnection(pool,claim.tenantId,endpoint.source_id,undefined,'analytic');
       try {
         if(!['postgres','sql_server'].includes(connector.type)||!('readJoinInput' in connector))throw new Error('cross_source_connector_unsupported');
         const reader=connector as typeof connector & Reader;
@@ -81,7 +93,7 @@ export async function executeCrossSourceStep(pool:Pool,claim:StepClaim,plan:Anal
   },1000);
   let outcome:Result;
   try{
-    outcome=await runtime.runCrossSourceJoin({
+    outcome=await runJoin({
       tenantId:claim.tenantId,runId:claim.runId,key,keyType:join.key_type,kind:join.kind,metric:join.metric,
       minimumCellSize:policy.cross_source_minimum_cell_size,limits:bounds,left:source('left'),right:source('right'),
       signal:controller.signal,retainLeftCount:join.retain_left_count===true,previousAttempts,
@@ -106,6 +118,8 @@ export async function executeCrossSourceStep(pool:Pool,claim:StepClaim,plan:Anal
   const suppression=outcome.state==='COMPLETED'&&outcome.cells.some(cell=>cell.suppression!==null);
   const statement=`SAME_AS assertion ${join.assertion_id}${join.probable?' is probable':''}. `
     + evidence.map(item=>item.redacted_summary).join(' ')
+    + previousAttempts.flatMap(item=>Object.entries(item.reads).map(([side,time])=>
+      ` Prior attempt ${item.attempt}, ${side} source read started at ${time}.`)).join('')
     + (suppression?' Some cells were suppressed to protect privacy.':'')
     + (outcome.state==='PARTIAL'?` The ${outcome.missing??'joined'} result is unavailable.`:'');
   const result:StructuredResult={
