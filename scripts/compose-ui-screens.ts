@@ -36,6 +36,8 @@ const pairs: Pair[] = [
   { out: 'home-follow-ups', app: 'docs/acceptance/s11/follow-ups.png', prototype: 'docs/acceptance/s11/prototype/answer.png' },
   { out: 'home-refusal', app: 'docs/acceptance/s11/refusal.png', prototype: 'docs/acceptance/s11/prototype/answer.png' },
   { out: 'dictionary-er-neighbourhood', app: 'docs/acceptance/s9/er.png', prototype: 'docs/ui/screens/er-explorer.png' },
+  // Lineage with many connections: the systems map above the detailed graph (stubbed in phase3.spec.ts), beside the prototype's Lineage tab.
+  { out: 'lineage-systems-map', app: 'docs/acceptance/lineage-map/systems-map.png', prototype: 'docs/ui/screens/lineage-table.png' },
 ];
 const only = process.argv.slice(2);
 const dataUrl = (path: string) => `data:image/png;base64,${readFileSync(resolve(path)).toString('base64')}`;

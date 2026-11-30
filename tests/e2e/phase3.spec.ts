@@ -60,6 +60,82 @@ test('probable_copy_with_direction_unknown_is_drawn_without_an_arrowhead_as_same
   await expect(page.getByText('These columns differ: created_at null rate 0% vs 2.4%.', { exact: false })).toBeVisible();
 });
 
+test('lineage_systems_map_scopes_the_graph_and_groups_272_probable_copies', async ({ page }) => {
+  // The Lineage tab with many connections (UI only): a systems map on top; clicking a system or a pair scopes the
+  // detailed graph; links between the same two systems are grouped from ten on and expand on click. The API's answer is
+  // stubbed with fictional names; the counts mirror 4284 (272 probable copies from a PostgreSQL source to Snowflake).
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await signInToTestWorkspace(page, 'phase3-lineage@synthetic.example');
+  const id = (n: number) => `00000000-0000-4000-9000-${String(n).padStart(12, '0')}`;
+  const datasets: Array<Record<string, unknown>> = []; const fields: Array<Record<string, unknown>> = []; const tableEdges: Array<Record<string, unknown>> = []; const columnEdges: Array<Record<string, unknown>> = [];
+  let next = 1; const asset = (sourceId: string, sourceName: string, connectorType: string, name: string, objectType = 'table') => { const assetId = id(next++); datasets.push({ assetId, name, sourceId, sourceName, connectorType, objectType }); return assetId; };
+  const field = (datasetId: string, name: string) => { const assetId = id(next++); fields.push({ assetId, datasetId, name, dataType: 'numeric' }); return assetId; };
+  const link = (list: Array<Record<string, unknown>>, from: string, to: string, method: string, extra: Record<string, unknown> = {}) => list.push({ relationshipId: id(next++), from, to, methods: [method], method, reviewStatus: 'unreviewed', verification: 'unverified', evidenceCount: 1, explanations: [`${method} link`], transformation: null, collectors: ['test-v1'], probableCopy: null, ...extra });
+  const copy = (direction: string) => ({ transformation: 'probable_copy', collectors: ['probable-copy-v1'], probableCopy: { direction }, explanations: ['Probable copy: same table name, the same columns with compatible types, and row counts that agree.'] });
+  for (let n = 0; n < 272; n++) {
+    const from = asset('s-keystone', 'Keystone', 'postgres', `public.t${String(n).padStart(3, '0')}`); const to = asset('s-aurora', 'Aurora Cloud', 'snowflake', `RAW.T${String(n).padStart(3, '0')}`);
+    link(tableEdges, from, to, 'inferred', copy('operational_to_warehouse'));
+  }
+  for (const name of ['departments', 'providers', 'patients', 'encounters', 'visits']) link(tableEdges, asset('s-keystone', 'Keystone', 'postgres', `public.${name}`), asset('s-lumen', 'Lumen', 'sql_server', `dbo.${name}`), 'inferred', copy('unknown'));
+  const orders = asset('s-keystone', 'Keystone', 'postgres', 'public.orders'); const view = asset('s-keystone', 'Keystone', 'postgres', 'public.v_orders', 'view');
+  const stg = asset('s-dbt', 'Hospital dbt', 'dbt', 'analytics.stg_orders'); const mart = asset('s-dbt', 'Hospital dbt', 'dbt', 'analytics.mart_orders');
+  link(tableEdges, orders, view, 'parsed'); link(tableEdges, orders, stg, 'declared'); link(tableEdges, stg, mart, 'declared');
+  const amount = field(orders, 'amount'); const stgAmount = field(stg, 'amount'); const martAmount = field(mart, 'amount');
+  link(columnEdges, amount, stgAmount, 'parsed'); link(columnEdges, stgAmount, martAmount, 'parsed');
+  const gaps = [{ gapId: id(next++), assetId: mart, reason: 'The source of analytics.mart_orders.region is not visible to any connected source.' }];
+  await page.route('**/api/lineage/graph', (route) => route.fulfill({ json: { datasets, fields, tableEdges, columnEdges, gaps } }));
+  await page.goto('/lineage');
+
+  // The map: one node per connection, one arrow per pair, labelled by evidence.
+  const map = page.getByRole('figure', { name: 'Systems map' });
+  await expect(map.locator('[data-system]')).toHaveCount(4);
+  const copies = map.locator('[data-pair="flow:s-keystone:s-aurora"]');
+  await expect(copies).toHaveAttribute('aria-label', 'Keystone to Aurora Cloud: 272 probable copies');
+  await expect(copies.locator('.lineage-map-line')).toHaveAttribute('stroke-dasharray', '7 5'); // dashed amber, never solid
+  await expect(copies.locator('.lineage-map-line')).toHaveAttribute('stroke', '#CA8A04');
+  await expect(copies.locator('.lineage-map-line')).toHaveAttribute('marker-end', /map-arrow-copy/);
+  const twins = map.locator('[data-same-data="true"]');
+  await expect(twins).toHaveAttribute('aria-label', /^(Keystone and Lumen|Lumen and Keystone): same data in both · 5$/);
+  await expect(twins.locator('.lineage-map-line')).not.toHaveAttribute('marker-end', /.+/);
+  await expect(map.locator('[data-pair="flow:s-keystone:s-dbt"]')).toHaveAttribute('aria-label', 'Keystone to Hospital dbt: 1 declared');
+  await expect(map.locator('[data-system="s-dbt"]')).toHaveAttribute('aria-label', /1 declared inside, 1 missing link$/); // the gap stays visible
+  await page.screenshot({ path: 'docs/acceptance/lineage-map/systems-map.png' });
+
+  // The 272 copies are one grouped row, not 544 boxes; expanding draws them.
+  const graph = page.locator('svg.lgraph');
+  await expect(graph.locator('[data-probable-copy="true"]')).toHaveCount(5); // only the five twins, under the grouping threshold
+  const group = page.getByRole('button', { name: /Keystone → Aurora Cloud · 272 probable copies/ });
+  await expect(group).toHaveAttribute('aria-expanded', 'false');
+  await group.click();
+  await expect(graph.locator('[data-probable-copy="true"]')).toHaveCount(277);
+  await expect(graph.locator('[data-probable-copy="true"] path[stroke="#15803D"]')).toHaveCount(0); // never drawn as declared or verified
+  await group.click();
+  await expect(graph.locator('[data-probable-copy="true"]')).toHaveCount(5);
+
+  // A pair scopes the graph to it; Show everything clears it.
+  await twins.click();
+  await expect(page.getByRole('status').filter({ hasText: 'Showing' })).toHaveText(/^Showing (Keystone and Lumen|Lumen and Keystone): 10 of 558 tables and views\./);
+  await expect(graph.locator('text.ledge-label')).toHaveCount(5);
+  await map.getByRole('button', { name: 'Show everything' }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Showing' })).toHaveCount(0);
+
+  // A system scopes the graph to its links; the dbt gap is still drawn.
+  await map.locator('[data-system="s-dbt"]').click();
+  await expect(page.getByRole('status').filter({ hasText: 'Showing' })).toHaveText(/^Showing Hospital dbt: 3 of 558 tables and views\./);
+  await expect(graph.locator('path[stroke="#B91C1C"]')).toHaveCount(1);
+
+  // Find jumps to the matching system and shows the table even inside the grouped copies.
+  await page.getByLabel('Find a table').fill('RAW.T271'); await page.getByRole('button', { name: 'Find', exact: true }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Showing' })).toHaveText(/^Showing Aurora Cloud:/);
+  await expect(graph.getByRole('button', { name: 'RAW.T271, show columns' })).toBeVisible();
+
+  // Column tracing works across the whole graph.
+  await page.getByRole('button', { name: /^Trace / }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Showing' })).toHaveCount(0);
+  await expect(page.locator('.lineage-detail')).toContainText('analytics.mart_orders.amount');
+  await expect(page.locator('.lineage-detail')).toContainText('public.orders.amount');
+});
+
 test('probable_copy_is_a_dashed_amber_link_that_anyone_can_flip_or_reject', async ({ page }) => {
   // Decision 76. The API's answers are stubbed here; inference, flip and reject are proved against PostgreSQL in
   // tests/contracts/c6_probable_copies_are_inferred_unverified_and_reviewable.

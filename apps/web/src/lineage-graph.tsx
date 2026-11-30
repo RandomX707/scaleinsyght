@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Badge, Button, EmptyState, Input, Table } from '@scaleinsyght/ui';
+import { SystemsMap, buildSystemsMap, countsLabel, pairKey, weakest, EVIDENCE_STYLE, type EvidenceCounts, type MapScope } from './lineage-systems.js';
 
 type Method = 'declared' | 'parsed' | 'observed' | 'inferred';
 type Edge = { relationshipId: string; from: string; to: string; methods: Method[]; method: Method; reviewStatus: string; verification: string; evidenceCount: number; explanations: string[]; transformation: string | null; collectors: string[]; probableCopy?: { direction: 'operational_to_warehouse' | 'older_first' | 'unknown' | 'set_by_person' } | null };
@@ -54,6 +55,23 @@ export function lineageEdgePath(fromX: number, fromY: number, toX: number, toY: 
   if (toX - fromX === LANE_W) return `M${start} ${fromY} H${exit} V${toY} H${end}`;
   return `M${start} ${fromY} H${exit} V40 H${toX - 10} V${toY} H${end}`;
 }
+/** Links between the same two systems are grouped in the detailed graph from this many on, and expand on click. */
+export const GROUP_AT = 10;
+/** Lane of each dataset: how many links it is built from, along the given edges. */
+function lanesOf(datasets: LineageGraphData['datasets'], edges: Edge[]) {
+  const lane = new Map<string, number>();
+  const into = new Map<string, Edge[]>(); for (const edge of edges) into.set(edge.to, [...(into.get(edge.to) ?? []), edge]);
+  const depth = (id: string, seen: Set<string>): number => {
+    if (lane.has(id)) return lane.get(id)!;
+    if (seen.has(id)) return 0;
+    seen.add(id);
+    const inputs = into.get(id) ?? [];
+    const value = inputs.length ? Math.max(...inputs.map((edge) => depth(edge.from, seen) + 1)) : 0;
+    lane.set(id, value); return value;
+  };
+  for (const dataset of datasets) depth(dataset.assetId, new Set());
+  return lane;
+}
 function closure(start: string, edges: Edge[]) {
   const up = new Set<string>(); const down = new Set<string>(); const used = new Set<Edge>();
   const walk = (id: string, direction: 'up' | 'down', seen: Set<string>) => {
@@ -77,6 +95,9 @@ export function LineageGraph(props: { data: LineageGraphData; onAsk: (question: 
   const [query, setQuery] = useState(''); const [find, setFind] = useState('');
   const [impact, setImpact] = useState<{ assetId: string; state: 'loading' | 'error' | Impact } | null>(null);
   const [copyBusy, setCopyBusy] = useState(false); const [copyError, setCopyError] = useState('');
+  // The systems map scopes the detailed graph to one system or one pair; grouped links expand one group at a time.
+  const [scope, setScope] = useState<MapScope>({ kind: 'all' });
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   async function copyAction(relationshipId: string, action: 'flip' | 'reject') {
     if (!props.onCopyAction) return; setCopyBusy(true); setCopyError('');
     try { const next = await props.onCopyAction(relationshipId, action); setEdgeId(action === 'flip' ? next : null); }
@@ -96,17 +117,41 @@ export function LineageGraph(props: { data: LineageGraphData; onAsk: (question: 
     return <ImpactSummary name={name} assetId={assetId} impact={current} />;
   };
 
+  const map = useMemo(() => buildSystemsMap(data.datasets, data.tableEdges, data.gaps), [data]);
+  const systemOf = useMemo(() => new Map(data.datasets.map((dataset) => [dataset.assetId, dataset.sourceId])), [data]);
+  /** Links between two systems, both directions, grouped by the unordered pair of systems. */
+  const bundles = useMemo(() => {
+    const groups = new Map<string, Edge[]>();
+    for (const edge of data.tableEdges) {
+      const from = systemOf.get(edge.from); const to = systemOf.get(edge.to); if (!from || !to || from === to) continue;
+      const key = [from, to].sort().join('|'); groups.set(key, [...(groups.get(key) ?? []), edge]);
+    }
+    return groups;
+  }, [data, systemOf]);
+  const bundleOf = (edge: Edge) => { const from = systemOf.get(edge.from); const to = systemOf.get(edge.to); return from && to && from !== to ? [from, to].sort().join('|') : null; };
+  const inScope = (edge: Edge) => scope.kind === 'all' ? true : scope.kind === 'system' ? systemOf.get(edge.from) === scope.id || systemOf.get(edge.to) === scope.id : pairKey(edge, (id) => systemOf.get(id))?.key === scope.key;
+  const fieldDataset = useMemo(() => new Map(data.fields.map((field) => [field.assetId, field.datasetId])), [data]);
+  // Whatever Find, a column trace, a selected table or a chosen link needs is shown even inside a grouped link.
+  const visibleEvidence = (edge: Edge) => !off[edge.method];
+  const traced = column ? closure(column, data.columnEdges.filter(visibleEvidence)) : null;
+  const forced = new Set<string>([...(selected ? [selected] : []), ...(traced ? [...traced.nodes].map((id) => fieldDataset.get(id)).filter((id): id is string => Boolean(id)) : []),
+    ...(find ? data.datasets.filter((dataset) => dataset.name.toLowerCase().includes(find.toLowerCase())).map((dataset) => dataset.assetId) : [])]);
+  if (edgeId) { const chosen = [...data.tableEdges, ...data.columnEdges].find((item) => item.relationshipId === edgeId); if (chosen) for (const id of [chosen.from, chosen.to]) forced.add(fieldDataset.get(id) ?? id); }
+  const collapsed = (edge: Edge) => { const key = bundleOf(edge); return Boolean(key && (bundles.get(key)?.length ?? 0) >= GROUP_AT && !expanded[key] && !forced.has(edge.from) && !forced.has(edge.to)); };
+  const scopedSystems = scope.kind === 'all' ? null : scope.kind === 'system' ? new Set([scope.id]) : new Set(map.pairs.filter((pair) => pair.key === scope.key).flatMap((pair) => [pair.from, pair.to]));
+  const shownTableEdges = data.tableEdges.filter((edge) => inScope(edge) && !collapsed(edge));
+  const shownDatasets = data.datasets.filter((dataset) => {
+    if (forced.has(dataset.assetId)) return true;
+    const touching = data.tableEdges.filter((edge) => edge.from === dataset.assetId || edge.to === dataset.assetId);
+    if (touching.some((edge) => inScope(edge) && !collapsed(edge))) return true;
+    const ownSystem = !scopedSystems || scopedSystems.has(dataset.sourceId);
+    // A table with no links at all (only a gap, or nothing yet) stays visible in its own system's view, never in a pair's.
+    return !touching.length && ownSystem && scope.kind !== 'pair';
+  });
+  const shownKey = shownDatasets.map((dataset) => dataset.assetId).join(',');
+
   const layout = useMemo(() => {
-    const lane = new Map<string, number>();
-    const depth = (id: string, seen: Set<string>): number => {
-      if (lane.has(id)) return lane.get(id)!;
-      if (seen.has(id)) return 0;
-      seen.add(id);
-      const inputs = data.tableEdges.filter((edge) => edge.to === id);
-      const value = inputs.length ? Math.max(...inputs.map((edge) => depth(edge.from, seen) + 1)) : 0;
-      lane.set(id, value); return value;
-    };
-    for (const dataset of data.datasets) depth(dataset.assetId, new Set());
+    const lane = lanesOf(shownDatasets, shownTableEdges);
     const lanes = Math.max(0, ...lane.values()) + 1;
     const fieldsOf = new Map<string, LineageGraphData['fields']>();
     for (const field of data.fields) fieldsOf.set(field.datasetId, [...(fieldsOf.get(field.datasetId) ?? []), field]);
@@ -116,7 +161,7 @@ export function LineageGraph(props: { data: LineageGraphData; onAsk: (question: 
     let height = TOP;
     for (let index = 0; index < lanes; index++) {
       let y = TOP + 8;
-      const inLane = data.datasets.filter((dataset) => lane.get(dataset.assetId) === index).sort((a, b) => a.sourceName.localeCompare(b.sourceName) || a.name.localeCompare(b.name));
+      const inLane = shownDatasets.filter((dataset) => lane.get(dataset.assetId) === index).sort((a, b) => a.sourceName.localeCompare(b.sourceName) || a.name.localeCompare(b.name));
       let group = '';
       for (const dataset of inLane) {
         const title = `${dataset.sourceName} · ${connectorLabel[dataset.connectorType] ?? dataset.connectorType}`;
@@ -127,7 +172,9 @@ export function LineageGraph(props: { data: LineageGraphData; onAsk: (question: 
       height = Math.max(height, y + 16);
     }
     return { lane, lanes, nodes, groups, fieldsOf, width: LANE_X + lanes * LANE_W, height };
-  }, [data, open]);
+    // shownKey and the scope/expansion state decide which datasets and links are laid out.
+  }, [data, open, shownKey, scope, expanded, off]);
+  const fullLanes = useMemo(() => { const lane = lanesOf(data.datasets, data.tableEdges); return { lane, lanes: Math.max(0, ...lane.values()) + 1 }; }, [data]);
 
   if (!data.datasets.length) return <EmptyState title="No lineage to show yet" description="Profile a database with views, or add a dbt project, to see how data moves between tables. Only lineage backed by declared or parsed evidence is drawn." />;
 
@@ -135,7 +182,7 @@ export function LineageGraph(props: { data: LineageGraphData; onAsk: (question: 
   const fieldById = new Map(data.fields.map((field) => [field.assetId, field]));
   const gapsFor = (id: string) => data.gaps.filter((gap) => gap.assetId === id);
   const visible = (edge: Edge) => !off[edge.method];
-  const tableEdges = data.tableEdges.filter(visible); const columnEdges = data.columnEdges.filter(visible);
+  const tableEdges = shownTableEdges.filter(visible); const columnEdges = data.columnEdges.filter(visible);
   const columnClosure = column ? closure(column, columnEdges) : null;
   const tableClosure = !column && selected ? closure(selected, tableEdges) : null;
   const highlighted = columnClosure ? new Set([...columnClosure.nodes].map((id) => fieldById.get(id)?.datasetId).filter((id): id is string => Boolean(id))) : tableClosure?.nodes ?? null;
@@ -143,7 +190,7 @@ export function LineageGraph(props: { data: LineageGraphData; onAsk: (question: 
   for (const edge of data.tableEdges) counts[edge.method]++;
   const evidenced = counts.declared + counts.parsed + counts.observed;
   const systems = new Set(data.datasets.map((dataset) => dataset.sourceId)).size;
-  const unused = data.datasets.filter((dataset) => (layout.lane.get(dataset.assetId) ?? 0) < layout.lanes - 1 && !data.tableEdges.some((edge) => edge.from === dataset.assetId)).length;
+  const unused = data.datasets.filter((dataset) => (fullLanes.lane.get(dataset.assetId) ?? 0) < fullLanes.lanes - 1 && !data.tableEdges.some((edge) => edge.from === dataset.assetId)).length;
   const rowY = (fieldId: string) => { const field = fieldById.get(fieldId)!; const node = layout.nodes.get(field.datasetId)!; const index = layout.fieldsOf.get(field.datasetId)!.findIndex((item) => item.assetId === fieldId); return node.y + HEAD + index * ROW + ROW / 2 + 2; };
   const label = (id: string) => { const field = fieldById.get(id); if (field) return `${datasetById.get(field.datasetId)?.name ?? ''}.${field.name}`; return datasetById.get(id)?.name ?? 'Unknown'; };
   const methodChip = (method: Filter) => <span className="lineage-method" style={{ color: EVIDENCE[method].color, background: `${EVIDENCE[method].color}1a` }}>{EVIDENCE[method].label}</span>;
@@ -151,7 +198,7 @@ export function LineageGraph(props: { data: LineageGraphData; onAsk: (question: 
   const chooseColumn = (id: string) => {
     const reach = closure(id, columnEdges);
     const expand = { ...open }; for (const fieldId of reach.nodes) { const datasetId = fieldById.get(fieldId)?.datasetId; if (datasetId) expand[datasetId] = true; }
-    setOpen(expand); setColumn(id); setSelected(null); setEdgeId(null);
+    setOpen(expand); setColumn(id); setSelected(null); setEdgeId(null); setScope({ kind: 'all' });
   };
   const clear = () => { setSelected(null); setColumn(null); setEdgeId(null); setFind(''); setQuery(''); };
   const firstGap = data.gaps.find((gap) => fieldById.has(gap.assetId)) ?? data.gaps[0];
@@ -173,14 +220,14 @@ export function LineageGraph(props: { data: LineageGraphData; onAsk: (question: 
       </g>;
     })}
     {columnEdges.map((item) => {
-      const a = fieldById.get(item.from); const b = fieldById.get(item.to); if (!a || !b || !open[a.datasetId] || !open[b.datasetId]) return null;
+      const a = fieldById.get(item.from); const b = fieldById.get(item.to); if (!a || !b || !open[a.datasetId] || !open[b.datasetId] || !layout.nodes.has(a.datasetId) || !layout.nodes.has(b.datasetId)) return null;
       const from = layout.nodes.get(a.datasetId)!; const to = layout.nodes.get(b.datasetId)!; const on = !columnClosure || columnClosure.edges.has(item); const style = EVIDENCE[item.method];
       return <path key={item.relationshipId} d={lineageEdgePath(from.x, rowY(item.from), to.x, rowY(item.to))} fill="none" stroke={style.color} strokeDasharray={style.dash} strokeWidth={columnClosure && on ? 2.4 : 1.1} opacity={columnClosure ? (on ? 1 : 0.08) : 0.55} markerEnd={item.probableCopy?.direction === 'unknown' ? undefined : `url(#lineage-arrow-${item.method})`}><title>{`${label(item.from)} → ${label(item.to)}: ${style.label}`}</title></path>;
     })}
-    {data.datasets.map((dataset) => {
+    {shownDatasets.map((dataset) => {
       const node = layout.nodes.get(dataset.assetId)!; const on = !highlighted || highlighted.has(dataset.assetId); const match = Boolean(find) && dataset.name.toLowerCase().includes(find.toLowerCase());
       const gaps = off.gap ? [] : gapsFor(dataset.assetId); const columns = layout.fieldsOf.get(dataset.assetId) ?? [];
-      const isUnused = (layout.lane.get(dataset.assetId) ?? 0) < layout.lanes - 1 && !data.tableEdges.some((item) => item.from === dataset.assetId);
+      const isUnused = (fullLanes.lane.get(dataset.assetId) ?? 0) < fullLanes.lanes - 1 && !data.tableEdges.some((item) => item.from === dataset.assetId);
       const meta = isUnused ? 'unused' : dataset.objectType === 'view' ? 'view' : dataset.connectorType === 'dbt' ? 'dbt model' : '';
       return <g key={dataset.assetId} className="lnode2" opacity={on || match ? 1 : 0.25}>
         {gaps.length > 0 && <path d={`M${node.x - 34} ${node.y + 15} H${node.x - 2}`} stroke={EVIDENCE.gap.color} strokeDasharray={EVIDENCE.gap.dash} strokeWidth={2} markerEnd="url(#lineage-arrow-gap)"><title>{gaps.map((gap) => gap.reason).join('; ')}</title></path>}
@@ -257,11 +304,34 @@ export function LineageGraph(props: { data: LineageGraphData; onAsk: (question: 
       })} /></article></div>;
   }
 
+  const systemName = (id: string) => map.systems.find((system) => system.id === id)?.name ?? '';
+  const grouped = [...bundles.entries()].filter(([, edges]) => edges.length >= GROUP_AT && edges.some(inScope)).map(([key, edges]) => {
+    const counts: EvidenceCounts = { declared: 0, parsed: 0, observed: 0, inferred: 0, copy: 0 };
+    for (const item of edges) counts[item.probableCopy ? 'copy' : item.method] += 1;
+    const sameData = edges.every((item) => item.probableCopy?.direction === 'unknown');
+    // Named in the direction of flow when every link runs one way; otherwise the two systems in name order.
+    const sources = new Set(edges.map((item) => systemOf.get(item.from)));
+    const oneWay = !sameData && sources.size === 1;
+    const [a, b] = oneWay ? [systemOf.get(edges[0]!.from)!, systemOf.get(edges[0]!.to)!] : (key.split('|') as [string, string]).sort((x, y) => systemName(x).localeCompare(systemName(y)));
+    return { key, a, b, edges, counts, sameData, oneWay };
+  });
+  const scopeLabel = scope.kind === 'all' ? '' : scope.kind === 'system' ? systemName(scope.id) : (() => { const pair = map.pairs.find((item) => item.key === scope.key); return pair ? `${systemName(pair.from)} ${pair.sameData ? 'and' : 'to'} ${systemName(pair.to)}` : ''; })();
+  const chooseScope = (next: MapScope) => { setScope(next); setSelected(null); setEdgeId(null); };
+
   return <div className="lineage-graph-page">
     <div className="lineage-tiles"><div><b>{data.datasets.length}</b><span>tables and views</span></div><div><b>{systems}</b><span>systems on the path</span></div><div><b>{data.tableEdges.length}</b><span>links, {data.tableEdges.length ? Math.round((evidenced / data.tableEdges.length) * 100) : 0}% evidenced</span></div><div><b>{counts.inferred + counts.gap}</b><span>probable or missing links</span></div><div><b>{unused}</b><span>objects used by nothing</span></div></div>
+    {map.systems.length > 1 && <SystemsMap systems={map.systems} pairs={map.pairs} scope={scope} onScope={chooseScope} />}
     <article className="lineage-canvas-card">
+      {scopeLabel && <p className="lineage-scope" role="status">Showing {scopeLabel}: {shownDatasets.length.toLocaleString('en-US')} of {data.datasets.length.toLocaleString('en-US')} tables and views. <Button size="small" onClick={() => chooseScope({ kind: 'all' })}>Show everything</Button></p>}
+      {grouped.length > 0 && <ul className="lineage-bundles" aria-label="Grouped links between systems">{grouped.map((bundle) => {
+        const style = EVIDENCE_STYLE[weakest(bundle.counts)]; const open = Boolean(expanded[bundle.key]);
+        return <li key={bundle.key}><Button size="small" className="lineage-bundle" aria-expanded={open} data-bundle={bundle.key} onClick={() => setExpanded({ ...expanded, [bundle.key]: !open })}>
+          <i aria-hidden="true" style={{ borderTop: `3px ${style.dash ? 'dashed' : 'solid'} ${style.color}` }} />
+          <span><b>{systemName(bundle.a)} {bundle.sameData ? '↔' : bundle.oneWay ? '→' : '–'} {systemName(bundle.b)}</b> · {countsLabel(bundle.counts)}{bundle.sameData ? ' · same data in both' : ''}</span>
+          <span className="faint">{open ? 'Group these links' : `Show the ${bundle.edges.length.toLocaleString('en-US')} links`}</span></Button></li>;
+      })}</ul>}
       <div className="lineage-toolbar"><div className="lineage-filters" role="group" aria-label="Evidence filters">{(Object.keys(EVIDENCE) as Filter[]).map((key) => <Button size="small" key={key} className={`lineage-filter${off[key] ? ' off' : ''}`} aria-pressed={!off[key]} onClick={() => setOff({ ...off, [key]: !off[key] })}><i style={{ borderTop: `3px ${EVIDENCE[key].dash ? (key === 'gap' ? 'dotted' : 'dashed') : 'solid'} ${EVIDENCE[key].color}` }} />{EVIDENCE[key].label} <span className="faint">{counts[key]}</span></Button>)}</div>
-        <form className="lineage-find" onSubmit={(event) => { event.preventDefault(); setFind(query); }}><Input aria-label="Find a table" placeholder="Find a table or view" value={query} onChange={(event) => setQuery(event.target.value)} /><Button size="small" type="submit">Find</Button></form></div>
+        <form className="lineage-find" onSubmit={(event) => { event.preventDefault(); setFind(query); const hit = query.trim() ? data.datasets.find((dataset) => dataset.name.toLowerCase().includes(query.trim().toLowerCase())) : undefined; if (hit) setScope({ kind: 'system', id: hit.sourceId }); }}><Input aria-label="Find a table" placeholder="Find a table or view" value={query} onChange={(event) => setQuery(event.target.value)} /><Button size="small" type="submit">Find</Button></form></div>
       <div className="lineage-toolbar"><div className="lineage-filters"><span className="faint">Try:</span>
         {deepest && <Button size="small" onClick={() => chooseColumn(deepest.assetId)}>Trace {label(deepest.assetId)}</Button>}
         {firstGap && <Button size="small" onClick={() => { const field = fieldById.get(firstGap.assetId); if (field) chooseColumn(firstGap.assetId); else chooseTable(firstGap.assetId); }}>Follow the gap at {label(firstGap.assetId)}</Button>}
