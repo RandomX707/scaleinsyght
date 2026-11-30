@@ -110,7 +110,7 @@ describe('Snowflake connector (decision 73)', () => {
 
   it('c6_snowflake_large_tables_use_the_catalog_count_and_block_samples', async () => {
     const big = CATALOG.tables.map((table) => (table.TABLE_NAME === 'ORDERS' ? { ...table, ROW_COUNT: 50_000_000 } : table));
-    const sdk = fakeSnowflake(catalogHandler([[/FROM INFORMATION_SCHEMA\.TABLES/, big], [/^SELECT COUNT\(\*\) AS "total"/, [{ total: 100_000, n0: 100_000, l0: null, n1: 100_000, l1: null, n2: 99_000, l2: null }]]]));
+    const sdk = fakeSnowflake(catalogHandler([[/FROM INFORMATION_SCHEMA\.TABLES/, big], [/^SELECT COUNT\(\*\) AS "total"/, [{ total: 100_000, n0: 100_000, d0: 100_000, l0: null, n1: 100_000, d1: 41_250, l1: null, n2: 99_000, d2: 8_120, l2: null }]]]));
     const connector = base(sdk);
     const discovery = await connector.discover({ mode: 'profile' });
     const orders = await connector.profile(discovery.objects.find((item) => item.qualifiedName === 'SALES.ORDERS')!.assetKey);
@@ -118,7 +118,14 @@ describe('Snowflake connector (decision 73)', () => {
     const sent = sdk.record.statements.map((item) => item.sqlText).filter((sql) => /"SALES"\."ORDERS"/.test(sql));
     expect(sent.some((sql) => /^SELECT COUNT\(\*\) AS ROW_COUNT/.test(sql))).toBe(false);
     expect(sent.every((sql) => / TABLESAMPLE SYSTEM \([0-9.]+\)/.test(sql) && / LIMIT \d+/.test(sql))).toBe(true);
-    expect(orders.columns.every((column) => column.statistics.distinctCount === null)).toBe(true);
+    // Decision 77: the distinct count is APPROX_COUNT_DISTINCT over the same capped sample (no extra scan), marked as a
+    // sample's count; COUNT(DISTINCT) never runs on a large table.
+    const statistics = sent.find((sql) => /^SELECT COUNT\(\*\) AS "total"/.test(sql))!;
+    expect(statistics).toMatch(/APPROX_COUNT_DISTINCT\("CUSTOMER_ID"\) AS "d1"/);
+    expect(statistics).not.toMatch(/COUNT\(DISTINCT/);
+    expect(statistics).toMatch(/FROM \(SELECT .* TABLESAMPLE SYSTEM \([0-9.]+\) LIMIT 100000\) AS SAMPLED$/);
+    expect(orders.columns.map((column) => [column.name, column.statistics.distinctCount, column.statistics.distinctFromSample])).toEqual([['ORDER_ID', 100_000, true], ['CUSTOMER_ID', 41_250, true], ['AMOUNT', 8_120, true]]);
+    assertGuarded(sdk.record.statements);
     const amount = orders.columns.find((column) => column.name === 'AMOUNT')!.statistics;
     expect(amount.estimated).toBe(true);
     expect(amount.nullRate).toBeCloseTo(0.01);
