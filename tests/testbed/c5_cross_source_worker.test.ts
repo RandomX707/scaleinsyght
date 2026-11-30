@@ -24,7 +24,7 @@ const recordings={
 
 config({path:'.env'});
 
-it.runIf(process.env.CROSS_SOURCE_JOIN_ENABLED==='true')('c5 mixed connector typed plan executes with durable fenced join evidence', async () => {
+it.runIf(process.env.CROSS_SOURCE_JOIN_ENABLED!=='false')('c5 mixed connector typed plan executes with durable fenced join evidence', async () => {
   const url = new URL(process.env.DATABASE_URL_MIGRATE!);
   url.pathname = `/${process.env.SI_TEST_DATABASE ?? 'si_test'}`;
   const pool = new Pool({connectionString:url.toString()});

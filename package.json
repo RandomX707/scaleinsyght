@@ -28,6 +28,7 @@
     "models:list": "tsx scripts/list-models.ts",
     "test:live": "tsx scripts/test-live.ts",
     "eval:planner": "MODEL_REPLAY=${MODEL_REPLAY:-replay} tsx scripts/eval-planner.ts",
+    "eval:cross-source": "MODEL_REPLAY=${MODEL_REPLAY:-replay} tsx scripts/eval-cross-source.ts",
     "eval:golden": "vitest run tests/unit/analytic-plan.test.ts tests/contracts/c3_gateway_security.test.ts",
     "backup:drill": "tsx scripts/backup-drill.ts",
     "test:load": "tsx scripts/test-load.ts",

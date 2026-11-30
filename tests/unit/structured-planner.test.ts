@@ -244,15 +244,21 @@ describe('display labels for key columns (decision 45)', () => {
     expect(decode(byName, []).intent).toMatchObject({groupBy:'department_name'});
     expect(decode(byName, []).intent).not.toHaveProperty('groupKey');
   });
-  it('tells the verifier when grouping by a unique name runs by the key, so it does not object to shared names (K16)', () => {
+  it('tells the verifier plainly that the query groups by the key and shows the name as each group\'s label (K16, K18)', () => {
     // Q49: "each provider ... use provider names" planned by name; verification rejected it as able to merge providers.
     const byName = {...perDepartment,kind:'grouped_join',join:'dbo.orders.department_id = dbo.departments.department_id',groupBy:'dbo.departments.department_name',
       declared:{...perDepartment.declared,grouping_column:'dbo.departments.department_name'}};
-    expect(describePlan([decode(byName)], catalog)).toContain('for each department_name, grouped by dbo.departments.department_id and shown by department_name, so records with the same department_name are never merged (the profile shows each department_name names exactly one dbo.departments record)');
-    // The model's own group key is described too (the failing Q49 attempts set it and were still told "for each name").
-    const keyed = {...byName,groupKey:'dbo.departments.department_id'};
-    expect(describePlan([decode(keyed)], catalog)).toContain('for each department_name, grouped by dbo.departments.department_id and shown by department_name, so records with the same department_name are never merged');
-    expect(describePlan([decode(keyed)], catalog)).not.toContain('(the profile shows');
+    // Code attached the key (the profile showed the name unique and complete): the label is stated, nothing more.
+    const attached = describePlan([decode(byName)], catalog);
+    expect(attached).toContain("joined to dbo.departments, grouped by dbo.departments.department_id; department_name is shown as each group's label,");
+    // The model's own key: nothing the verifier is given shows the name is unique, so two groups may show the same name.
+    const keyed = describePlan([decode({...byName,groupKey:'dbo.departments.department_id'})], catalog);
+    expect(keyed).toContain("grouped by dbo.departments.department_id; department_name is shown as each group's label, so two groups may show the same department_name");
+    // K18 (Q48): no "never merged", and no uniqueness claim the verifier cannot check, in either case.
+    for (const text of [attached, keyed]) {
+      expect(text).not.toMatch(/never merged|exactly one|is unique|are unique|names exactly/i);
+      expect(text).not.toMatch(/for each department_name/);
+    }
     // When names can repeat nothing is attached, so nothing is claimed.
     const repeated = facts(); repeated[0]!['dbo.departments']!.columns.department_name = stat(9, 9);
     expect(describePlan([decode(byName, repeated)], catalog)).not.toContain('grouped by dbo.departments.department_id');
