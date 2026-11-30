@@ -60,7 +60,9 @@ export interface ObjectProfile {
 }
 
 /** estimated: from a sample or the database's catalog statistics, not a full scan (decision 59). */
-export type ColumnStatistics = { nullRate: number | null; distinctCount: number | null; averageLength?: number | null; estimated?: boolean };
+/** `distinctFromSample`: the distinct count was measured on a capped sample of a large table (decision 77), so it counts the
+ *  sample's distinct values, not the table's; it is shown as such. */
+export type ColumnStatistics = { nullRate: number | null; distinctCount: number | null; averageLength?: number | null; estimated?: boolean; distinctFromSample?: boolean };
 export { ID_SAMPLE_MINIMUM_DISTINCT, ID_SAMPLE_MODULUS, inIdSample, postgresIdSampleCondition, sqlServerIdSampleCondition, snowflakeIdSampleCondition, databricksIdSampleCondition } from './id-sample.js';
 /** Large tables are sampled rather than skipped (decision 59, ./sampling.ts). */
 export { EXACT_COUNT_LIMIT, STATISTICS_SAMPLE_ROWS, SENSITIVITY_SAMPLE_ROWS, samplePercent, catalogEstimate, distinctFromCatalog } from './sampling.js';

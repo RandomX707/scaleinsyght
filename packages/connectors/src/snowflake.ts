@@ -458,18 +458,19 @@ export class SnowflakeConnector implements ReadOnlyConnector {
     const masked = (name: string) => columnScope(scope, qualifiedName, name) === 'mask';
     const classified = new Map(columns.map((column) => [column.name, classifyColumn({ name: column.name, declaredTags: masked(column.name) ? ['personal'] : [], sample: samples.get(column.name) ?? [] })] as const));
     // Statistics on untagged scalar columns only (contract 7): exact on a small table; on a large one from a capped
-    // sample, marked as estimates, and a distinct count from a sample is never reported.
+    // sample, marked as estimates; there the distinct count is APPROX_COUNT_DISTINCT over the same sample, marked as a
+    // sample's count (decision 77: no extra scan, no extra credits).
     const measurable = !limited && rowCount !== null && rowCount > 0 ? columns.filter((column) => !classified.get(column.name)!.tags.length && !columnScope(scope, qualifiedName, column.name) && MEASURABLE.has(column.dataType)) : [];
     const statistics = new Map<string, ColumnStatistics>();
     if (measurable.length) {
       const estimated = rowCountEstimated || rowCount! > this.limits.statisticsSampleRows;
-      const parts = measurable.flatMap((column, index) => { const ref = quote(column.name); return [`COUNT(${ref}) AS "n${index}"`, ...(estimated ? [] : [`COUNT(DISTINCT ${ref}) AS "d${index}"`]), TEXT_TYPES.has(column.dataType) ? `AVG(LENGTH(${ref})) AS "l${index}"` : `CAST(NULL AS FLOAT) AS "l${index}"`]; });
+      const parts = measurable.flatMap((column, index) => { const ref = quote(column.name); return [`COUNT(${ref}) AS "n${index}"`, estimated ? `APPROX_COUNT_DISTINCT(${ref}) AS "d${index}"` : `COUNT(DISTINCT ${ref}) AS "d${index}"`, TEXT_TYPES.has(column.dataType) ? `AVG(LENGTH(${ref})) AS "l${index}"` : `CAST(NULL AS FLOAT) AS "l${index}"`]; });
       const source = estimated ? `(SELECT ${measurable.map((column) => quote(column.name)).join(', ')} FROM ${from}${sampled(this.limits.statisticsSampleRows)} LIMIT ${this.limits.statisticsSampleRows}) AS SAMPLED` : from;
       let measured: Record<string, unknown> | undefined;
       try { measured = (await this.run({ sql: `SELECT COUNT(*) AS "total", ${parts.join(', ')} FROM ${source}`, allow, data: true }))[0]; }
       catch (error) { if (!timedOut(error)) throw error; limited = 'timeout'; }
       const total = Number(measured?.total ?? 0);
-      if (measured && total > 0) measurable.forEach((column, index) => statistics.set(column.name, { nullRate: 1 - Number(measured![`n${index}`]) / total, distinctCount: estimated ? null : Number(measured![`d${index}`]), averageLength: measured![`l${index}`] === null || measured![`l${index}`] === undefined ? null : Number(measured![`l${index}`]), ...(estimated ? { estimated: true } : {}) }));
+      if (measured && total > 0) measurable.forEach((column, index) => statistics.set(column.name, { nullRate: 1 - Number(measured![`n${index}`]) / total, distinctCount: Number(measured![`d${index}`]), ...(estimated ? { distinctFromSample: true } : {}), averageLength: measured![`l${index}`] === null || measured![`l${index}`] === undefined ? null : Number(measured![`l${index}`]), ...(estimated ? { estimated: true } : {}) }));
     }
     return {
       assetKey, qualifiedName, version: createHash('sha256').update(JSON.stringify(columns)).digest('hex'), rowCount,
