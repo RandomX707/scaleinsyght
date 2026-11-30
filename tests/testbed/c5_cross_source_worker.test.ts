@@ -1,3 +1,4 @@
+import { readdirSync, readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { config } from 'dotenv';
 import { Pool } from 'pg';
@@ -9,6 +10,17 @@ import { withTenant } from '@scaleinsyght/db';
 import { activateConnection } from '@scaleinsyght/registry';
 import { claimNextStep, eventsAfter, retryPartialRun } from '@scaleinsyght/runner';
 import { crossSourcePlanLimits, executeCrossSourceStep } from '../../apps/worker/src/cross-source-step.js';
+
+import { decodePlannerOutput, type PlannerCatalog } from '../../apps/api/src/structured-planner.js';
+import { type CrossSourceCandidate } from '../../apps/api/src/cross-source-planner.js';
+import { runSqlServerAdminQuery } from '../../testbed/sqlserver/admin-query.js';
+
+const recordings={
+  inner:'b652f621483b',
+  left:'daea0112184b',
+  disclosure:'d021e6b8483f',
+  partial:'92895ceb39b5',
+} as const;
 
 config({path:'.env'});
 
@@ -81,6 +93,90 @@ it.runIf(process.env.CROSS_SOURCE_JOIN_ENABLED==='true')('c5 mixed connector typ
     expect(stored.claims[0].statement).toContain(assertionId);
     expect(stored.claims[0].statement).toContain('probable');
     expect(stored.claims[0].statement).toContain('suppressed');
+    const fixtureColumns=[
+      [{name:'encounter_id',sensitivity_tags:['identifier']},{name:'department_id'}],
+      [{name:'encounter_id',sensitivity_tags:['identifier']},{name:'order_type'},{name:'amount'}],
+    ];
+    const catalog:PlannerCatalog=endpointPairs.map((pair,index)=>({
+      name:index===0?'PostgreSQL encounters':'SQL Server charges',
+      assets:[{qualified_name:pair.column.slice(0,pair.column.lastIndexOf('.')),columns:fixtureColumns[index]!}],
+    }));
+    const candidate:CrossSourceCandidate={left:{...endpoints[0]!,source_index:0},right:{...endpoints[1]!,source_index:1},
+      assertion_id:assertionId,relationship_type:'SAME_AS',current:true,review_status:'unreviewed',verification:'unverified',confidence:0.98,key_type:'text'};
+    await withTenant(pool,tenantId,async db=>{
+      for(const [index,source] of [left,right].entries()){
+        for(const field of fixtureColumns[index]!.slice(1)){
+          const assetId=randomUUID();
+          await db.query("INSERT INTO graph.assets(tenant_id,asset_id,source_id,asset_type,qualified_name,fingerprint) VALUES($1,$2,$3,'field',$4,$5)",
+            [tenantId,assetId,source.connectionId,catalog[index]!.assets[0]!.qualified_name+'.'+field.name,Buffer.from([1])]);
+          await db.query("INSERT INTO graph.asset_versions(tenant_id,asset_id,version) VALUES($1,$2,1)",[tenantId,assetId]);
+          await db.query("INSERT INTO profiler.field_profiles(tenant_id,asset_id,profile_version,field_name,data_type,is_nullable) VALUES($1,$2,1,$3,$4,false)",
+            [tenantId,assetId,field.name,field.name==='order_type'?'nvarchar':field.name==='amount'?'decimal':'int']);
+        }
+      }
+    });
+    const replayPlan=async (scenario:keyof typeof recordings)=>{
+      const directory='tests/fixtures/model-replay';
+      const filename=readdirSync(directory).find(name=>name.startsWith(recordings[scenario]));
+      if(!filename)throw new Error('cross-source planner recording missing');
+      const {response:{content}}=JSON.parse(readFileSync(directory+'/'+filename,'utf8'));
+      const response=JSON.parse(content);
+      response.cross_source_join.assertion_id=assertionId;
+      const join=decodePlannerOutput(JSON.stringify(response),catalog,[],[],[],[candidate]).crossSourceJoin!;
+      return createCrossSourceAnalyticPlan({
+        question:'Replay the recorded cross-source '+scenario+' plan',runId:randomUUID(),join:{...join,limits},
+        sources:[left,right].map(source=>({sourceId:source.connectionId,agentId:source.agentId,groupId:source.sourceGroupId,groupVersion:1})),
+      });
+    };
+    const execute=async (candidatePlan:AnalyticPlan)=>{
+      await startAnalyticRun(pool,{tenantId,principalId,plan:candidatePlan});
+      const claim=await claimNextStep(worker,'test-join-worker',35000,tenantId);
+      expect(claim?.stepId).toBe(candidatePlan.steps[0]!.step_id);
+      await executeCrossSourceStep(worker,claim!,candidatePlan,principalId);
+      return withTenant(pool,tenantId,async db=>(await db.query(
+        'SELECT answer FROM runs.analytic_answers WHERE run_id=$1',[candidatePlan.run_id])).rows[0]?.answer);
+    };
+    const threshold=(value:number)=>withTenant(pool,tenantId,db=>db.query(
+      'UPDATE core.tenants SET cross_source_minimum_cell_size=$2 WHERE tenant_id=$1',[tenantId,value]));
+    const truth=(statement:string)=>Object.fromEntries(runSqlServerAdminQuery('SET NOCOUNT ON; '+statement,process.env.SQLSERVER_TESTBED_DATABASE!)
+      .split(/\r?\n/).filter(line=>line.startsWith('truth|')).map(line=>{
+        const [,label,count,amount]=line.trim().split('|');
+        return [label,{count,amount:amount??null}];
+      }));
+    type StoredRow={group_value:string;value:string;amount_minor:string|null};
+    const rowsOf=(answer:{bySource:Array<{rows?:StoredRow[]}>})=>Object.fromEntries(answer.bySource.flatMap(source=>source.rows??[])
+      .map(row=>[row.group_value||'Total',{count:row.value,amount:row.amount_minor}]));
+    const joined=' FROM dbo.encounters e JOIN dbo.orders o ON e.encounter_id=o.encounter_id ';
+    const amountTruth="SUM(CAST(o.amount*100 AS bigint))";
+    await threshold(1);
+    const innerPlan=await replayPlan('inner');
+    expect(rowsOf(await execute(innerPlan))).toEqual(truth(
+      "SELECT CONCAT('truth|',e.department_id,'|',COUNT_BIG(*),'|',"+amountTruth+")"+joined+" GROUP BY e.department_id"));
+    const leftPlan=await replayPlan('left');
+    const leftRows=rowsOf(await execute(leftPlan));
+    const leftTruth=truth("SELECT CONCAT('truth|',e.department_id,'|',COUNT_BIG(*)) FROM dbo.encounters e WHERE NOT EXISTS(SELECT 1 FROM dbo.orders o WHERE o.encounter_id=e.encounter_id) GROUP BY e.department_id");
+    expect(Object.fromEntries(Object.entries(leftRows).map(([label,row])=>[label,{count:row.count,amount:null}]))).toEqual(leftTruth);
+
+    const disclosure=await replayPlan('disclosure');
+    const unmasked=truth("SELECT CONCAT('truth|',e.department_id,' / ',o.order_type,'|',COUNT(DISTINCT e.encounter_id))"+joined+" GROUP BY e.department_id,o.order_type");
+    const cutoff=Number(Object.values(unmasked).sort((a,b)=>Number(a.count)-Number(b.count))[2]!.count)+1;
+    await threshold(cutoff);
+    const released=rowsOf(await execute(disclosure));
+    expect(Object.keys(released).sort()).toEqual(Object.keys(unmasked).sort());
+    expect(Object.fromEntries(Object.entries(released).map(([label,row])=>[label,row.count]))).toEqual(
+      Object.fromEntries(Object.entries(unmasked).map(([label,row])=>[label,Number(row.count)<cutoff?'Suppressed':row.count])));
+
+    // Same executed plan shape with one genuinely bound condition on each source.
+    await threshold(1);
+    const projected=innerPlan.combine[0]!.cross_source_join!;
+    const filtered=await createCrossSourceAnalyticPlan({question:'Apply one filter per source',runId:randomUUID(),
+      sources:[left,right].map(source=>({sourceId:source.connectionId,agentId:source.agentId,groupId:source.sourceGroupId,groupVersion:1})),
+      join:{...projected,filters:[{side:'left',column:'public.encounters.department_id',operator:'gt',value:4},
+        {side:'right',column:'dbo.orders.amount',operator:'gte',value:40}]}});
+    expect(rowsOf(await execute(filtered))).toEqual(truth(
+      "SELECT CONCAT('truth|',e.department_id,'|',COUNT_BIG(*),'|',"+amountTruth+")"+joined+
+        " WHERE e.department_id>4 AND o.amount>=40 GROUP BY e.department_id"));
+
     const replaceRightSecret=async (port:number,version:number)=>{
       const sealed=encryptConnectionSecret({...endpointPairs[1]!.credentials,port});
       await withTenant(pool,tenantId,db=>db.query(
@@ -89,16 +185,16 @@ it.runIf(process.env.CROSS_SOURCE_JOIN_ENABLED==='true')('c5 mixed connector typ
     };
     await withTenant(pool,tenantId,db=>db.query('UPDATE core.tenants SET cross_source_minimum_cell_size=1 WHERE tenant_id=$1',[tenantId]));
     await replaceRightSecret(1,2);
-    const partialPlan=await createCrossSourceAnalyticPlan({
-      question:'Count encounters and report how many have linked charges',runId:randomUUID(),
-      sources:[left,right].map(source=>({sourceId:source.connectionId,agentId:source.agentId,groupId:source.sourceGroupId,groupVersion:1})),
-      join:{...plan.combine[0]!.cross_source_join!,retain_left_count:true},
-    });
+    const partialPlan=await replayPlan('partial');
     await startAnalyticRun(pool,{tenantId,principalId,plan:partialPlan});
     const partialClaim=await claimNextStep(worker,'test-join-worker',35000,tenantId);
     await executeCrossSourceStep(worker,partialClaim!,partialPlan,principalId);
     const partialEvents=await eventsAfter(pool,tenantId,partialPlan.run_id,0);
     expect(partialEvents.at(-1)?.safe_payload).toMatchObject({state:'PARTIAL'});
+    const partialAnswer=await withTenant(pool,tenantId,async db=>(await db.query(
+      'SELECT answer FROM runs.analytic_answers WHERE run_id=$1',[partialPlan.run_id])).rows[0]!.answer);
+    const independent=truth("SELECT CONCAT('truth|left source|',COUNT_BIG(*)) FROM dbo.encounters");
+    expect(Object.fromEntries(Object.entries(rowsOf(partialAnswer)).map(([label,row])=>[label,{count:row.count,amount:null}]))).toEqual(independent);
     expect(partialEvents.find(event=>event.event_type==='step_failed')?.safe_payload).toHaveProperty('source_read_times.left');
     await replaceRightSecret(Number(process.env.SQLSERVER_TESTBED_PORT),3);
     await expect(retryPartialRun(pool,{tenantId,parentRunId:partialPlan.run_id})).rejects.toThrow('cross_source_retry_approval_required');
@@ -113,6 +209,7 @@ it.runIf(process.env.CROSS_SOURCE_JOIN_ENABLED==='true')('c5 mixed connector typ
     const childAnswer=await withTenant(pool,tenantId,async db=>(await db.query(
       'SELECT answer FROM runs.analytic_answers WHERE run_id=$1',[child.runId])).rows[0]!.answer);
     expect(childAnswer.claims[0].statement).toContain('Prior attempt 1, left source read started at');
+    expect(rowsOf(childAnswer)).toEqual(truth("SELECT CONCAT('truth|Total|',COUNT_BIG(*),'|',"+amountTruth+")"+joined));
     expect((await eventsAfter(pool,tenantId,partialPlan.run_id,0)).filter(event=>event.event_type==='run_terminal')).toEqual(
       partialEvents.filter(event=>event.event_type==='run_terminal'));
 

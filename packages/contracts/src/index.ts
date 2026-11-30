@@ -89,6 +89,13 @@ export const CrossSourceEndpointSchema = z.object({
   column: z.string().min(1).max(500),
 }).strict();
 
+export const CrossSourceFilterSchema = z.object({
+  column: z.string().min(1).max(500),
+  operator: z.enum(['eq','neq','gt','gte','lt','lte','is_null','is_not_null']),
+  value: z.union([z.string().max(256),z.number().finite(),z.boolean()]).optional(),
+}).strict().refine(filter => (filter.operator==='is_null'||filter.operator==='is_not_null') === (filter.value===undefined));
+export type CrossSourceFilter = z.infer<typeof CrossSourceFilterSchema>;
+
 export const CrossSourceJoinSchema = z.object({
   version: z.literal(1),
   kind: z.enum(['inner','left']),
@@ -103,6 +110,7 @@ export const CrossSourceJoinSchema = z.object({
   right_group: z.string().min(1).max(500).nullable(),
   right_amount: z.string().min(1).max(500).nullable(),
   retain_left_count: z.boolean().optional(),
+  filters: z.array(CrossSourceFilterSchema.extend({side:z.enum(['left','right'])})).max(8).optional(),
   limits: z.object({
     input_rows: z.number().int().min(1).max(1_250_000),
     input_bytes: z.number().int().min(1).max(192 * 1024 * 1024),
@@ -115,6 +123,12 @@ export const CrossSourceJoinSchema = z.object({
 }).strict().superRefine((join,ctx) => {
   if (join.left.source_id === join.right.source_id || join.left.field_id === join.right.field_id) {
     ctx.addIssue({code:'custom',message:'cross_source_distinct_sources_required'});
+  }
+  for (const filter of join.filters ?? []) {
+    const endpoint=join[filter.side];
+    if (filter.column === endpoint.column || filter.column.slice(0,filter.column.lastIndexOf('.')) !== endpoint.column.slice(0,endpoint.column.lastIndexOf('.'))) {
+      ctx.addIssue({code:'custom',message:'cross_source_filter_unsupported'});
+    }
   }
   if (join.metric === 'unmatched_left' && join.kind !== 'left') ctx.addIssue({code:'custom',message:'unmatched_left_requires_left_join'});
   if (join.metric !== 'right_totals' && join.right_amount !== null) ctx.addIssue({code:'custom',message:'cross_source_unused_amount'});

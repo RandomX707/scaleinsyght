@@ -17,7 +17,7 @@ export const CROSS_SOURCE_HARD_LIMITS: Readonly<CrossSourceLimits> = Object.free
 type Side = 'left' | 'right';
 type JoinReason = WorkerFailure | 'source_query_timeout' | 'source_read_failed' | 'cross_source_input_limit'
   | 'cross_source_invalid_input' | 'cross_source_gateway_required' | 'cross_source_historical_snapshot_unsupported'
-  | 'cross_source_disclosure_required' | 'cross_source_cancelled';
+  | 'cross_source_disclosure_required' | 'cross_source_cancelled' | 'cross_source_filter_unsupported';
 
 export type CrossSourceSource = {
   requiresGateway?: boolean;
@@ -205,6 +205,7 @@ export async function runCrossSourceJoin(input: Request): Promise<Outcome> {
       if (error instanceof JoinFailure) throw new JoinFailure(error.reason, side);
       const failure = error as { code?: string; message?: string } | null;
       const reason = failure?.message === 'cross_source_input_limit' ? 'cross_source_input_limit'
+        : failure?.message === 'cross_source_filter_unsupported' ? 'cross_source_filter_unsupported'
         : failure?.message === 'source_query_timeout' || ['57014', 'ETIMEOUT', 'SOURCE_QUERY_TIMEOUT'].includes(failure?.code ?? '')
           ? 'source_query_timeout' : 'source_read_failed';
       throw new JoinFailure(reason, side);

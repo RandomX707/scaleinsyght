@@ -90,7 +90,7 @@ Prior turns: ${priorTurns.map(turn=>`${turn.role}: ${normalize(turn.content)}`).
     } catch(error) {
       const reason=error instanceof SyntaxError?'invalid_json':error instanceof Error?error.message:'invalid_intent';
       attempts.at(-1)!.error=reason;
-      if(reason==='cross_source_historical_snapshot_unsupported'||reason==='cross_source_filters_unsupported')return {kind:'rejected' as const,reason,attempts};
+      if(reason==='cross_source_historical_snapshot_unsupported'||reason==='cross_source_filter_unsupported'||reason==='cross_source_filter_column_not_allowed')return {kind:'rejected' as const,reason,attempts};
       if(reason.startsWith('grouping_by_a_sensitive_column_is_not_allowed:')) return {kind:'rejected' as const,reason:'analytic_sensitive_column',attempts};
       // Declared columns that are missing, unknown or do not cover the plan: re-asked once with the error, then the
       // question ends as one that cannot be answered yet (decision 65). Nothing runs on an incomplete declaration.

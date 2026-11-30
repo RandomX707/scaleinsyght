@@ -1,4 +1,4 @@
-import { CrossSourceJoinSchema, type CrossSourceJoin } from '@scaleinsyght/contracts';
+import { CrossSourceFilterSchema, CrossSourceJoinSchema, type CrossSourceJoin } from '@scaleinsyght/contracts';
 import type { PlannerCatalog, PlanDeclaration } from './structured-planner.js';
 
 type Endpoint = CrossSourceJoin['left'] & { source_index: number };
@@ -54,6 +54,73 @@ const limits: CrossSourceJoin['limits'] = {
   input_rows:250000,input_bytes:48*1024*1024,groups:250000,intermediate_rows:500000,cells:1000,memory_mib:768,attempt_ms:25000,
 };
 
+const comparisons = new Map([
+  ['=','eq'],['is','eq'],['equals','eq'],['!=','neq'],['<>','neq'],['is not','neq'],
+  ['>','gt'],['>=','gte'],['<','lt'],['<=','lte'],
+]);
+
+// Join requirements in the existing declaration are evaluated by the join operator itself.
+function joinRequirement(condition:string,catalog:PlannerCatalog,candidate:CrossSourceCandidate,request:Record<string,unknown>):boolean {
+  const normalize=(name:string)=>name.toLowerCase().trim().replace(/^the /,'')
+    .split(/[\s_-]+/).map(word=>word.replace(/s$/,'')).join(' ').replace(/ line$/,'');
+  const refersTo=(phrase:string|undefined,endpoint:Endpoint)=>{
+    if(!phrase)return false;
+    const table=endpoint.column.split('.').at(-2)??'';
+    const display=catalog[endpoint.source_index]?.name??'';
+    const displayNoun=display.split(/\s+/).at(-1)??'';
+    return [table,display,displayNoun].filter(Boolean).some(name=>normalize(name)===normalize(phrase));
+  };
+  const [left,right]=[candidate.left,candidate.right];
+  const linked=/^only (.+) linked to (.+)$/i.exec(condition);
+  const matched=/^at least one matching (.+)$/i.exec(condition);
+  const unmatched=/^no matching (.+)$/i.exec(condition);
+  const independent=/^count all (.+) before joining$/i.exec(condition);
+  const sum=/^sum (.+) only for linked (.+)$/i.exec(condition);
+  return (request.kind==='inner' && ((refersTo(linked?.[1],right)&&refersTo(linked?.[2],left))||refersTo(matched?.[1],right)))
+    || (request.kind==='left' && request.metric==='unmatched_left' && refersTo(unmatched?.[1],right))
+    || (request.retain_left_count===true && refersTo(independent?.[1],left))
+    || (request.metric==='right_totals' && request.kind==='inner' && refersTo(sum?.[1],right)&&refersTo(sum?.[2],left));
+}
+
+function filtersFor(declaration:PlanDeclaration, catalog:PlannerCatalog, candidate:CrossSourceCandidate, request:Record<string,unknown>) {
+  const read = new Set(declaration.read_columns);
+  const filters: NonNullable<CrossSourceJoin['filters']> = [];
+  for (const raw of declaration.conditions) {
+    const condition=raw.trim().replace(/\.$/,'');
+    if (joinRequirement(condition,catalog,candidate,request)) continue;
+
+    // Conditions are model-authored prose. Accept a single bound field and scalar comparison, never SQL or a compound expression.
+    const match=/^([\w.]+)\s*(is not null|is null|is not\s+|equals\s+|is\s+|>=|<=|!=|<>|=|>|<)\s*(.*)$/i.exec(condition);
+    if (!match) throw new Error('cross_source_filter_unsupported');
+    const [,column,rawOperator,rawValue]=match;
+    const operatorText=rawOperator!.trim().toLowerCase();
+    const parts=(['left','right'] as const).flatMap(side=>[...read]
+      .filter(path=>path===column || path.split('.').at(-1)===column)
+      .flatMap(path=>{
+        const field=findColumn(catalog,candidate[side],path);
+        return field ? [{side,path,field}] : [];
+      }));
+    const resolved=parts[0];
+    if (parts.length!==1 || !resolved || resolved.field.sensitivity_tags?.length || resolved.path===candidate[resolved.side].column) {
+      throw new Error('cross_source_filter_column_not_allowed');
+    }
+    const text=rawValue!.trim();
+    let value:unknown;
+    if (text.startsWith('"')) {
+      try { value=JSON.parse(text); } catch { throw new Error('cross_source_filter_unsupported'); }
+      if (typeof value!=='string') throw new Error('cross_source_filter_unsupported');
+    } else if (/^-?\d+(?:\.\d+)?$/.test(text)) value=Number(text);
+    else if (/^(?:true|false)$/i.test(text)) value=text.toLowerCase()==='true';
+    else if (/^[\w-]+$/.test(text) && !/^null$/i.test(text)) value=text;
+    else if (text) throw new Error('cross_source_filter_unsupported');
+    const operator=operatorText==='is null'?'is_null':operatorText==='is not null'?'is_not_null':comparisons.get(operatorText);
+    const parsed=CrossSourceFilterSchema.safeParse({column:resolved.path,operator,...(value===undefined?{}:{value})});
+    if (!parsed.success || filters.length===8) throw new Error('cross_source_filter_unsupported');
+    filters.push({...parsed.data,side:resolved.side});
+  }
+  return filters;
+}
+
 export function decodeCrossSourceJoin(raw: unknown, declaration: PlanDeclaration, catalog: PlannerCatalog, candidates: readonly CrossSourceCandidate[]): CrossSourceJoin {
   if (typeof raw!=='object'||raw===null||Array.isArray(raw)) throw new Error('cross_source_invalid_plan');
   const request=raw as Record<string,unknown>;
@@ -62,7 +129,6 @@ export function decodeCrossSourceJoin(raw: unknown, declaration: PlanDeclaration
       fields.some(field=>!Object.hasOwn(request,field)) ||
       (request.retain_left_count!==undefined && typeof request.retain_left_count!=='boolean')) throw new Error('cross_source_invalid_plan');
   if (request.snapshot==='historical') throw new Error('cross_source_historical_snapshot_unsupported');
-  if (declaration.conditions.length) throw new Error('cross_source_filters_unsupported');
   if (request.snapshot!=='current') throw new Error('cross_source_invalid_plan');
   const matching=eligible(catalog,candidates).filter(item=>item.assertion_id===request.assertion_id);
   if (matching.length!==1) throw new Error('cross_source_join_unasserted');
@@ -73,13 +139,14 @@ export function decodeCrossSourceJoin(raw: unknown, declaration: PlanDeclaration
   for (const endpoint of [candidate.left,candidate.right]) {
     if (!read.has(endpoint.column) || exposed.has(endpoint.column)) throw new Error('cross_source_join_key_read_only');
   }
+  const filters=filtersFor(declaration,catalog,candidate,request);
   const projected = new Set<string>();
   for (const [field, endpoint, show] of [
     ['left_group',candidate.left,true],['right_group',candidate.right,true],['right_amount',candidate.right,false],
   ] as const) {
     const path=request[field];
     if (path===null) continue;
-    if (typeof path!=='string'||!read.has(path)||(show&&!exposed.has(path))) throw new Error('cross_source_projection_undeclared');
+    if (typeof path!=='string'||(show&&(!read.has(path)||!exposed.has(path)))) throw new Error('cross_source_projection_undeclared');
     const column=findColumn(catalog,endpoint,path);
     if (!column || column.sensitivity_tags?.length) throw new Error('cross_source_projection_not_allowed');
     if (show) projected.add(path);
@@ -89,10 +156,12 @@ export function decodeCrossSourceJoin(raw: unknown, declaration: PlanDeclaration
     version:1,kind:request.kind,metric:request.metric,left:link(candidate.left),right:link(candidate.right),
     key_type:candidate.key_type,assertion_id:candidate.assertion_id,confidence:candidate.confidence,
     probable:candidate.verification==='unverified',left_group:request.left_group,right_group:request.right_group,
-    right_amount:request.right_amount,retain_left_count:request.retain_left_count===true,limits,
+    right_amount:request.right_amount,retain_left_count:request.retain_left_count===true,...(filters.length?{filters}:{}),limits,
   });
 }
 
 export function describeCrossSourceJoin(join:CrossSourceJoin):string {
-  return `${join.metric}${join.retain_left_count?' and an independent left count':''}, ${join.kind} join on ${join.left.column} and ${join.right.column} using ${join.probable?'a probable':'a verified'} SAME_AS assertion ${join.assertion_id}${join.probable&&join.confidence!==null?` (confidence ${join.confidence})`:''}`;
+  const filters=join.filters?.map(filter=>[filter.column,filter.operator,
+    ...(filter.value===undefined?[]:[JSON.stringify(filter.value)])].join(' ')).join(', ');
+  return `${join.metric}${join.retain_left_count?' and an independent left count':''}, ${join.kind} join on ${join.left.column} and ${join.right.column} using ${join.probable?'a probable':'a verified'} SAME_AS assertion ${join.assertion_id}${join.probable&&join.confidence!==null?` (confidence ${join.confidence})`:''}${filters?'; source filters: '+filters:''}`;
 }

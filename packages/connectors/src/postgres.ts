@@ -302,7 +302,7 @@ export class PostgresConnector implements ReadOnlyConnector {
     const table = this.current.get(input.table);
     if (!table) throw new Error('asset_not_found');
     const columns = new Set((await this.columns(table)).map(column => column.column_name));
-    const statement = compileJoinProjection(input, `${quoteIdentifier(table.schema_name)}.${quoteIdentifier(table.table_name)}`,
+    const {sql,binds} = compileJoinProjection(input, `${quoteIdentifier(table.schema_name)}.${quoteIdentifier(table.table_name)}`,
       columns, table.table_type === 'VIEW' ? 'view' : 'table', scope, 'postgres');
     signal.throwIfAborted();
     const client = await this.pool.connect();
@@ -312,7 +312,7 @@ export class PostgresConnector implements ReadOnlyConnector {
     try {
       signal.throwIfAborted();
       await client.query('BEGIN READ ONLY');
-      await client.query(`DECLARE join_input NO SCROLL CURSOR FOR ${statement}`);
+      await client.query(`DECLARE join_input NO SCROLL CURSOR FOR ${sql}`,binds);
       for (;;) {
         const page = await client.query<JoinedProjectionRow>('FETCH FORWARD 1024 FROM join_input');
         for (const row of page.rows) {
@@ -325,6 +325,9 @@ export class PostgresConnector implements ReadOnlyConnector {
       if (!released) { released = true; client.release(); }
     } catch (error) {
       if (isClientTimeout(error)) throw postgresClientTimeout(error);
+      if (binds.length && ['42883','42804','22P02','22003','22007','22008'].includes(String((error as {code?:string}).code))) {
+        throw new Error('cross_source_filter_unsupported');
+      }
       throw error;
     } finally {
       signal.removeEventListener('abort', discard);

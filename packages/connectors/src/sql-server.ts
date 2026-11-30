@@ -258,14 +258,15 @@ export class SqlServerConnector implements ReadOnlyConnector {
     const object = this.objects.get(input.table);
     if (!object) throw new Error('asset_not_found');
     const columns = new Set((await this.columns(object)).map(column => column.column_name));
-    const statement = compileJoinProjection(input, `${quote(object.schema_name)}.${quote(object.object_name)}`,
+    const {sql,binds} = compileJoinProjection(input, `${quote(object.schema_name)}.${quote(object.object_name)}`,
       columns, object.object_type === 'V' ? 'view' : 'table', scope, 'sql_server');
     const request = (await this.connectedPool()).request();
     signal.throwIfAborted();
+    binds.forEach((value,index)=>request.input('join_p'+(index+1),value));
     const rows = request.toReadableStream({ highWaterMark: 128 });
     const stop = () => { request.cancel(); rows.destroy(); };
     signal.addEventListener('abort', stop, { once: true });
-    const query = withSourceDeadline(request.query(statement), this.timeouts.query, 'source_query_timeout', () => request.cancel())
+    const query = withSourceDeadline(request.query(sql), this.timeouts.query, 'source_query_timeout', () => request.cancel())
       .catch(error => { rows.destroy(error as Error); return error; });
     try {
       for await (const row of rows) {
@@ -275,6 +276,11 @@ export class SqlServerConnector implements ReadOnlyConnector {
       const error = await query;
       signal.throwIfAborted();
       if (error instanceof Error) throw error;
+    } catch (error) {
+      if (binds.length && [206,241,245,8114,8115].includes(Number((error as {number?:number}).number))) {
+        throw new Error('cross_source_filter_unsupported');
+      }
+      throw error;
     } finally {
       signal.removeEventListener('abort', stop);
       stop();

@@ -9,15 +9,40 @@ export type JoinProjection = {
   amountColumn?: string;
   minorUnitScale?: number;
   inputRows: number;
+  filters?: JoinFilter[];
 };
+
+export type JoinFilter = { column: string; operator: 'eq' | 'neq' | 'gt' | 'gte' | 'lt' | 'lte' | 'is_null' | 'is_not_null'; value?: string | number | boolean };
+type Bind = string | number | boolean;
+type Dialect = 'postgres' | 'sql_server' | 'snowflake' | 'databricks';
+
+const operators = { eq: '=', neq: '<>', gt: '>', gte: '>=', lt: '<', lte: '<=' } as const;
+
+function compileFilters(input: JoinProjection, columns: ReadonlySet<string>, scope: ConnectorScope | undefined, dialect: Dialect, quote: (name:string)=>string) {
+  const binds: Bind[] = [];
+  const predicates = (input.filters ?? []).map(({column, operator, value}) => {
+    if (!columns.has(column) || column === input.keyColumn) throw new Error('cross_source_filter_unsupported');
+    if (columnScope(scope,input.table,column)) throw new Error('object_out_of_scope');
+    const name = quote(column);
+    if ((operator === 'is_null' || operator === 'is_not_null') && value === undefined) {
+      return name + (operator === 'is_null' ? ' IS NULL' : ' IS NOT NULL');
+    }
+    if (!Object.hasOwn(operators,operator) || (typeof value !== 'string' && typeof value !== 'boolean' &&
+        !(typeof value === 'number' && Number.isFinite(value)))) throw new Error('cross_source_filter_unsupported');
+    binds.push(value);
+    const marker = dialect === 'postgres' ? '$' + binds.length : dialect === 'sql_server' ? '@join_p' + binds.length : '?';
+    return name + ' ' + operators[operator as keyof typeof operators] + ' ' + marker;
+  });
+  return {where: predicates.length ? ' WHERE ' + predicates.join(' AND ') : '', binds};
+}
 
 export type JoinGroup = { key: string | null; group: string | null; count: number; amountMinor: bigint };
 export type JoinedProjectionRow = { join_key: string | null; dimension: string | null; n: string; amount: string; input_count: string };
 
 export function compileJoinProjection(
   input: JoinProjection, relation: string, columns: ReadonlySet<string>, type: AssetType, scope: ConnectorScope | undefined,
-  dialect: 'postgres' | 'sql_server' | 'snowflake' | 'databricks',
-): string {
+  dialect: Dialect,
+): { sql:string; binds:Bind[] } {
   if (!Number.isSafeInteger(input.inputRows) || input.inputRows < 1 || input.inputRows > 1_250_000
     || !Number.isSafeInteger(input.minorUnitScale ?? 0) || (input.minorUnitScale ?? 0) < 0 || (input.minorUnitScale ?? 0) > 6) {
     throw new Error('cross_source_invalid_input');
@@ -31,9 +56,14 @@ export function compileJoinProjection(
   }
   // A key is permitted only as a dedicated join projection. A caller cannot also release it through a dimension.
   if (input.groupColumn === input.keyColumn || input.amountColumn === input.keyColumn) throw new Error('object_out_of_scope');
-  if (dialect === 'snowflake' || dialect === 'databricks') return warehouseProjection(input, relation, dialect);
+  if (dialect === 'snowflake' || dialect === 'databricks') {
+    const quote = (name: string) => dialect === 'snowflake' ? '"' + name.replaceAll('"','""') + '"' : '`' + name.replaceAll('`','``') + '`';
+    const {where,binds}=compileFilters(input,columns,scope,dialect,quote);
+    return {sql:warehouseProjection(input,relation,dialect,where),binds};
+  }
   const postgres = dialect === 'postgres';
   const quote = (name: string) => postgres ? `"${name.replaceAll('"','""')}"` : `[${name.replaceAll(']',']]')}]`;
+  const {where,binds}=compileFilters(input,columns,scope,dialect,quote);
   const text = postgres ? 'text' : 'nvarchar(max)';
   const dimension = input.groupColumn ? quote(input.groupColumn) : 'NULL';
   // Preserve the exact key bytes through source-side grouping, even under case-insensitive or
@@ -47,14 +77,15 @@ export function compileJoinProjection(
   const top = postgres ? '' : `TOP (${maximum}) `;
   const limit = postgres ? ` LIMIT ${maximum}` : '';
   const count = postgres ? 'COUNT(*)' : 'COUNT_BIG(*)';
-  return `WITH projected AS (
+  const sql = `WITH projected AS (
     SELECT ${top}${binaryGrouping(quote(input.keyColumn))} AS join_key, ${binaryGrouping(dimension)} AS dimension,
-      ${amount} AS minor_amount FROM ${relation}${limit}
+      ${amount} AS minor_amount FROM ${relation}${where}${limit}
   ), grouped AS (
     SELECT join_key, dimension, ${count} AS n, COALESCE(SUM(minor_amount),0) AS amount FROM projected GROUP BY join_key,dimension
   )
   SELECT CAST(join_key AS ${text}) AS join_key, CAST(dimension AS ${text}) AS dimension, CAST(n AS ${text}) AS n, CAST(amount AS ${text}) AS amount,
     CAST(SUM(n) OVER () AS ${text}) AS input_count FROM grouped`;
+  return {sql,binds};
 }
 
 export function projectionGroup(row: JoinedProjectionRow, limit: number): JoinGroup {
@@ -68,7 +99,7 @@ export function projectionGroup(row: JoinedProjectionRow, limit: number): JoinGr
  * cross join with the total rather than a window function, so INSYGHT's SQL guard can parse the statement in both
  * dialects (node-sql-parser 4.18 parses no window function in its Hive dialect). Identifiers come from the catalog.
  */
-function warehouseProjection(input: JoinProjection, relation: string, dialect: 'snowflake' | 'databricks'): string {
+function warehouseProjection(input: JoinProjection, relation: string, dialect: 'snowflake' | 'databricks', where: string): string {
   const snowflake = dialect === 'snowflake';
   const quote = (name: string) => snowflake ? `"${name.replaceAll('"', '""')}"` : `\`${name.replaceAll('`', '``')}\``;
   const text = snowflake ? 'VARCHAR' : 'STRING';
@@ -77,7 +108,7 @@ function warehouseProjection(input: JoinProjection, relation: string, dialect: '
   const factor = 10 ** (input.minorUnitScale ?? 0);
   const amount = input.amountColumn ? `CAST(${quote(input.amountColumn)} * ${factor} AS DECIMAL(38,0))` : 'CAST(0 AS DECIMAL(38,0))';
   const name = (alias: string) => quote(alias);
-  return `WITH projected AS (SELECT ${hex(quote(input.keyColumn))} AS ${name('join_key')}, ${dimension} AS ${name('dimension')}, ${amount} AS ${name('minor_amount')} FROM ${relation} LIMIT ${input.inputRows + 1}), `
+  return `WITH projected AS (SELECT ${hex(quote(input.keyColumn))} AS ${name('join_key')}, ${dimension} AS ${name('dimension')}, ${amount} AS ${name('minor_amount')} FROM ${relation}${where} LIMIT ${input.inputRows + 1}), `
     + `grouped AS (SELECT ${name('join_key')}, ${name('dimension')}, COUNT(*) AS ${name('n')}, COALESCE(SUM(${name('minor_amount')}), 0) AS ${name('amount')} FROM projected GROUP BY ${name('join_key')}, ${name('dimension')}), `
     + `total AS (SELECT SUM(${name('n')}) AS ${name('input_count')} FROM grouped) `
     + `SELECT CAST(g.${name('join_key')} AS ${text}) AS ${name('join_key')}, CAST(g.${name('dimension')} AS ${text}) AS ${name('dimension')}, CAST(g.${name('n')} AS ${text}) AS ${name('n')}, `

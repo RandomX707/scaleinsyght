@@ -1,13 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { finalizeAnalyticRun, validateAnalyticPlan, type StructuredResult } from '@scaleinsyght/analytic';
-import { CrossSourceProjectionSchema, type AnalyticPlan, type CrossSourceJoin } from '@scaleinsyght/contracts';
+import { CrossSourceProjectionSchema, type AnalyticPlan, type CrossSourceFilter, type CrossSourceJoin } from '@scaleinsyght/contracts';
 import { withRunTenant, withTenant, type Pool } from '@scaleinsyght/db';
 import { checkQueryScope, connectorForConnection } from '@scaleinsyght/profiler';
 import { completeStep, failStep, type StepClaim } from '@scaleinsyght/runner';
 
 type Side='left'|'right';
 type Row={key:string|null;group:string|null;count:number;amountMinor:bigint};
-type Reader={readJoinInput(input:{table:string;keyColumn:string;groupColumn?:string;amountColumn?:string;minorUnitScale?:number;inputRows:number},
+type Reader={readJoinInput(input:{table:string;keyColumn:string;groupColumn?:string;amountColumn?:string;minorUnitScale?:number;inputRows:number;filters?:CrossSourceFilter[]},
   signal:AbortSignal,scope?:Awaited<ReturnType<typeof checkQueryScope>>):AsyncIterable<Row>};
 type Limits={inputRows:number;inputBytes:number;groups:number;intermediateRows:number;cells:number;memoryMiB:number;attemptMs:number};
 type Attempt={attempt:number;reads:Partial<Record<Side,string>>};
@@ -65,15 +65,17 @@ export async function executeCrossSourceStep(pool:Pool,claim:StepClaim,plan:Anal
       const [table,keyColumn]=split(projection.key);
       const groupColumn=projection.group?split(projection.group)[1]:undefined;
       const amountColumn=projection.amount?split(projection.amount)[1]:undefined;
+      const filters=(join.filters??[]).filter(filter=>filter.side===side).map(({column,operator,value})=>
+        ({column:split(column)[1],operator,...(value===undefined?{}:{value})}));
       const scope=await checkQueryScope(pool,claim.tenantId,endpoint.source_id,[table],
-        new Set([groupColumn,amountColumn].filter((field):field is string=>field!==undefined)),new Set([keyColumn]));
+        new Set([groupColumn,amountColumn,...filters.map(filter=>filter.column)].filter((field):field is string=>field!==undefined)),new Set([keyColumn]));
       const connector=await connectorForConnection(pool,claim.tenantId,endpoint.source_id,undefined,'analytic');
       try {
         if(!['postgres','sql_server'].includes(connector.type)||!('readJoinInput' in connector))throw new Error('cross_source_connector_unsupported');
         const reader=connector as typeof connector & Reader;
         await connector.discover({mode:'profile',...(scope?{scope}:{})});
         signal.throwIfAborted();
-        yield* reader.readJoinInput({table,keyColumn,inputRows:bounds.inputRows,...(groupColumn?{groupColumn}:{}),...(amountColumn?{amountColumn,minorUnitScale:2}:{})},signal,scope);
+        yield* reader.readJoinInput({table,keyColumn,inputRows:bounds.inputRows,filters,...(groupColumn?{groupColumn}:{}),...(amountColumn?{amountColumn,minorUnitScale:2}:{})},signal,scope);
       } finally { await connector.close?.(); }
     },
   });

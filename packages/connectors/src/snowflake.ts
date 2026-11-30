@@ -621,11 +621,11 @@ export class SnowflakeConnector implements ReadOnlyConnector {
     const table = this.tables.get(input.table);
     if (!table) throw new Error('asset_not_found');
     const columns = new Set((this.columnsByTable.get(input.table) ?? []).map((column) => column.name));
-    const sql = compileJoinProjection(input, this.fullName(table), columns, table.type, scope, 'snowflake');
+    const {sql,binds} = compileJoinProjection(input, this.fullName(table), columns, table.type, scope, 'snowflake');
     const stop = () => { const opening = this.session; this.session = null; if (opening) void opening.then((session) => session.destroy(() => undefined), () => undefined); };
     signal.addEventListener('abort', stop, { once: true });
     try {
-      const rows = await this.run({ sql, allow: this.allow(table), data: true });
+      const rows = await this.run({ sql, binds, allow: this.allow(table), data: true });
       for (const row of rows) { signal.throwIfAborted(); yield projectionGroup(decodeHexProjection(row), input.inputRows); }
     } finally { signal.removeEventListener('abort', stop); }
   }
