@@ -52,7 +52,7 @@ export function describeChanges(baseline: Controls, draft: Controls): string[] {
   return out;
 }
 
-export function ConnectorControls({connectionId,connectorType,request}:{connectionId:string;connectorType?:string|undefined;request:Request}) {
+export function ConnectorControls({connectionId,connectorType,writeCapableLogin=false,request}:{connectionId:string;connectorType?:string|undefined;writeCapableLogin?:boolean;request:Request}) {
   const [baseline,setBaseline]=useState<Controls|null>(null);
   const [draft,setDraft]=useState<Controls|null>(null);
   const [open,setOpen]=useState<Record<string,boolean>>({});
@@ -104,6 +104,7 @@ export function ConnectorControls({connectionId,connectorType,request}:{connecti
     </div>
     <p className="control-boundary"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7z"/></svg>
       <span>The connector’s read-only login is the real access boundary. These controls can only narrow it, never widen it: anything the login cannot see stays out whatever you choose here.</span></p>
+    {writeCapableLogin&&<p className="control-boundary control-boundary--warn"><Badge tone="warn">Write-capable login</Badge><span>This login can create or change objects. It was connected anyway: Scale Insyght only reads, and every statement goes through the SQL guard, but a read-only login is safer.</span></p>}
     {connectorType==='snowflake'&&<p className="control-boundary"><span>Profiling runs on your Snowflake warehouse and uses its credits. A nightly run never resumes a suspended warehouse unless you allow it below.</span></p>}
     {connectorType==='databricks'&&<p className="control-boundary"><span>Profiling runs on your Databricks SQL warehouse and uses its compute. A nightly run never starts a stopped warehouse unless you allow it below.</span></p>}
     {changes.length>0&&<div className="control-diff" role="region" aria-label="Unsaved changes"><div><strong>{changes.length} unsaved {changes.length===1?'change':'changes'}</strong><p>{changes.join(' · ')}</p></div><div className="control-actions">

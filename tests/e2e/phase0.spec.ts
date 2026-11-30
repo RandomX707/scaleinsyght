@@ -107,6 +107,49 @@ test('phase1_connector_add_offers_databricks_with_a_token_or_oauth_client',async
  expect(refused).toEqual({status:400,body:{error:'databricks_credentials_invalid'}});
 });
 
+test('connector_test_gives_a_specific_reason_and_a_write_capable_login_needs_connect_anyway',async({page})=>{
+ // Decision 75. The API's answers are stubbed here (no Snowflake account is reached); the connector and API behaviour
+ // behind them is proved with faked drivers in tests/contracts/c2_connection_test_failures_are_specific and
+ // c2_write_capable_login_needs_connect_anyway.
+ await signIn(page,'phase1-profile@synthetic.example');
+ const id='00000000-0000-4000-8000-000000000075';
+ let test:{status:number;body:unknown}={status:400,body:{error:'snowflake_password_sign_in_refused',step:'connecting'}};
+ let activated:unknown=null;
+ await page.route('**/api/connections',async(route)=>{if(route.request().method()==='POST')await route.fulfill({status:201,json:{connectionId:id,status:'draft',connectorType:'snowflake',sourceName:'Harbor cloud'}});else await route.fallback();});
+ await page.route(`**/api/connections/${id}/test`,route=>route.fulfill({status:test.status,json:test.body}));
+ await page.route(`**/api/connections/${id}/activate`,async(route)=>{activated=route.request().postDataJSON();await route.fulfill({status:409,json:{error:'connection_write_capable_unconfirmed'}});});
+ await page.getByRole('link',{name:/Connectors/}).click();
+ await page.locator('.page-heading').getByRole('button',{name:/Add connector/}).click();
+ await page.getByLabel('Source type').selectOption('snowflake');
+ // Cancel is a secondary button, not filled like Test connection.
+ const fill=(name:string)=>page.locator('.ui-modal').getByRole('button',{name,exact:true}).evaluate(element=>getComputedStyle(element).backgroundColor);
+ expect(await fill('Test connection')).toBe('rgb(90, 103, 216)');
+ expect(await fill('Cancel')).toBe('rgb(255, 255, 255)');
+ await page.getByLabel('Connection name').fill('Harbor cloud');
+ for(const [label,value] of [['Account','riverside-analytics'],['Warehouse','ANALYTICS_WH'],['Database','HARBOR'],['Role (optional)','ACCOUNTADMIN'],['Username','svc_reader']] as const)await page.getByLabel(label,{exact:true}).fill(value);
+ await page.getByLabel('Authentication').selectOption('password');
+ await page.getByLabel('Password',{exact:true}).fill('not-a-real-password');
+ await page.getByRole('button',{name:'Test connection'}).click();
+ await expect(page.getByRole('alert')).toHaveText(/Snowflake refused the password sign-in\..*use key pair authentication instead\./);
+ await expect(page.getByText('Something went wrong',{exact:false})).toHaveCount(0);
+ // An administrative role: a warning with "Connect anyway", never a refusal.
+ test={status:200,body:{ok:true,capabilities:['discover','profile'],readOnly:false,writeAccess:{reason:'administrative_role'}}};
+ await page.getByRole('button',{name:'Test connection'}).click();
+ await expect(page.getByRole('heading',{name:'This login can create or change objects'})).toBeVisible();
+ await expect(page.getByText('This role can create or change objects. Scale Insyght only reads, and every statement goes through the SQL guard, but a read-only role is safer.',{exact:true})).toBeVisible();
+ await expect(page.getByText('The role is an administrative role.',{exact:false})).toBeVisible();
+ expect(await fill('Cancel')).toBe('rgb(255, 255, 255)');
+ await page.getByRole('button',{name:'Connect anyway'}).click();
+ await page.getByRole('button',{name:'Start profiling'}).click();
+ await expect.poll(()=>activated).toEqual({scope:[],connectAnyway:true});
+ await page.keyboard.press('Escape');
+ // The connector card shows the choice.
+ await page.route('**/api/connections',async(route)=>{if(route.request().method()!=='GET')return route.fallback();const response=await route.fetch();const body=await response.json() as {connections:Array<Record<string,unknown>>};
+  await route.fulfill({response,json:{...body,connections:[{connectionId:id,connectorType:'snowflake',status:'active',displayName:'Harbor cloud',agentId:'00000000-0000-4000-8000-000000000076',lastJobState:'COMPLETED',lastJobAt:new Date().toISOString(),writeCapableLogin:'administrative_role'},...body.connections]}});});
+ await page.reload();
+ await expect(page.locator('.connector-card-status').getByText('Write-capable login',{exact:true}).first()).toBeVisible();
+});
+
 test('empty_home_never_starts_an_answer_or_returns_fixture_data',async({page})=>{
  await signIn(page,'phase1-search@synthetic.example');
  await expect(page.getByRole('heading',{name:'Connect a source to get started'})).toBeVisible();

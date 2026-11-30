@@ -105,12 +105,15 @@ export interface ConnectorScope {
   knownObjects?: ReadonlySet<string>;
 }
 
+export { connectionTestFailure, isConnectionTestFailure, type WriteAccessReason, type ConnectionTestResult, type ConnectionTestStep, type ConnectionTestFailure } from './test-result.js';
+import type { ConnectionTestResult } from './test-result.js';
+
 export interface ReadOnlyConnector {
   readonly id: string;
   readonly type: SourceConnectorType;
   readonly name: string;
   readonly modelRequests: number;
-  test(): Promise<{ ok: true; capabilities: ['discover', 'profile']; readOnly: true }>;
+  test(): Promise<ConnectionTestResult>;
   /** `known`: signatures stored by earlier runs (K11), so a nightly run skips unchanged tables whichever worker runs it. */
   discover(input: { mode: 'profile' | 'nightly'; scope?: ConnectorScope; known?: ReadonlyMap<string, string> }): Promise<DiscoveryResult>;
   profile(assetKey: string, scope?: ConnectorScope, mode?: 'profile' | 'nightly'): Promise<ObjectProfile>;

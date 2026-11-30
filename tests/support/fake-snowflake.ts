@@ -8,14 +8,14 @@ import type { SnowflakeSdk } from '@scaleinsyght/connectors';
 export type Recorded = { options: Record<string, unknown> | null; statements: Array<{ sqlText: string; binds?: unknown[] }>; destroyed: number; cancelled: number; connections: number };
 export type Answer = Array<Record<string, unknown>> | { error: unknown } | 'hang';
 
-export function fakeSnowflake(handler: (sql: string, binds?: unknown[]) => Answer, behavior: { connectError?: unknown } = {}): SnowflakeSdk & { record: Recorded } {
+export function fakeSnowflake(handler: (sql: string, binds?: unknown[]) => Answer, behavior: { connectError?: unknown; connectHang?: boolean } = {}): SnowflakeSdk & { record: Recorded } {
   const record: Recorded = { options: null, statements: [], destroyed: 0, cancelled: 0, connections: 0 };
   return {
     record,
     createConnection(options) {
       record.options = options; record.connections += 1;
       return {
-        connect(callback) { setImmediate(() => (behavior.connectError ? callback(behavior.connectError) : callback(null, this))); },
+        connect(callback) { if (behavior.connectHang) return; setImmediate(() => (behavior.connectError ? callback(behavior.connectError) : callback(null, this))); },
         destroy(callback) { record.destroyed += 1; callback(); },
         execute({ sqlText, binds, complete }) {
           record.statements.push({ sqlText, ...(binds ? { binds } : {}) });
@@ -57,6 +57,7 @@ export function catalogHandler(overrides: Array<[RegExp, Answer]> = []) {
     if (/^SHOW WAREHOUSES/.test(sql)) return [{ name: 'ANALYTICS_WH', state: 'STARTED' }];
     if (/^SHOW IMPORTED KEYS/.test(sql)) return [{ fk_schema_name: 'SALES', fk_table_name: 'ORDERS', fk_column_name: 'CUSTOMER_ID', pk_schema_name: 'SALES', pk_table_name: 'CUSTOMERS', pk_column_name: 'CUSTOMER_ID' }];
     if (/FROM INFORMATION_SCHEMA\.ENABLED_ROLES$/.test(sql)) return [{ ROLE_NAME: 'READER' }, { ROLE_NAME: 'PUBLIC' }];
+    if (/CURRENT_WAREHOUSE\(\)/.test(sql)) return [{ WAREHOUSE_NAME: 'ANALYTICS_WH', DATABASE_NAME: 'HARBOR' }];
     if (/CURRENT_ROLE\(\)/.test(sql)) return [{ ROLE_NAME: 'READER' }];
     if (/INFORMATION_SCHEMA\.(OBJECT|TABLE)_PRIVILEGES/.test(sql)) return [{ N: 0 }];
     if (/FROM INFORMATION_SCHEMA\.TABLES LIMIT 1$/.test(sql)) return [{ TABLE_NAME: 'ORDERS' }];

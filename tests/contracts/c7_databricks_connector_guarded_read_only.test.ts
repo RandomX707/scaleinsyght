@@ -6,7 +6,7 @@ import { CATALOG, EMAILS, catalogHandler, fakeDatabricks, fakeWarehouseApi, type
 /**
  * Decision 73 and non-negotiable 3, contracts 6 and 7, for the Databricks connector against a faked driver: every
  * statement it sends either passes INSYGHT's SQL guard or is one of the pinned metadata commands; it has no write path; a
- * principal that can write, create or own is refused; tagged columns get no statistics and samples never leave the
+ * principal that can write, create or own is reported as a warning to accept (decision 75); tagged columns get no statistics and samples never leave the
  * connector; K11 skips unchanged tables; a stopped warehouse is never started by a nightly run unless Controls allows it;
  * a starting warehouse is waited for; a timeout cancels the operation and marks the object.
  */
@@ -90,10 +90,12 @@ describe('Databricks connector (decision 73)', () => {
     expect(sdk.record.statements.map((item) => item.sql).join('\n')).not.toMatch(/secret|DROP/);
   });
 
-  it('c7_databricks_test_refuses_principals_that_can_write_create_or_own', async () => {
-    for (const view of ['catalog_privileges', 'schema_privileges', 'table_privileges', 'catalogs', 'schemata', 'tables']) {
+  it('c7_databricks_test_warns_about_principals_that_can_write_create_or_own', async () => {
+    // Decision 75: a warning the person accepts ("Connect anyway"), never a refusal; the guard applies either way.
+    for (const [view, reason] of [['catalog_privileges', 'write_privileges'], ['schema_privileges', 'write_privileges'], ['table_privileges', 'write_privileges'], ['catalogs', 'owns_objects'], ['schemata', 'owns_objects'], ['tables', 'owns_objects']]) {
       const sdk = fakeDatabricks(catalogHandler([[new RegExp(`^SELECT COUNT\\(\\*\\) AS n FROM information_schema\\.${view} `), [{ n: 1 }]]]));
-      await expect(base(sdk).test(), view).rejects.toThrow('databricks_connector_role_not_read_only');
+      await expect(base(sdk).test(), view).resolves.toEqual({ ok: true, capabilities: ['discover', 'profile'], readOnly: false, writeAccess: { reason } });
+      assertGuarded(sdk.record.statements);
     }
     const sdk = fakeDatabricks(catalogHandler());
     await expect(base(sdk).test()).resolves.toEqual({ ok: true, capabilities: ['discover', 'profile'], readOnly: true });
@@ -122,8 +124,8 @@ describe('Databricks connector (decision 73)', () => {
     expect(discovery.objects.map((item) => [item.qualifiedName, item.type])).toEqual([['sales.orders', 'table'], ['sales.orders_by_region', 'view']]);
     expect(await connector.structuralReferences()).toEqual([]);
     expect(reader.record.statements.some((item) => /information_schema/i.test(item.sql))).toBe(false);
-    // The principal belongs to a group that may modify: refused. Grants that cannot be read: fail closed.
-    await expect(base(hive([[/^SELECT is_member\(\?\) AS member$/, [{ member: true }]]]), { catalog: 'hive_metastore' }).test()).rejects.toThrow('databricks_connector_role_not_read_only');
+    // The principal belongs to a group that may modify: a warning (decision 75). Grants that cannot be read: fail closed.
+    await expect(base(hive([[/^SELECT is_member\(\?\) AS member$/, [{ member: true }]]]), { catalog: 'hive_metastore' }).test()).resolves.toMatchObject({ readOnly: false, writeAccess: { reason: 'write_privileges' } });
     await expect(base(hive([[/^SHOW GRANTS ON SCHEMA/, { error: Object.assign(new Error('Table access control is not enabled'), { sqlState: '0A000' }) }]]), { catalog: 'hive_metastore' }).test()).rejects.toThrow('databricks_read_only_unverifiable');
   });
 

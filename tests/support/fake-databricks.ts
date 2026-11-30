@@ -11,13 +11,14 @@ export type Recorded = {
 };
 export type Answer = Array<Record<string, unknown>> | { error: unknown } | 'hang';
 
-export function fakeDatabricks(handler: (sql: string, options: Record<string, unknown>) => Answer, behavior: { connectError?: unknown } = {}): DatabricksSdk & { record: Recorded } {
+export function fakeDatabricks(handler: (sql: string, options: Record<string, unknown>) => Answer, behavior: { connectError?: unknown; connectHang?: boolean; sessionError?: unknown } = {}): DatabricksSdk & { record: Recorded } {
   const record: Recorded = { clientOptions: [], connectOptions: [], sessionOptions: [], statements: [], clients: 0, closedClients: 0, closedSessions: 0, cancelled: 0 };
   class DBSQLClient {
     constructor(options?: Record<string, unknown>) { record.clients += 1; record.clientOptions.push(options ?? {}); }
-    async connect(options: Record<string, unknown>) { record.connectOptions.push(options); if (behavior.connectError) throw behavior.connectError; return this; }
+    async connect(options: Record<string, unknown>) { record.connectOptions.push(options); if (behavior.connectHang) await new Promise(() => undefined); if (behavior.connectError) throw behavior.connectError; return this; }
     async openSession(options?: Record<string, unknown>) {
       record.sessionOptions.push(options);
+      if (behavior.sessionError) throw behavior.sessionError;
       return {
         async executeStatement(sql: string, options: Record<string, unknown> = {}) {
           record.statements.push({ sql, options });

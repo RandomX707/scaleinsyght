@@ -17,6 +17,8 @@ export interface ActivateConnectionInput {
   connectionId?: string;
   sourceRef?: string;
   scope?: Array<{ qualifiedName: string; objectType: string; scopeMode: 'profile' | 'list_only' | 'exclude' }>;
+  /** Decision 75: the login is not read-only and the activating person chose "Connect anyway". */
+  writeCapable?: { reason: 'administrative_role' | 'write_privileges' | 'owns_objects' };
 }
 
 export interface ActivatedConnection {
@@ -74,9 +76,11 @@ export async function activateConnection(
     );
     if (input.connectionId) {
       const activated = await client.query(
-        `UPDATE registry.connections SET status='active',connector_agent_id=$3,source_group_id=$4,source_group_version=1
+        `UPDATE registry.connections SET status='active',connector_agent_id=$3,source_group_id=$4,source_group_version=1,
+           write_capable_reason=$5,write_capable_accepted_by=CASE WHEN $5::text IS NULL THEN NULL ELSE $6::uuid END,
+           write_capable_accepted_at=CASE WHEN $5::text IS NULL THEN NULL ELSE now() END
          WHERE tenant_id=$1 AND connection_id=$2 AND status='draft'`,
-        [input.tenantId, connectionId, agentId, sourceGroupId],
+        [input.tenantId, connectionId, agentId, sourceGroupId, input.writeCapable?.reason ?? null, input.principalId],
       );
       if (!activated.rowCount) throw new Error('connection_draft_invalid');
     } else {
@@ -106,7 +110,7 @@ export async function activateConnection(
     await client.query(
       `INSERT INTO registry.events (tenant_id, event_type, agent_id, connection_id, safe_payload)
        VALUES ($1, 'agent_created', $2, $3, $4::jsonb)`,
-      [input.tenantId, agentId, connectionId, JSON.stringify({ connector_type: input.connectorType })],
+      [input.tenantId, agentId, connectionId, JSON.stringify({ connector_type: input.connectorType, ...(input.writeCapable ? { write_capable_login: input.writeCapable.reason } : {}) })],
     );
     await client.query(
       `INSERT INTO core.activity_events (tenant_id, event_type, principal_id, connector_id, connector_type)

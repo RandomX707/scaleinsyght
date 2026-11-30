@@ -61,10 +61,11 @@ describe('Databricks credentials and sessions (ported)', () => {
 
   it('databricks_a_failed_connection_is_reduced_to_a_code_without_host_path_or_token', async () => {
     const sdk = fakeDatabricks(catalogHandler(), { connectError: sdkError('Unauthorized: invalid access token dapi000000000000000000000000 for https://adb.example.net/sql/1.0/warehouses/wh1', { statusCode: 401 }) });
-    await expect(createDatabricksConnector({ ...credential, sdk }).test()).rejects.toSatisfy((error: Error) => error.message === 'source_login_failed');
+    // Decision 75: the specific reason, and a log cause without the host, the HTTP path or the token.
+    await expect(createDatabricksConnector({ ...credential, sdk }).test()).rejects.toSatisfy((error: Error & { logReason?: string }) => error.message === 'databricks_client_refused' && !/oauth-secret|dapi0|adb\.example|warehouses\/wh1/.test(`${error.message} ${error.logReason}`));
     expect(sdk.record.closedClients).toBe(1);
     const unreachable = fakeDatabricks(catalogHandler(), { connectError: Object.assign(new Error('getaddrinfo ENOTFOUND adb.example.net'), { code: 'ENOTFOUND' }) });
-    await expect(createDatabricksConnector({ ...credential, sdk: unreachable }).test()).rejects.toThrow('source_unreachable');
+    await expect(createDatabricksConnector({ ...credential, sdk: unreachable }).test()).rejects.toThrow('databricks_host_not_found');
   });
 });
 

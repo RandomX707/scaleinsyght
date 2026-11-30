@@ -24,7 +24,7 @@
  * Decision-13 security and licence review (30 Nov 2026)
  *   - Module: first-party INSYGHT code. No secret is logged or returned; errors are reduced to codes and sanitized
  *     reasons. No write path exists: the guard allows SELECT only, and the only other statements are the metadata
- *     commands in UNGUARDED_STATEMENTS, pinned by a contract test. test() refuses a principal that owns, or holds a write
+ *     commands in UNGUARDED_STATEMENTS, pinned by a contract test. test() warns (decision 75) about a principal that owns, or holds a write
  *     or create privilege on, the catalog, its schemas or its tables, as far as Unity Catalog's INFORMATION_SCHEMA shows
  *     them; on hive_metastore it reads SHOW GRANTS per schema and fails closed when grants cannot be read (table access
  *     control off means every user can write). No action credential is ever loaded (non-negotiable 3).
@@ -48,6 +48,7 @@ import { CATALOG_ROW_LIMIT, sourceTimeouts, withSourceDeadline, type SourceTimeo
 import { databricksIdSampleCondition, inIdSample } from './id-sample.js';
 import { compileJoinProjection, decodeHexProjection, projectionGroup, type JoinProjection } from './join-source.js';
 import { DEFAULT_SAMPLING, SENSITIVITY_MIN_VALUES, SENSITIVITY_VALUES, type SamplingLimits, catalogEstimate, samplePercent } from './sampling.js';
+import { connectionTestFailure, type ConnectionTestFailure, type ConnectionTestResult, type ConnectionTestStep, type WriteAccessReason } from './test-result.js';
 import { UNMEASURED, type ColumnStatistics, type ConnectorScope, type DiscoveredObject, type DiscoveryResult, type ObjectOrigin, type ObjectProfile, type ReadOnlyConnector, type Routine } from './index.js';
 
 /** The parts of @databricks/sql this connector uses. */
@@ -162,21 +163,52 @@ export function classifyQueryError(error: unknown, timeoutMs: number, credential
   return typedError('databricks_query_failed', `Databricks could not run the query: ${reason}`, { kind, reason, retryable: true });
 }
 
-/** Profiling and discovery speak in the platform's source codes (bug 6): a code, never a driver message. */
+/** Profiling and discovery speak in the platform's source codes (bug 6): a code, never a driver message. The driver's
+ *  error stays on `cause` (never serialized) so a connection test can say exactly what went wrong. */
 function sourceError(error: unknown): Error {
   const failure = error as { message?: unknown; code?: unknown; statusCode?: unknown } | null;
   const message = String(failure?.message ?? '');
   const code = String(failure?.code ?? '');
   const state = sqlState(error);
+  const typed = (value: string, name = value) => Object.defineProperty(typedError(name, value), 'cause', { value: error, enumerable: false });
   if (/^(source_|databricks_)[a-z_]+$/.test(message)) return error as Error;
-  if (message === 'statement timeout') return typedError('SOURCE_QUERY_TIMEOUT', 'source_query_timeout');
-  if (isWarehouseStarting(error)) return typedError('databricks_warehouse_starting', 'source_warehouse_starting');
-  if (state === '42501' || /PERMISSION_DENIED|INSUFFICIENT_PERMISSIONS/i.test(message)) return typedError('source_permission_denied', 'source_permission_denied');
-  if (state === '42P01' || /TABLE_OR_VIEW_NOT_FOUND|SCHEMA_NOT_FOUND/i.test(message)) return typedError('source_object_missing', 'source_object_missing');
-  if (isStatementError(error)) return typedError('source_object_unreadable', 'source_object_unreadable');
-  if (/\b(401|403)\b|unauthori[sz]ed|invalid access token|invalid_client|forbidden/i.test(`${message} ${String(failure?.statusCode ?? '')}`)) return typedError('source_login_failed', 'source_login_failed');
-  if (['ENOTFOUND', 'ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH', 'ETIMEDOUT', 'ECONNRESET', 'EAI_AGAIN'].includes(code) || message === 'connect timeout') return typedError('source_unreachable', 'source_unreachable');
-  return typedError('source_unreachable', 'source_unreachable');
+  if (message === 'statement timeout') return typed('source_query_timeout', 'SOURCE_QUERY_TIMEOUT');
+  if (isWarehouseStarting(error)) return typed('source_warehouse_starting', 'databricks_warehouse_starting');
+  if (state === '42501' || /PERMISSION_DENIED|INSUFFICIENT_PERMISSIONS/i.test(message)) return typed('source_permission_denied');
+  if (state === '42P01' || /TABLE_OR_VIEW_NOT_FOUND|SCHEMA_NOT_FOUND/i.test(message)) return typed('source_object_missing');
+  if (isStatementError(error)) return typed('source_object_unreadable');
+  if (/\b(401|403)\b|unauthori[sz]ed|invalid access token|invalid_client|forbidden/i.test(`${message} ${String(failure?.statusCode ?? '')}`)) return typed('source_login_failed');
+  if (['ENOTFOUND', 'ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH', 'ETIMEDOUT', 'ECONNRESET', 'EAI_AGAIN'].includes(code) || message === 'connect timeout') return typed('source_unreachable');
+  return typed('source_unreachable');
+}
+
+/**
+ * A connection test failure in plain terms (decision 75): one specific reason, or the step that failed with its sanitized
+ * cause for the server log. Shapes from @databricks/sql 2.4.0: HTTP failures are THTTPException with `statusCode` (401 and
+ * 403: the token or OAuth client was refused; 404: no SQL warehouse at the HTTP path); network failures carry the Node
+ * code (ENOTFOUND: no such workspace host); a missing or unusable catalog fails openSession with NO_SUCH_CATALOG or
+ * CATALOG_NOT_FOUND.
+ */
+export function classifyTestFailure(error: unknown, step: ConnectionTestStep, credential: Pick<DatabricksCredential, 'host' | 'httpPath' | 'authMethod'> & Partial<Pick<DatabricksCredential, 'token' | 'clientId' | 'clientSecret'>>): ConnectionTestFailure {
+  const outer = error as { message?: unknown; code?: unknown; cause?: unknown } | null;
+  const raw = (outer?.cause && /^(source_|SOURCE_)/.test(String(outer.code ?? outer.message ?? '')) ? outer.cause : error) as
+    { message?: unknown; code?: unknown; errno?: unknown; statusCode?: unknown; response?: { displayMessage?: unknown } } | null;
+  const message = String(raw?.message ?? '');
+  const code = String(raw?.code ?? raw?.errno ?? '');
+  const status = Number(raw?.statusCode ?? 0);
+  let logReason = sanitizeReason(`${code ? `${code} ` : ''}${status ? `HTTP ${status} ` : ''}${String(raw?.response?.displayMessage ?? message)}`, credential);
+  for (const secret of [credential.token, credential.clientSecret, credential.clientId]) if (secret) logReason = logReason.split(secret).join('[redacted]');
+  const fail = (value: string) => connectionTestFailure(value, step, logReason);
+  if (/^databricks_(credentials_invalid|query_denied|read_only_unverifiable|catalog_not_found)$/.test(message)) return fail(message);
+  if (/^databricks_(credentials_invalid|query_denied)$/.test(code)) return fail(code);
+  if (message === 'source_warehouse_starting' || code === 'databricks_warehouse_starting') return fail('source_warehouse_starting');
+  if (message === 'connect timeout' || message === 'statement timeout' || ['ETIMEDOUT', 'ESOCKETTIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT'].includes(code)) return fail('source_timeout');
+  if (code === 'ENOTFOUND' || /getaddrinfo ENOTFOUND/.test(message)) return fail('databricks_host_not_found');
+  if (status === 401 || status === 403 || /\b(401|403)\b|unauthori[sz]ed|invalid access token|invalid_client|forbidden/i.test(message)) return fail(credential.authMethod === 'oauth_m2m' ? 'databricks_client_refused' : 'databricks_token_refused');
+  if (status === 404 || /RESOURCE_DOES_NOT_EXIST|warehouse.{0,60}(not found|does not exist)/i.test(message)) return fail('databricks_warehouse_not_found');
+  if (/NO_SUCH_CATALOG|CATALOG_NOT_FOUND|catalog .{0,80}(not found|does not exist)/i.test(message)) return fail('databricks_catalog_not_found');
+  if (['ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH', 'ECONNRESET', 'EAI_AGAIN', 'EPIPE'].includes(code) || /ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|ECONNRESET/.test(message)) return fail('source_unreachable');
+  return fail(`connection_test_failed_${step}`);
 }
 
 /** Checks a credential before it is stored. Returns an error code, or null when it is usable. */
@@ -330,29 +362,42 @@ export class DatabricksConnector implements ReadOnlyConnector {
     return schemas.length ? { clause: ` AND lower(${column}) IN (${schemas.map(() => '?').join(', ')})`, binds: schemas.map((schema) => schema.toLowerCase()) } : { clause: '', binds: [] };
   }
 
-  async test(): Promise<{ ok: true; capabilities: ['discover', 'profile']; readOnly: true }> {
-    const who = (await this.run({ sql: 'SELECT current_user() AS user_name, current_catalog() AS catalog_name', allow: [], data: false }))[0];
-    if (String(who?.catalog_name ?? '').toLowerCase() !== this.credential.catalog.toLowerCase()) throw new Error('databricks_catalog_not_found');
-    if (this.hive) await this.testHiveGrants(String(who?.user_name ?? ''));
-    else {
+  /**
+   * Connecting (session on the catalog), then the principal's privileges and ownership, then one catalog read. Write or
+   * ownership access is a warning the person can accept (decision 75), never a refusal; the guard applies either way.
+   * Each failure is classified by step (classifyTestFailure).
+   */
+  async test(): Promise<ConnectionTestResult> {
+    const step = async <T>(name: ConnectionTestStep, work: () => Promise<T>): Promise<T> => {
+      try { return await work(); } catch (error) { throw classifyTestFailure(error, name, this.credential); }
+    };
+    const who = await step('connecting', async () => (await this.run({ sql: 'SELECT current_user() AS user_name, current_catalog() AS catalog_name', allow: [], data: false }))[0]);
+    if (String(who?.catalog_name ?? '').toLowerCase() !== this.credential.catalog.toLowerCase()) throw connectionTestFailure('databricks_catalog_not_found', 'connecting', 'the session opened on a different catalog');
+    const reason = await step('checking_role', async (): Promise<WriteAccessReason | null> => {
+      if (this.hive) return await this.hiveGrantsAllowChanges(String(who?.user_name ?? '')) ? 'write_privileges' : null;
       const list = WRITE_PRIVILEGES.map(() => '?').join(', ');
       const principal = (column: string) => `(${column} = current_user() OR is_account_group_member(${column}))`;
       const schemas = this.schemaFilter('schema_name'); const tableSchemas = this.schemaFilter('table_schema');
-      const checks: Statement[] = [
+      const privileges: Statement[] = [
         { sql: `SELECT COUNT(*) AS n FROM information_schema.catalog_privileges WHERE privilege_type IN (${list}) AND ${principal('grantee')}`, binds: WRITE_PRIVILEGES, allow: ['information_schema.catalog_privileges'], data: false },
         { sql: `SELECT COUNT(*) AS n FROM information_schema.schema_privileges WHERE privilege_type IN (${list}) AND ${principal('grantee')}${schemas.clause}`, binds: [...WRITE_PRIVILEGES, ...schemas.binds], allow: ['information_schema.schema_privileges'], data: false },
         { sql: `SELECT COUNT(*) AS n FROM information_schema.table_privileges WHERE privilege_type IN (${list}) AND ${principal('grantee')}${tableSchemas.clause}`, binds: [...WRITE_PRIVILEGES, ...tableSchemas.binds], allow: ['information_schema.table_privileges'], data: false },
+      ];
+      const ownership: Statement[] = [
         { sql: `SELECT COUNT(*) AS n FROM information_schema.catalogs WHERE ${principal('catalog_owner')}`, allow: ['information_schema.catalogs'], data: false },
         { sql: `SELECT COUNT(*) AS n FROM information_schema.schemata WHERE ${principal('schema_owner')}${schemas.clause}`, binds: schemas.binds, allow: ['information_schema.schemata'], data: false },
         { sql: `SELECT COUNT(*) AS n FROM information_schema.tables WHERE ${principal('table_owner')}${tableSchemas.clause}`, binds: tableSchemas.binds, allow: ['information_schema.tables'], data: false },
       ];
-      for (const check of checks) if (Number((await this.run(check))[0]?.n ?? 0) !== 0) throw new Error('databricks_connector_role_not_read_only');
-    }
-    return { ok: true, capabilities: ['discover', 'profile'], readOnly: true };
+      for (const check of privileges) if (Number((await this.run(check))[0]?.n ?? 0) !== 0) return 'write_privileges';
+      for (const check of ownership) if (Number((await this.run(check))[0]?.n ?? 0) !== 0) return 'owns_objects';
+      return null;
+    });
+    if (!this.hive) await step('reading_catalog', () => this.run({ sql: 'SELECT table_name FROM information_schema.tables LIMIT 1', allow: ['information_schema.tables'], data: false }));
+    return reason ? { ok: true, capabilities: ['discover', 'profile'], readOnly: false, writeAccess: { reason } } : { ok: true, capabilities: ['discover', 'profile'], readOnly: true };
   }
 
-  /** hive_metastore: grants per schema from table access control; fails closed when they cannot be read. */
-  private async testHiveGrants(user: string): Promise<void> {
+  /** hive_metastore: grants per schema from table access control; fails closed (an error) when they cannot be read. */
+  private async hiveGrantsAllowChanges(user: string): Promise<boolean> {
     for (const schema of await this.hiveSchemas()) {
       let grants: Array<Record<string, unknown>>;
       try { grants = await this.constant(`SHOW GRANTS ON SCHEMA ${quote(schema)}`); }
@@ -361,11 +406,12 @@ export class DatabricksConnector implements ReadOnlyConnector {
         const action = String(grant.actiontype ?? grant.action_type ?? '').toUpperCase();
         if (!HIVE_WRITE_ACTIONS.includes(action)) continue;
         const principal = String(grant.principal ?? '');
-        if (principal.toLowerCase() === user.toLowerCase()) throw new Error('databricks_connector_role_not_read_only');
+        if (principal.toLowerCase() === user.toLowerCase()) return true;
         const member = await this.run({ sql: 'SELECT is_member(?) AS member', binds: [principal], allow: [], data: false });
-        if (member[0]?.member === true || String(member[0]?.member).toLowerCase() === 'true') throw new Error('databricks_connector_role_not_read_only');
+        if (member[0]?.member === true || String(member[0]?.member).toLowerCase() === 'true') return true;
       }
     }
+    return false;
   }
 
   private async hiveSchemas(): Promise<string[]> {

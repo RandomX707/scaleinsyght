@@ -1,13 +1,13 @@
 import { registerControlsRoutes } from './controls.js';
 import { publicPlannerDetails } from './planner-attempt-copy.js';
 import { createHash, createHmac, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
-import Fastify, { type FastifyInstance } from 'fastify';
+import Fastify, { type FastifyInstance, type FastifyReply } from 'fastify';
 import { dailyBudgetCaps } from '@scaleinsyght/model-gateway';
 import type { Pool } from 'pg';
 import { withTenant, getUsage } from '@scaleinsyght/db';
 import { recordAgentRun, tenantAgent } from '@scaleinsyght/registry';
 import { activateConnection, approveGovernedVersion, createConnectionDraft, createGovernedDraft, deletePersonalMemory, getApprovedGovernedVersion, getPersonalMemory, moveConnectionToGroup, putPersonalMemory, type ConnectorType, type PersonalMemoryData } from '@scaleinsyght/registry';
-import { connectionConnectTimeout, connectionQueryTimeout, decryptConnectionSecret, encryptConnectionSecret, createExcelConnector, createPostgresConnector, createSqlServerConnector, createSnowflakeConnector, snowflakeCredentialProblem, type SnowflakeCredential, createDatabricksConnector, databricksCredentialProblem, type DatabricksCredential, type ReadOnlyConnector, type Routine, type SourceConnectorType } from '@scaleinsyght/connectors';
+import { isConnectionTestFailure, type ConnectionTestResult, type ConnectionTestStep, connectionConnectTimeout, connectionQueryTimeout, decryptConnectionSecret, encryptConnectionSecret, createExcelConnector, createPostgresConnector, createSqlServerConnector, createSnowflakeConnector, snowflakeCredentialProblem, type SnowflakeCredential, createDatabricksConnector, databricksCredentialProblem, type DatabricksCredential, type ReadOnlyConnector, type Routine, type SourceConnectorType } from '@scaleinsyght/connectors';
 import { EncryptedArtifactStore } from '@scaleinsyght/artifacts';
 import { decideFinding, getNotifications, latestDiscovery, listFindings, queueDiscovery, queueProfileJob, markNotificationRead, readConnectionScope, readWorkbook, retireConnection, saveConnectionScope, storeWorkbook } from '@scaleinsyght/profiler';
 import { applyPersonalContext, createAnalyticPlan, parseLineageRequest, startAnalyticRun, submitFeedback, type StructuredAnswer } from '@scaleinsyght/analytic';
@@ -66,6 +66,25 @@ function oidcEndpoint(value:unknown):string{
 
 /** A workbook's metadata exists but its encrypted file is not on the artifact volume (for example a volume that moved). */
 const WORKBOOK_FILE_MISSING={error:'workbook_file_missing',message:'Workbook file not found, upload it again'} as const;
+
+/** Connection test failures each have their own plain message in the web app (error-copy.ts). */
+const TEST_FAILURE_CODES=new Set(['postgres_connector_role_not_read_only','sqlserver_connector_role_not_read_only','snowflake_key_invalid','snowflake_credentials_invalid','databricks_read_only_unverifiable','databricks_credentials_invalid','databricks_catalog_not_found','source_warehouse_starting','source_login_failed','source_unreachable','source_connection_requires_credentials','postgres_connection_string_required','excel_workbook_not_uploaded','excel_workbook_not_xlsx','excel_workbook_size_invalid','excel_workbook_has_no_header_rows']);
+const TEST_STEP_WORDS:Record<ConnectionTestStep,string>={connecting:'connecting',checking_role:'checking the role',reading_catalog:'reading the catalog'};
+/** Decision 75: a failed connection test answers with one specific code. Anything unexpected names its step, and the
+ *  sanitized cause (never a credential, account, host, user or path) is written to the server log. */
+function testFailed(error:unknown,reply:FastifyReply,connectionId:string){
+  if(error instanceof Error&&error.message==='artifact_file_missing')return reply.code(409).send(WORKBOOK_FILE_MISSING);
+  if(isConnectionTestFailure(error)){
+    console.error(`Connection test for ${connectionId} failed while ${TEST_STEP_WORDS[error.step]}: ${error.message}${error.logReason?` (${error.logReason})`:''}`);
+    return reply.code(400).send({error:error.message,step:error.step});
+  }
+  const code=error instanceof Error?error.message:'';
+  if(TEST_FAILURE_CODES.has(code))return reply.code(400).send({error:code});
+  // A driver error from another connector: its message may name the user or host, so only its name and code are logged.
+  const failure=error as {name?:unknown;code?:unknown}|null;
+  console.error(`Connection test for ${connectionId} failed unexpectedly: ${String(failure?.name??'Error')}${failure?.code?` ${String(failure.code).slice(0,40)}`:''}`);
+  return reply.code(400).send({error:'connection_test_failed'});
+}
 
 export async function buildServer(options:ServerOptions):Promise<FastifyInstance>{
   if(options.sessionSecret.length<32)throw new Error('SESSION_SECRET must contain at least 32 characters');
@@ -1170,7 +1189,7 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
   app.get('/api/connections',async(request,reply)=>{
     const current=await authenticatedSession(request);if(!current)return reply.code(401).send({error:'unauthorized'});
     const result=await withTenant(options.pool,current.tenantId,async(client)=>client.query(
-      `SELECT c.connection_id,c.connector_type,c.status,c.source_ref,c.display_name,c.connector_agent_id,c.dbt_import,w.display_name AS warehouse_name,
+      `SELECT c.connection_id,c.connector_type,c.status,c.source_ref,c.display_name,c.connector_agent_id,c.dbt_import,c.write_capable_reason,w.display_name AS warehouse_name,
         lj.state AS last_job_state,lj.updated_at AS last_job_at,lj.failure_code AS last_job_failure,lj.failed_count AS last_job_failed,lj.limited_count AS last_job_limited,
         CASE WHEN c.connector_type='tableau' THEN (SELECT jsonb_build_object('importedAt',e.captured_at,'datasources',(e.safe_metadata->>'datasources')::int,'worksheets',(e.safe_metadata->>'worksheets')::int)
           FROM graph.evidence e WHERE e.tenant_id=c.tenant_id AND e.evidence_type='tableau_workbook' AND e.safe_metadata->>'connection_id'=c.connection_id::text ORDER BY e.captured_at DESC LIMIT 1) END AS tableau_import
@@ -1180,6 +1199,7 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
     return reply.send({connections:result.rows.map((row)=>({
       connectionId:row.connection_id,
       connectorType:row.connector_type,
+      writeCapableLogin:row.write_capable_reason??null,
       displayName:row.display_name,
       status:row.status,
       agentId:row.connector_agent_id,
@@ -1317,12 +1337,12 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
     const current=await authenticatedSession(request);if(!current)return reply.code(401).send({error:'unauthorized'});
     const draft=await withTenant(options.pool,current.tenantId,async(client)=>client.query<{status:string}>('SELECT status FROM registry.connections WHERE tenant_id=$1 AND connection_id=$2',[current.tenantId,request.params.connectionId]));
     if(draft.rows[0]?.status!=='draft')return reply.code(404).send({error:'connection_draft_not_found'});
-    try{return reply.send(await (await connectorForConnection(current.tenantId,request.params.connectionId)).test());}catch(error){const code=error instanceof Error?error.message:'connection_test_failed';if(code==='artifact_file_missing')return reply.code(409).send(WORKBOOK_FILE_MISSING);if(['postgres_connector_role_not_read_only','sqlserver_connector_role_not_read_only','snowflake_connector_role_not_read_only','snowflake_key_invalid','snowflake_credentials_invalid','snowflake_query_denied','databricks_connector_role_not_read_only','databricks_read_only_unverifiable','databricks_credentials_invalid','databricks_query_denied','databricks_catalog_not_found','source_warehouse_starting','source_login_failed','source_unreachable','source_connection_requires_credentials','postgres_connection_string_required','excel_workbook_not_uploaded','excel_workbook_not_xlsx','excel_workbook_size_invalid','excel_workbook_has_no_header_rows'].includes(code))return reply.code(400).send({error:code});throw error;}
+    try{return reply.send(await (await connectorForConnection(current.tenantId,request.params.connectionId)).test());}catch(error){return testFailed(error,reply,request.params.connectionId);}
   });
   // Decision 57: activation creates the connection and its agent, queues the discovery profile and returns at once. The
   // profile runs in the worker; the Profile page shows its progress. A repeated or concurrent activation (a double click,
   // a retry after a slow network) returns the same connection and job, never an error.
-  app.post<{Params:{connectionId:string};Body:{scope?:Array<{qualifiedName:string;objectType:string;scopeMode:'profile'|'list_only'|'exclude'}>}}>('/api/connections/:connectionId/activate',async(request,reply)=>{
+  app.post<{Params:{connectionId:string};Body:{scope?:Array<{qualifiedName:string;objectType:string;scopeMode:'profile'|'list_only'|'exclude'}>;connectAnyway?:boolean}}>('/api/connections/:connectionId/activate',async(request,reply)=>{
     const current=await authenticatedSession(request);if(!current)return reply.code(401).send({error:'unauthorized'});
     if(!/^[0-9a-f-]{36}$/i.test(request.params.connectionId))return reply.code(404).send({error:'connection_not_found'});
     const read=()=>withTenant(options.pool,current.tenantId,async(client)=>(await client.query<{source_ref:string|null;connector_type:string;display_name:string;status:string;agent_id:string|null}>('SELECT source_ref,connector_type,display_name,status,connector_agent_id AS agent_id FROM registry.connections WHERE tenant_id=$1 AND connection_id=$2',[current.tenantId,request.params.connectionId])).rows[0]);
@@ -1334,10 +1354,12 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
     if(!row||!['postgres','sql_server','snowflake','databricks','excel'].includes(row.connector_type))return reply.code(404).send({error:'connection_not_found'});
     if(row.status==='active')return reply.send(await activeResult(row));
     if(row.status!=='draft')return reply.code(409).send({error:'connection_retired'});
-    let connector:ReadOnlyConnector;try{connector=await connectorForConnection(current.tenantId,request.params.connectionId);const checked=await connector.test();if(!checked.ok)return reply.code(400).send({error:'connection_test_failed'});}catch(error){const code=error instanceof Error?error.message:'connection_test_failed';if(code==='artifact_file_missing')return reply.code(409).send(WORKBOOK_FILE_MISSING);if(['postgres_connector_role_not_read_only','sqlserver_connector_role_not_read_only','snowflake_connector_role_not_read_only','snowflake_key_invalid','snowflake_credentials_invalid','snowflake_query_denied','databricks_connector_role_not_read_only','databricks_read_only_unverifiable','databricks_credentials_invalid','databricks_query_denied','databricks_catalog_not_found','source_warehouse_starting','source_login_failed','source_unreachable','source_connection_requires_credentials','excel_workbook_not_uploaded','excel_workbook_not_xlsx','excel_workbook_size_invalid','excel_workbook_has_no_header_rows'].includes(code))return reply.code(400).send({error:code});throw error;}
+    let checked:ConnectionTestResult;try{checked=await (await connectorForConnection(current.tenantId,request.params.connectionId)).test();if(!checked.ok)return reply.code(400).send({error:'connection_test_failed'});}catch(error){return testFailed(error,reply,request.params.connectionId);}
+    // Decision 75: a login that can create, change or own objects is connected only after the person chose "Connect anyway".
+    if(!checked.readOnly&&request.body?.connectAnyway!==true)return reply.code(409).send({error:'connection_write_capable_unconfirmed',writeAccess:checked.writeAccess});
     const scope=request.body?.scope??[];
     let activated:{connectionId:string;agentId:string};
-    try{activated=await activateConnection(options.pool,{tenantId:current.tenantId,principalId:current.userId,connectorType:row.connector_type as 'postgres'|'sql_server'|'snowflake'|'databricks'|'excel',connectionId:request.params.connectionId,...(row.source_ref?{sourceRef:row.source_ref}:{}),scope});}
+    try{activated=await activateConnection(options.pool,{tenantId:current.tenantId,principalId:current.userId,connectorType:row.connector_type as 'postgres'|'sql_server'|'snowflake'|'databricks'|'excel',connectionId:request.params.connectionId,...(row.source_ref?{sourceRef:row.source_ref}:{}),scope,...(checked.readOnly?{}:{writeCapable:checked.writeAccess})});}
     catch(error){
       // Another request activated it while this one was testing the connection: answer with that result.
       if(error instanceof Error&&error.message==='connection_draft_invalid'){const now=await read();if(now?.status==='active')return reply.send(await activeResult(now));}
