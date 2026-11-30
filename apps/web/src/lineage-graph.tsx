@@ -57,10 +57,12 @@ export function lineageEdgePath(fromX: number, fromY: number, toX: number, toY: 
 }
 /** Links between the same two systems are grouped in the detailed graph from this many on, and expand on click. */
 export const GROUP_AT = 10;
-/** Lane of each dataset: how many links it is built from, along the given edges. */
+const sameData = (edge: Edge) => edge.probableCopy?.direction === 'unknown';
+/** Lane of each dataset: how many links it is built from, along the given edges. A "same data in both" copy has no
+ *  direction, so it never puts one side a level after the other: both sides stay at their own level. */
 function lanesOf(datasets: LineageGraphData['datasets'], edges: Edge[]) {
   const lane = new Map<string, number>();
-  const into = new Map<string, Edge[]>(); for (const edge of edges) into.set(edge.to, [...(into.get(edge.to) ?? []), edge]);
+  const into = new Map<string, Edge[]>(); for (const edge of edges) if (!sameData(edge)) into.set(edge.to, [...(into.get(edge.to) ?? []), edge]);
   const depth = (id: string, seen: Set<string>): number => {
     if (lane.has(id)) return lane.get(id)!;
     if (seen.has(id)) return 0;
@@ -71,6 +73,11 @@ function lanesOf(datasets: LineageGraphData['datasets'], edges: Edge[]) {
   };
   for (const dataset of datasets) depth(dataset.assetId, new Set());
   return lane;
+}
+/** An undirected link between two boxes in the same lane: out of one box's right edge, along the gutter, into the other. */
+export function sameLevelPath(x: number, fromY: number, toY: number) {
+  const out = x + NODE_W; const bend = out + (LANE_W - NODE_W) - 8;
+  return `M${out} ${fromY} C${bend} ${fromY},${bend} ${toY},${out} ${toY}`;
 }
 function closure(start: string, edges: Edge[]) {
   const up = new Set<string>(); const down = new Set<string>(); const used = new Set<Edge>();
@@ -129,7 +136,8 @@ export function LineageGraph(props: { data: LineageGraphData; onAsk: (question: 
     return groups;
   }, [data, systemOf]);
   const bundleOf = (edge: Edge) => { const from = systemOf.get(edge.from); const to = systemOf.get(edge.to); return from && to && from !== to ? [from, to].sort().join('|') : null; };
-  const inScope = (edge: Edge) => scope.kind === 'all' ? true : scope.kind === 'system' ? systemOf.get(edge.from) === scope.id || systemOf.get(edge.to) === scope.id : pairKey(edge, (id) => systemOf.get(id))?.key === scope.key;
+  // A system shows only its own tables and the links among them; a pair shows only the links between its two systems.
+  const inScope = (edge: Edge) => scope.kind === 'all' ? true : scope.kind === 'system' ? systemOf.get(edge.from) === scope.id && systemOf.get(edge.to) === scope.id : pairKey(edge, (id) => systemOf.get(id))?.key === scope.key;
   const fieldDataset = useMemo(() => new Map(data.fields.map((field) => [field.assetId, field.datasetId])), [data]);
   // Whatever Find, a column trace, a selected table or a chosen link needs is shown even inside a grouped link.
   const visibleEvidence = (edge: Edge) => !off[edge.method];
@@ -137,10 +145,13 @@ export function LineageGraph(props: { data: LineageGraphData; onAsk: (question: 
   const forced = new Set<string>([...(selected ? [selected] : []), ...(traced ? [...traced.nodes].map((id) => fieldDataset.get(id)).filter((id): id is string => Boolean(id)) : []),
     ...(find ? data.datasets.filter((dataset) => dataset.name.toLowerCase().includes(find.toLowerCase())).map((dataset) => dataset.assetId) : [])]);
   if (edgeId) { const chosen = [...data.tableEdges, ...data.columnEdges].find((item) => item.relationshipId === edgeId); if (chosen) for (const id of [chosen.from, chosen.to]) forced.add(fieldDataset.get(id) ?? id); }
-  const collapsed = (edge: Edge) => { const key = bundleOf(edge); return Boolean(key && (bundles.get(key)?.length ?? 0) >= GROUP_AT && !expanded[key] && !forced.has(edge.from) && !forced.has(edge.to)); };
+  // Grouped links stay grouped in the overview; choosing their pair on the map opens them.
+  const collapsed = (edge: Edge) => { const key = bundleOf(edge); return Boolean(key && scope.kind === 'all' && (bundles.get(key)?.length ?? 0) >= GROUP_AT && !expanded[key] && !forced.has(edge.from) && !forced.has(edge.to)); };
   const scopedSystems = scope.kind === 'all' ? null : scope.kind === 'system' ? new Set([scope.id]) : new Set(map.pairs.filter((pair) => pair.key === scope.key).flatMap((pair) => [pair.from, pair.to]));
   const shownTableEdges = data.tableEdges.filter((edge) => inScope(edge) && !collapsed(edge));
   const shownDatasets = data.datasets.filter((dataset) => {
+    if (scopedSystems && !scopedSystems.has(dataset.sourceId)) return false; // never another system's tables
+    if (scope.kind === 'system') return true;
     if (forced.has(dataset.assetId)) return true;
     const touching = data.tableEdges.filter((edge) => edge.from === dataset.assetId || edge.to === dataset.assetId);
     if (touching.some((edge) => inScope(edge) && !collapsed(edge))) return true;
@@ -158,20 +169,47 @@ export function LineageGraph(props: { data: LineageGraphData; onAsk: (question: 
     for (const list of fieldsOf.values()) list.sort((a, b) => a.name.localeCompare(b.name));
     const nodes = new Map<string, { x: number; y: number; h: number; lane: number; group: string }>();
     const groups: Array<{ x: number; y: number; title: string }> = [];
+    // "Same data in both" partners at one level are drawn side by side: the later system's tables get their own column
+    // at that level, each level with its partner, joined by a straight undirected line (never "built from" each other).
+    const byId = new Map(shownDatasets.map((dataset) => [dataset.assetId, dataset]));
+    const partnerOf = new Map<string, string>();
+    for (const edge of shownTableEdges) {
+      if (!sameData(edge)) continue;
+      const a = byId.get(edge.from); const b = byId.get(edge.to); if (!a || !b || a.sourceId === b.sourceId || lane.get(a.assetId) !== lane.get(b.assetId)) continue;
+      const [first, second] = a.sourceName.localeCompare(b.sourceName) <= 0 ? [a, b] : [b, a];
+      if (!partnerOf.has(second.assetId) && !partnerOf.has(first.assetId)) partnerOf.set(second.assetId, first.assetId);
+    }
+    const columns: Array<{ level: number; twin: boolean }> = [];
     let height = TOP;
     for (let index = 0; index < lanes; index++) {
+      const column = columns.length; columns.push({ level: index, twin: false });
       let y = TOP + 8;
-      const inLane = shownDatasets.filter((dataset) => lane.get(dataset.assetId) === index).sort((a, b) => a.sourceName.localeCompare(b.sourceName) || a.name.localeCompare(b.name));
+      const inLane = shownDatasets.filter((dataset) => lane.get(dataset.assetId) === index && !partnerOf.has(dataset.assetId)).sort((a, b) => a.sourceName.localeCompare(b.sourceName) || a.name.localeCompare(b.name));
       let group = '';
       for (const dataset of inLane) {
         const title = `${dataset.sourceName} · ${connectorLabel[dataset.connectorType] ?? dataset.connectorType}`;
-        if (title !== group) { group = title; groups.push({ x: LANE_X + index * LANE_W, y, title }); y += 22; }
+        if (title !== group) { group = title; groups.push({ x: LANE_X + column * LANE_W, y, title }); y += 22; }
         const h = HEAD + (open[dataset.assetId] ? (fieldsOf.get(dataset.assetId)?.length ?? 0) * ROW + 8 : 0);
-        nodes.set(dataset.assetId, { x: LANE_X + index * LANE_W, y, h, lane: index, group: title }); y += h + 14;
+        nodes.set(dataset.assetId, { x: LANE_X + column * LANE_W, y, h, lane: index, group: title }); y += h + 14;
       }
       height = Math.max(height, y + 16);
+      const twins = shownDatasets.filter((dataset) => lane.get(dataset.assetId) === index && partnerOf.has(dataset.assetId))
+        .sort((a, b) => (nodes.get(partnerOf.get(a.assetId)!)?.y ?? 0) - (nodes.get(partnerOf.get(b.assetId)!)?.y ?? 0));
+      if (twins.length) {
+        const twinColumn = columns.length; columns.push({ level: index, twin: true });
+        let floor = TOP + 8; const titled = new Set<string>();
+        for (const dataset of twins) {
+          const title = `${dataset.sourceName} · ${connectorLabel[dataset.connectorType] ?? dataset.connectorType}`;
+          const partner = nodes.get(partnerOf.get(dataset.assetId)!);
+          let y = Math.max(floor, partner?.y ?? floor);
+          if (!titled.has(title)) { titled.add(title); if (y - 22 < floor) y = floor + 22; groups.push({ x: LANE_X + twinColumn * LANE_W, y: y - 22, title }); }
+          const h = HEAD + (open[dataset.assetId] ? (fieldsOf.get(dataset.assetId)?.length ?? 0) * ROW + 8 : 0);
+          nodes.set(dataset.assetId, { x: LANE_X + twinColumn * LANE_W, y, h, lane: index, group: title }); floor = y + h + 14;
+        }
+        height = Math.max(height, floor + 16);
+      }
     }
-    return { lane, lanes, nodes, groups, fieldsOf, width: LANE_X + lanes * LANE_W, height };
+    return { lane, lanes, columns, nodes, groups, fieldsOf, width: LANE_X + columns.length * LANE_W, height };
     // shownKey and the scope/expansion state decide which datasets and links are laid out.
   }, [data, open, shownKey, scope, expanded, off]);
   const fullLanes = useMemo(() => { const lane = lanesOf(data.datasets, data.tableEdges); return { lane, lanes: Math.max(0, ...lane.values()) + 1 }; }, [data]);
@@ -188,9 +226,14 @@ export function LineageGraph(props: { data: LineageGraphData; onAsk: (question: 
   const highlighted = columnClosure ? new Set([...columnClosure.nodes].map((id) => fieldById.get(id)?.datasetId).filter((id): id is string => Boolean(id))) : tableClosure?.nodes ?? null;
   const counts: Record<Filter, number> = { declared: 0, parsed: 0, observed: 0, inferred: 0, gap: data.gaps.length };
   for (const edge of data.tableEdges) counts[edge.method]++;
-  const evidenced = counts.declared + counts.parsed + counts.observed;
   const systems = new Set(data.datasets.map((dataset) => dataset.sourceId)).size;
-  const unused = data.datasets.filter((dataset) => (fullLanes.lane.get(dataset.assetId) ?? 0) < fullLanes.lanes - 1 && !data.tableEdges.some((edge) => edge.from === dataset.assetId)).length;
+  // "Nothing reads this yet" is information, not a problem; a warehouse copy that nothing reads is expected and not counted.
+  const copyTarget = new Set(data.tableEdges.filter((edge) => edge.probableCopy).map((edge) => edge.to));
+  const notRead = (assetId: string) => (fullLanes.lane.get(assetId) ?? 0) < fullLanes.lanes - 1 && !data.tableEdges.some((edge) => edge.from === assetId) && !copyTarget.has(assetId);
+  const unused = data.datasets.filter((dataset) => notRead(dataset.assetId)).length;
+  const strong = counts.declared + counts.parsed; const evidenceParts = [
+    strong ? `${strong.toLocaleString('en-US')} declared or parsed` : '', counts.observed ? `${counts.observed.toLocaleString('en-US')} observed` : '', counts.inferred ? `${counts.inferred.toLocaleString('en-US')} inferred` : '',
+  ].filter(Boolean);
   const rowY = (fieldId: string) => { const field = fieldById.get(fieldId)!; const node = layout.nodes.get(field.datasetId)!; const index = layout.fieldsOf.get(field.datasetId)!.findIndex((item) => item.assetId === fieldId); return node.y + HEAD + index * ROW + ROW / 2 + 2; };
   const label = (id: string) => { const field = fieldById.get(id); if (field) return `${datasetById.get(field.datasetId)?.name ?? ''}.${field.name}`; return datasetById.get(id)?.name ?? 'Unknown'; };
   const methodChip = (method: Filter) => <span className="lineage-method" style={{ color: EVIDENCE[method].color, background: `${EVIDENCE[method].color}1a` }}>{EVIDENCE[method].label}</span>;
@@ -207,36 +250,43 @@ export function LineageGraph(props: { data: LineageGraphData; onAsk: (question: 
 
   const graph = <svg className="lgraph" width={layout.width} height={layout.height} viewBox={`0 0 ${layout.width} ${layout.height}`} role="img" aria-label="Lineage graph of every table and view with evidence-backed links">
     <defs>{(Object.keys(EVIDENCE) as Filter[]).map((key) => <marker key={key} id={`lineage-arrow-${key}`} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10z" fill={EVIDENCE[key].color} /></marker>)}</defs>
-    {Array.from({ length: layout.lanes }, (_, index) => <text key={`lane-${index}`} className="lh" x={LANE_X + index * LANE_W} y={30}>{index === 0 ? 'Source tables' : `Built from level ${index}`}</text>)}
+    {layout.columns.map((column, index) => <text key={`lane-${index}`} className="lh" x={LANE_X + index * LANE_W} y={30}>{column.level === 0 ? 'Source tables' : `Built from level ${column.level}`}{column.twin ? ' · same data' : ''}</text>)}
     {layout.groups.map((group) => <text key={`${group.x}-${group.y}`} className="gh" x={group.x} y={group.y + 14}>{group.title}</text>)}
     {tableEdges.map((item) => {
       const a = layout.nodes.get(item.from); const b = layout.nodes.get(item.to); if (!a || !b) return null;
-      const on = !tableClosure || tableClosure.edges.has(item); const path = lineageEdgePath(a.x, a.y + 15, b.x, b.y + 15); const style = EVIDENCE[item.method];
+      const on = !tableClosure || tableClosure.edges.has(item); const style = EVIDENCE[item.method];
       const unknown = item.probableCopy?.direction === 'unknown';
+      // Same level (a "same data in both" pair): an undirected arc in the lane's right-hand gutter, beside both boxes.
+      // An undirected link is drawn left to right whatever its stored direction.
+      const [p, q] = unknown && a.x > b.x ? [b, a] : [a, b];
+      const path = p.x === q.x ? sameLevelPath(p.x, p.y + 15, q.y + 15) : lineageEdgePath(p.x, p.y + 15, q.x, q.y + 15);
       return <g key={item.relationshipId} className="ledge" role="button" tabIndex={0} data-probable-copy={item.probableCopy ? 'true' : undefined} aria-label={`${label(item.from)} ${unknown ? 'and' : 'to'} ${label(item.to)}, ${item.probableCopy ? `probable copy${unknown ? ', same data in both' : ''}` : style.label}`} onClick={() => { setEdgeId(item.relationshipId); setColumn(null); }} onKeyDown={(event) => { if (event.key === 'Enter') setEdgeId(item.relationshipId); }}>
         <path d={path} stroke="transparent" strokeWidth={12} fill="none" />
         <path d={path} fill="none" stroke={style.color} strokeDasharray={style.dash} strokeWidth={edgeId === item.relationshipId ? 3.5 : 1.6} opacity={columnClosure ? 0.08 : on ? 1 : 0.12} markerEnd={unknown ? undefined : `url(#lineage-arrow-${item.method})`} />
-        {unknown && <text className="ledge-label" x={(a.x + NODE_W + b.x) / 2} y={(a.y + b.y) / 2 + 11} textAnchor="middle" style={{ font: META_FONT, fill: style.color }} opacity={columnClosure ? 0.08 : on ? 1 : 0.12}>same data in both</text>}
+        {/* No label on the canvas (it would cover boxes and headings): it shows on hover and in the detail panel. */}
+        <title>{`${label(item.from)} ${unknown ? '↔' : '→'} ${label(item.to)}: ${item.probableCopy ? `probable copy${unknown ? ', same data in both' : ''}` : style.label}`}</title>
       </g>;
     })}
     {columnEdges.map((item) => {
       const a = fieldById.get(item.from); const b = fieldById.get(item.to); if (!a || !b || !open[a.datasetId] || !open[b.datasetId] || !layout.nodes.has(a.datasetId) || !layout.nodes.has(b.datasetId)) return null;
       const from = layout.nodes.get(a.datasetId)!; const to = layout.nodes.get(b.datasetId)!; const on = !columnClosure || columnClosure.edges.has(item); const style = EVIDENCE[item.method];
-      return <path key={item.relationshipId} d={lineageEdgePath(from.x, rowY(item.from), to.x, rowY(item.to))} fill="none" stroke={style.color} strokeDasharray={style.dash} strokeWidth={columnClosure && on ? 2.4 : 1.1} opacity={columnClosure ? (on ? 1 : 0.08) : 0.55} markerEnd={item.probableCopy?.direction === 'unknown' ? undefined : `url(#lineage-arrow-${item.method})`}><title>{`${label(item.from)} → ${label(item.to)}: ${style.label}`}</title></path>;
+      const flip = item.probableCopy?.direction === 'unknown' && from.x > to.x;
+      const d = from.x === to.x ? sameLevelPath(from.x, rowY(item.from), rowY(item.to)) : flip ? lineageEdgePath(to.x, rowY(item.to), from.x, rowY(item.from)) : lineageEdgePath(from.x, rowY(item.from), to.x, rowY(item.to));
+      return <path key={item.relationshipId} d={d} fill="none" stroke={style.color} strokeDasharray={style.dash} strokeWidth={columnClosure && on ? 2.4 : 1.1} opacity={columnClosure ? (on ? 1 : 0.08) : 0.55} markerEnd={item.probableCopy?.direction === 'unknown' ? undefined : `url(#lineage-arrow-${item.method})`}><title>{`${label(item.from)} → ${label(item.to)}: ${style.label}`}</title></path>;
     })}
     {shownDatasets.map((dataset) => {
       const node = layout.nodes.get(dataset.assetId)!; const on = !highlighted || highlighted.has(dataset.assetId); const match = Boolean(find) && dataset.name.toLowerCase().includes(find.toLowerCase());
       const gaps = off.gap ? [] : gapsFor(dataset.assetId); const columns = layout.fieldsOf.get(dataset.assetId) ?? [];
-      const isUnused = (fullLanes.lane.get(dataset.assetId) ?? 0) < fullLanes.lanes - 1 && !data.tableEdges.some((item) => item.from === dataset.assetId);
-      const meta = isUnused ? 'unused' : dataset.objectType === 'view' ? 'view' : dataset.connectorType === 'dbt' ? 'dbt model' : '';
+      const isUnused = notRead(dataset.assetId);
+      const meta = isUnused ? 'nothing reads this yet' : dataset.objectType === 'view' ? 'view' : dataset.connectorType === 'dbt' ? 'dbt model' : '';
       return <g key={dataset.assetId} className="lnode2" opacity={on || match ? 1 : 0.25}>
         {gaps.length > 0 && <path d={`M${node.x - 34} ${node.y + 15} H${node.x - 2}`} stroke={EVIDENCE.gap.color} strokeDasharray={EVIDENCE.gap.dash} strokeWidth={2} markerEnd="url(#lineage-arrow-gap)"><title>{gaps.map((gap) => gap.reason).join('; ')}</title></path>}
         <g role="button" tabIndex={0} aria-expanded={Boolean(open[dataset.assetId])} aria-label={`${dataset.name}, ${open[dataset.assetId] ? 'hide' : 'show'} columns`} onClick={() => chooseTable(dataset.assetId)} onKeyDown={(event) => { if (event.key === 'Enter') chooseTable(dataset.assetId); }}>
           <rect x={node.x} y={node.y} width={NODE_W} height={node.h} rx={7} fill={dataset.objectType === 'view' ? '#EEF0FC' : dataset.connectorType === 'dbt' ? '#FEFCE8' : '#FFFFFF'} stroke={selected === dataset.assetId ? '#5A67D8' : match ? '#EA580C' : '#CBD5E1'} strokeWidth={selected === dataset.assetId || match ? 2.5 : 1} />
           {columns.length > 0 && <path d={open[dataset.assetId] ? `M${node.x + 9} ${node.y + 12} l4 5 l4 -5` : `M${node.x + 10} ${node.y + 10} l5 4 l-5 4`} fill="none" stroke="#64748B" strokeWidth={1.6} strokeLinecap="round" />}
-          {/* The name is cut with an ellipsis before the type label ("dbt model", "view", "unused"), never under it. */}
+          {/* The name is cut with an ellipsis before the type label ("dbt model", "view", "nothing reads this yet"), never under it. */}
           <text className="nl" x={node.x + 24} y={node.y + 19} style={{ font: NAME_FONT }}>{fitText(dataset.name, NODE_W - 24 - 8 - (meta ? textWidth(meta, META_FONT) + 10 : 0), NAME_FONT)}<title>{dataset.name}</title></text>
-          {meta && <text className="nm" x={node.x + NODE_W - 8} y={node.y + 19} textAnchor="end" style={{ font: META_FONT, ...(isUnused ? { fill: '#B91C1C' } : { fill: '#64748B' }) }}>{meta}</text>}
+          {meta && <text className="nm" x={node.x + NODE_W - 8} y={node.y + 19} textAnchor="end" style={{ font: META_FONT, fill: '#64748B' }}>{meta}</text>}
         </g>
         {open[dataset.assetId] && columns.map((field, index) => {
           const y = node.y + HEAD + index * ROW + 2; const inPath = columnClosure?.nodes.has(field.assetId); const isSelected = column === field.assetId; const gap = !off.gap && gapsFor(field.assetId).length > 0;
@@ -305,7 +355,7 @@ export function LineageGraph(props: { data: LineageGraphData; onAsk: (question: 
   }
 
   const systemName = (id: string) => map.systems.find((system) => system.id === id)?.name ?? '';
-  const grouped = [...bundles.entries()].filter(([, edges]) => edges.length >= GROUP_AT && edges.some(inScope)).map(([key, edges]) => {
+  const grouped = scope.kind !== 'all' ? [] : [...bundles.entries()].filter(([, edges]) => edges.length >= GROUP_AT).map(([key, edges]) => {
     const counts: EvidenceCounts = { declared: 0, parsed: 0, observed: 0, inferred: 0, copy: 0 };
     for (const item of edges) counts[item.probableCopy ? 'copy' : item.method] += 1;
     const sameData = edges.every((item) => item.probableCopy?.direction === 'unknown');
@@ -319,7 +369,7 @@ export function LineageGraph(props: { data: LineageGraphData; onAsk: (question: 
   const chooseScope = (next: MapScope) => { setScope(next); setSelected(null); setEdgeId(null); };
 
   return <div className="lineage-graph-page">
-    <div className="lineage-tiles"><div><b>{data.datasets.length}</b><span>tables and views</span></div><div><b>{systems}</b><span>systems on the path</span></div><div><b>{data.tableEdges.length}</b><span>links, {data.tableEdges.length ? Math.round((evidenced / data.tableEdges.length) * 100) : 0}% evidenced</span></div><div><b>{counts.inferred + counts.gap}</b><span>probable or missing links</span></div><div><b>{unused}</b><span>objects used by nothing</span></div></div>
+    <div className="lineage-tiles"><div><b>{data.datasets.length}</b><span>tables and views</span></div><div><b>{systems}</b><span>systems on the path</span></div><div><b>{data.tableEdges.length.toLocaleString('en-US')}</b><span>links{evidenceParts.length ? `: ${evidenceParts.join(', ')}` : ''}</span></div><div><b>{counts.inferred + counts.gap}</b><span>probable or missing links</span></div><div className="lineage-tile-neutral"><b>{unused.toLocaleString('en-US')}</b><span>nothing reads these yet</span></div></div>
     {map.systems.length > 1 && <SystemsMap systems={map.systems} pairs={map.pairs} scope={scope} onScope={chooseScope} />}
     <article className="lineage-canvas-card">
       {scopeLabel && <p className="lineage-scope" role="status">Showing {scopeLabel}: {shownDatasets.length.toLocaleString('en-US')} of {data.datasets.length.toLocaleString('en-US')} tables and views. <Button size="small" onClick={() => chooseScope({ kind: 'all' })}>Show everything</Button></p>}
