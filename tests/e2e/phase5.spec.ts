@@ -72,7 +72,9 @@ test('my_agent_matches_the_prototype_and_everything_it_remembers_can_be_deleted'
  const prototype=await browser.newPage({viewport:{width:1440,height:900}});
  try{await prototype.goto(pathToFileURL(resolve('docs/prototype/index.html')).href);await prototype.getByRole('button',{name:'Sign in',exact:true}).click();await prototype.evaluate('go("my-agent")');await expect(prototype.getByRole('heading',{name:'My agent'})).toBeVisible();await prototype.screenshot({path:'docs/acceptance/phase5/prototype/my-agent.png'});}
  finally{await prototype.close();}
- // Everything can be deleted.
+ // Everything can be deleted, even in quick succession: the first save is held back so later ones land first, and
+ // none may bring back what an earlier one removed (each save once carried the whole memory as it was when clicked).
+ let saves=0;await page.route('**/api/me/agent',async route=>{if(route.request().method()==='PUT'&&saves++===0)await new Promise(done=>setTimeout(done,400));await route.continue();});
  await page.getByRole('button',{name:'Delete census'}).click();await page.getByRole('button',{name:'Delete Orders warehouse'}).click();await page.getByRole('button',{name:'Delete active patient'}).click();
  await expect(page.getByText('No words yet.')).toBeVisible();await expect(page.getByText('No corrections yet.')).toBeVisible();
  await page.reload();
