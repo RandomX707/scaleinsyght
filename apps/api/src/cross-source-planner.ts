@@ -41,7 +41,12 @@ export function crossSourceResponseSchema(catalog: PlannerCatalog, candidates: r
   return {anyOf:[{type:'null'},...choices.map(candidate=>{
     const properties={
       assertion_id:literal([candidate.assertion_id]),
+      // K24: the two key columns this assertion links (table.column), so the plan can name the join keys it cites.
+      left_key:literal([candidate.left.column]),right_key:literal([candidate.right.column]),
       kind:literal(['inner','left']),
+      // K19: the declaration's conditions that only say which rows match across sources ("only encounters with a
+      // charge", "including encounters with none"). The join type applies them; they are never read as value filters.
+      join_requirements:{type:'array',items:{type:'string'}},
       metric:literal(['right_totals','matched_left_keys','unmatched_left']),
       snapshot:literal(['current','historical']),retain_left_count:{type:'boolean'},
       left_group:nullable(fields(candidate.left)),right_group:nullable(fields(candidate.right)),right_amount:nullable(fields(candidate.right)),
@@ -82,11 +87,25 @@ function joinRequirement(condition:string,catalog:PlannerCatalog,candidate:Cross
     || (request.metric==='right_totals' && request.kind==='inner' && refersTo(sum?.[1],right)&&refersTo(sum?.[2],left));
 }
 
+function bindsAsFilter(condition:string,read:Set<string>,catalog:PlannerCatalog,candidate:CrossSourceCandidate):boolean {
+  const match=/^([\w.]+)\s*(is not null|is null|is not\s+|equals\s+|is\s+|>=|<=|!=|<>|=|>|<)/i.exec(condition);
+  if (!match) return false;
+  return (['left','right'] as const).some(side=>[...read].some(path=>(path===match[1]||path.split('.').at(-1)===match[1])
+    && path!==candidate[side].column && Boolean(findColumn(catalog,candidate[side],path))));
+}
+
 function filtersFor(declaration:PlanDeclaration, catalog:PlannerCatalog, candidate:CrossSourceCandidate, request:Record<string,unknown>) {
   const read = new Set(declaration.read_columns);
   const filters: NonNullable<CrossSourceJoin['filters']> = [];
+  const clean=(text:string)=>text.trim().replace(/\.$/,'');
+  const requirements=new Set((request.join_requirements as string[]).map(clean));
   for (const raw of declaration.conditions) {
-    const condition=raw.trim().replace(/\.$/,'');
+    const condition=clean(raw);
+    if (requirements.has(condition)) {
+      // A join requirement must not hide a value condition: one that binds as a filter on a non-key column is refused.
+      if (bindsAsFilter(condition,read,catalog,candidate)) throw new Error('cross_source_join_requirement_is_a_filter');
+      continue;
+    }
     if (joinRequirement(condition,catalog,candidate,request)) continue;
 
     // Conditions are model-authored prose. Accept a single bound field and scalar comparison, never SQL or a compound expression.
@@ -124,7 +143,7 @@ function filtersFor(declaration:PlanDeclaration, catalog:PlannerCatalog, candida
 export function decodeCrossSourceJoin(raw: unknown, declaration: PlanDeclaration, catalog: PlannerCatalog, candidates: readonly CrossSourceCandidate[]): CrossSourceJoin {
   if (typeof raw!=='object'||raw===null||Array.isArray(raw)) throw new Error('cross_source_invalid_plan');
   const request=raw as Record<string,unknown>;
-  const fields=['assertion_id','kind','metric','snapshot','left_group','right_group','right_amount'];
+  const fields=['assertion_id','left_key','right_key','kind','join_requirements','metric','snapshot','left_group','right_group','right_amount'];
   if (Object.keys(request).some(field=>!fields.includes(field)&&field!=='retain_left_count') ||
       fields.some(field=>!Object.hasOwn(request,field)) ||
       (request.retain_left_count!==undefined && typeof request.retain_left_count!=='boolean')) throw new Error('cross_source_invalid_plan');
@@ -133,12 +152,17 @@ export function decodeCrossSourceJoin(raw: unknown, declaration: PlanDeclaration
   const matching=eligible(catalog,candidates).filter(item=>item.assertion_id===request.assertion_id);
   if (matching.length!==1) throw new Error('cross_source_join_unasserted');
   const candidate=matching[0]!;
+  if (request.left_key!==candidate.left.column || request.right_key!==candidate.right.column) throw new Error('cross_source_join_key_mismatch');
+  const requirements=request.join_requirements;
+  if (!Array.isArray(requirements) || requirements.some(item=>typeof item!=='string')) throw new Error('cross_source_invalid_plan');
   const link = ({source_id,field_id,column}:Endpoint) => ({source_id,field_id,column});
   const exposed=new Set(declaration.exposed_columns);
   const read=new Set(declaration.read_columns);
   for (const endpoint of [candidate.left,candidate.right]) {
     if (!read.has(endpoint.column) || exposed.has(endpoint.column)) throw new Error('cross_source_join_key_read_only');
   }
+  const conditions=new Set(declaration.conditions.map(text=>text.trim().replace(/\.$/,'')));
+  if ((requirements as string[]).some(item=>!conditions.has(item.trim().replace(/\.$/,'')))) throw new Error('cross_source_join_requirement_undeclared');
   const filters=filtersFor(declaration,catalog,candidate,request);
   const projected = new Set<string>();
   for (const [field, endpoint, show] of [

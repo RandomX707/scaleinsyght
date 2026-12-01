@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { AnalyticPlanSchema, PlanCombineSchema, hashPlan } from '@scaleinsyght/contracts';
 import { decodePlannerOutput, plannerSchema, type PlannerCatalog } from '../../apps/api/src/structured-planner.js';
 import { createCrossSourceAnalyticPlan } from '@scaleinsyght/analytic';
-import { describeCrossSourceJoin, type CrossSourceCandidate } from '../../apps/api/src/cross-source-planner.js';
+import { crossSourceResponseSchema, describeCrossSourceJoin, type CrossSourceCandidate } from '../../apps/api/src/cross-source-planner.js';
 
 const catalog: PlannerCatalog = [
   {assets:[{qualified_name:'public.encounters',columns:[{name:'id',sensitivity_tags:['identifier']},{name:'department'}]}]},
@@ -20,7 +20,8 @@ const replay = {
   declaration:{subject:'charges',grouping:{label:'department',column:'public.encounters.department'},conditions:[],
     comparison:false,answerable:true,every_group:false,exposed_columns:['public.encounters.department'],
     read_columns:['public.encounters.department','public.encounters.id','dbo.charges.visit_id','dbo.charges.amount']},
-  cross_source_join:{assertion_id:assertion.assertion_id,kind:'inner',metric:'right_totals',snapshot:'current',
+  cross_source_join:{assertion_id:assertion.assertion_id,left_key:'public.encounters.id',right_key:'dbo.charges.visit_id',
+    kind:'inner',join_requirements:[],metric:'right_totals',snapshot:'current',
     left_group:'public.encounters.department',right_group:null,right_amount:'dbo.charges.amount'},
 };
 const decode = (message:unknown=replay,candidates:CrossSourceCandidate[]=[assertion]) =>
@@ -83,5 +84,26 @@ describe('contract 3 cross-source planner replay', () => {
       .toThrow('cross_source_historical_snapshot_unsupported');
     expect(plannerSchema(catalog,[])).not.toHaveProperty('properties.cross_source_join');
     expect(plannerSchema(catalog,[],[],[assertion])).toHaveProperty('properties.cross_source_join');
+  });
+
+  it('names the join keys each SAME_AS assertion links (K24)', () => {
+    const schema=JSON.stringify(crossSourceResponseSchema(catalog,[assertion]));
+    expect(schema).toContain('"left_key":{"type":"string","enum":["public.encounters.id"]}');
+    expect(schema).toContain('"right_key":{"type":"string","enum":["dbo.charges.visit_id"]}');
+    expect(()=>decode({...replay,cross_source_join:{...replay.cross_source_join,right_key:'dbo.charges.amount'}})).toThrow('cross_source_join_key_mismatch');
+  });
+
+  it('applies a row-matching requirement through the join type, never as a filter (K19)', () => {
+    const requirement='Only encounters that have a charge in every department group';
+    const join=decode({...replay,declaration:{...replay.declaration,conditions:[requirement,'dbo.charges.amount >= 10']},
+      cross_source_join:{...replay.cross_source_join,join_requirements:[requirement]}});
+    expect(join.kind).toBe('inner');
+    expect(join.filters).toEqual([{column:'dbo.charges.amount',operator:'gte',value:10,side:'right'}]);
+    // Without being named as a join requirement, the same prose is still refused as an unreadable filter.
+    expect(()=>decode({...replay,declaration:{...replay.declaration,conditions:[requirement]}})).toThrow('cross_source_filter_unsupported');
+    // A value condition cannot be hidden as a join requirement, and a requirement must be one of the declared conditions.
+    expect(()=>decode({...replay,declaration:{...replay.declaration,conditions:['dbo.charges.amount >= 10']},
+      cross_source_join:{...replay.cross_source_join,join_requirements:['dbo.charges.amount >= 10']}})).toThrow('cross_source_join_requirement_is_a_filter');
+    expect(()=>decode({...replay,cross_source_join:{...replay.cross_source_join,join_requirements:['Only matched encounters']}})).toThrow('cross_source_join_requirement_undeclared');
   });
 });
