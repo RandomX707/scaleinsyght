@@ -369,7 +369,7 @@ export function LineageGraph(props: { data: LineageGraphData; connections?: { id
   const chooseScope = (next: MapScope) => { setScope(next); setSelected(null); setEdgeId(null); };
 
   const summary = <>
-    <div className="lineage-tiles"><div><b>{data.datasets.length}</b><span>tables and views</span></div><div><b>{connectionCount}</b><span>connections</span></div><div><b>{data.tableEdges.length.toLocaleString('en-US')}</b><span>links{evidenceParts.length ? `: ${evidenceParts.join(', ')}` : ''}</span></div><div><b>{counts.inferred + counts.gap}</b><span>probable or missing links</span></div><div className="lineage-tile-neutral"><b>{unused.toLocaleString('en-US')}</b><span>nothing reads these yet</span></div></div>
+    <div className="lineage-tiles"><div><b>{data.datasets.length}</b><span>tables and views</span></div><div><b>{connectionCount}</b><span>{connectionCount === 1 ? 'connection' : 'connections'}</span></div><div><b>{data.tableEdges.length.toLocaleString('en-US')}</b><span>{data.tableEdges.length === 1 ? 'link' : 'links'}{evidenceParts.length ? `: ${evidenceParts.join(', ')}` : ''}</span></div><div><b>{counts.inferred + counts.gap}</b><span>probable or missing links</span></div><div className="lineage-tile-neutral"><b>{unused.toLocaleString('en-US')}</b><span>nothing reads these yet</span></div></div>
     {map.systems.length > 0 && <SystemsMap systems={map.systems} pairs={map.pairs} scope={scope} partialConnections={partialConnections} onScope={chooseScope} />}
   </>;
   if (!data.datasets.length) return <div className="lineage-graph-page">

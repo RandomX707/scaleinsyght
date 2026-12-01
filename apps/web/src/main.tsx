@@ -6,7 +6,7 @@ import { GroupedAnswer, TrustBadges, describeRequest, planSummary, recogniseForm
 import { AgentsScreen } from './agents.js';
 import { layoutErGrid } from './er-layout.js';
 import { here, readBack, type Back, type Navigate } from './back.js';
-import { Badge, Button, EmptyState, FileInput, Input, Logo, Modal, PoweredBy, Select, Table, Textarea, answerTitle, plural, runProgressLabel, runStatusLabel } from '@scaleinsyght/ui';
+import { Badge, Button, EmptyState, FileInput, Input, Logo, Modal, PoweredBy, Select, Table, Textarea, answerTitle, plural, runProgressLabel, runStatusLabel, SegmentedControl } from '@scaleinsyght/ui';
 import { createRoot } from 'react-dom/client';
 // Inter and JetBrains Mono are served with the app (SIL Open Font License 1.1, decision 67), not loaded from Google
 // Fonts, so the app works in private networks and calls no third party on page load. Only the weights used; each
@@ -97,18 +97,8 @@ function LineageWorkspace(props: { path: string; navigate: Navigate }) {
     {view==='ids'&&(idEntities?<IdTrace entities={idEntities} lookup={async value=>(await api<{matches:Array<{assetId:string;field:string;sourceName:string}>}>('/api/ids/lookup',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({value})})).matches}/>:<p role="status">Loading identifiers…</p>)}
     {error&&<p className="error" role="alert">{error}</p>}{message&&<p role="status">{message}</p>}
     {view==='lineage'&&<><div className="collection-toolbar">
-      <div className="collection-tabs" role="tablist" aria-label="Collections">
-        {collectionTabs.map((tab, index) => <Button key={tab.id} id={`lineage-tab-${tab.id}`} role="tab"
-          aria-selected={tab.id === activeTab} aria-controls="lineage-collection-panel" tabIndex={tab.id === activeTab ? 0 : -1}
-          onClick={() => setCollectionId(tab.id)} onKeyDown={event => {
-            const last = collectionTabs.length - 1;
-            const next = { ArrowLeft: index === 0 ? last : index - 1, ArrowRight: index === last ? 0 : index + 1, Home: 0, End: last }[event.key];
-            if (next === undefined) return;
-            event.preventDefault();
-            const nextId = collectionTabs[next]!.id;
-            setCollectionId(nextId);
-            document.getElementById(`lineage-tab-${nextId}`)?.focus();
-          }}>{tab.name}</Button>)}
+      <div className="collection-tabs"><SegmentedControl label="Collections" wrap idPrefix="lineage-tab-" controls="lineage-collection-panel"
+        items={collectionTabs.map(tab => ({ id: tab.id, label: tab.name }))} selected={activeTab} onSelect={setCollectionId}/>
       </div><ManageCollections state={collectionState}/></div>
       <div role="tabpanel" id="lineage-collection-panel" aria-labelledby={`lineage-tab-${activeTab}`}>
       {scoped && <div className="collection-outside" key={collection?.id}>

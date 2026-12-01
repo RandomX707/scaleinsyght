@@ -31,9 +31,23 @@ export function Tabs({ label, items, selected, onSelect }: { label: string; item
   return <div className="ui-tabs" role="tablist" aria-label={label}>{items.map(item => <button className="ui-tab" type="button" role="tab" key={item.id} aria-selected={selected === item.id} onClick={() => onSelect(item.id)}>{item.label}</button>)}</div>;
 }
 
-/** Two or more mutually exclusive options in a pill-shaped track (prototype .seg). */
-export function SegmentedControl({ label, items, selected, onSelect }: { label: string; items: Array<{ id: string; label: ReactNode }>; selected: string; onSelect: (id: string) => void }) {
-  return <div className="ui-segmented" role="tablist" aria-label={label}>{items.map(item => <button className="ui-segmented__item" type="button" role="tab" key={item.id} aria-selected={selected === item.id} onClick={() => onSelect(item.id)}>{item.label}</button>)}</div>;
+/**
+ * Two or more mutually exclusive options in a pill-shaped track (prototype .seg). Arrow keys, Home and End move between
+ * options (one tab stop). With idPrefix and controls, each option is a tab for the panel with that id; wrap lets a long
+ * list (collections) flow onto more lines.
+ */
+export function SegmentedControl({ label, items, selected, onSelect, idPrefix, controls, wrap }: { label: string; items: Array<{ id: string; label: ReactNode }>; selected: string; onSelect: (id: string) => void;
+  idPrefix?: string; controls?: string; wrap?: boolean }) {
+  const move = (event: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
+    const last = items.length - 1;
+    const next = ({ ArrowLeft: index === 0 ? last : index - 1, ArrowRight: index === last ? 0 : index + 1, Home: 0, End: last } as Record<string, number>)[event.key];
+    if (next === undefined) return;
+    event.preventDefault(); onSelect(items[next]!.id);
+    (event.currentTarget.parentElement?.children[next] as HTMLElement | undefined)?.focus();
+  };
+  return <div className={`ui-segmented${wrap ? ' ui-segmented--wrap' : ''}`} role="tablist" aria-label={label}>{items.map((item, index) => <button className="ui-segmented__item" type="button" role="tab" key={item.id}
+    id={idPrefix ? `${idPrefix}${item.id}` : undefined} aria-controls={controls} aria-selected={selected === item.id} tabIndex={selected === item.id ? 0 : -1}
+    onClick={() => onSelect(item.id)} onKeyDown={(event) => move(event, index)}>{item.label}</button>)}</div>;
 }
 
 /** Open documents as pill tabs, each closable except the fixed ones (prototype .dtab). */

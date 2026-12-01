@@ -1,6 +1,5 @@
 .collection-toolbar { display: flex; flex-wrap: wrap; align-items: start; gap: .75rem; margin-bottom: 1rem; }
 .collection-tabs { display: flex; flex: 1; flex-wrap: wrap; gap: .5rem; }
-.collection-tabs [aria-selected=true] { background: var(--surface-selected, #eef0fc); color: var(--ink, #172033); font-weight: 700; }
 .collection-group { margin: 0 0 1.25rem; }
 .collection-group > h2 { margin-bottom: .75rem; }
 .collection-editor { display: grid; gap: 1rem; }
