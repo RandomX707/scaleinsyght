@@ -40,4 +40,23 @@ describe('cross-source candidates offered to the planner (K23)', () => {
     expect(result.offered).toHaveLength(8);
     expect(result.omitted).toBe(3);
   });
+  it('lists exact and strongest matches first, so more pairs cannot push the real key out of view (K20)', () => {
+    // Eleven pairs touch the question's tables; the exact key sorts last by name and would have been cut at eight.
+    const weaker = Array.from({ length: 10 }, (_, index) => ({ ...pair(`public.encounters.a${index}`, `dbo.encounters.a${index}`, 0.95), overlap: 0.5 }));
+    const exact = { ...pair('public.encounters.zz_encounter_id', 'dbo.orders.zz_encounter_id', 1), overlap: 1 };
+    const contained = { ...pair('public.encounters.zy_encounter_id', 'dbo.orders.zy_encounter_id', 1), overlap: 0.8 };
+    const tables = [new Set(['public.encounters']), new Set(['dbo.encounters', 'dbo.orders'])];
+    const { offered, omitted } = selectCrossCandidates({ candidates: [...weaker, contained, exact], questionTables: tables, catalogTables: tables });
+    expect(offered[0]!.left.column).toBe('public.encounters.zz_encounter_id');
+    expect(offered[1]!.left.column).toBe('public.encounters.zy_encounter_id');
+    expect(offered).toHaveLength(8); expect(omitted).toBe(4);
+  });
+  it('a pair joining two different tables the question names comes before twins of one table (the left-join case)', () => {
+    // Nine exact twins on the question's tables, and the subset key encounters to orders (overlap 0.62).
+    const twins = Array.from({ length: 9 }, (_, index) => ({ ...pair(`public.encounters.k${index}`, `dbo.encounters.k${index}`, 1), overlap: 1 }));
+    const key = { ...pair('public.encounters.encounter_id', 'dbo.orders.encounter_id', 1), overlap: 0.62 };
+    const tables = [new Set(['public.encounters', 'public.orders']), new Set(['dbo.encounters', 'dbo.orders'])];
+    const { offered } = selectCrossCandidates({ candidates: [...twins, key], questionTables: tables, catalogTables: tables, namedTables: tables });
+    expect(offered[0]).toMatchObject({ left: { column: 'public.encounters.encounter_id' }, right: { column: 'dbo.orders.encounter_id' } });
+  });
 });

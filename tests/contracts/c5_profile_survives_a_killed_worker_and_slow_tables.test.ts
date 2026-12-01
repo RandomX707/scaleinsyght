@@ -8,7 +8,7 @@ import { Pool } from 'pg';
 import { withTenant } from '@scaleinsyght/db';
 import { activateConnection } from '@scaleinsyght/registry';
 import { createPostgresConnector, type ReadOnlyConnector } from '@scaleinsyght/connectors';
-import { claimDiscovery, queueDiscovery, runNextDiscovery, StaleDiscoveryJobError } from '@scaleinsyght/profiler';
+import { claimDiscovery, draftModelDescriptions, queueDiscovery, runNextDiscovery, StaleDiscoveryJobError } from '@scaleinsyght/profiler';
 import { hashPassword } from '@scaleinsyght/api/server';
 import { createGoldenConnector, listGoldenSources } from '../support/golden-connectors.js';
 
@@ -228,5 +228,57 @@ describe('contract 5 background profile resilience', () => {
     expect(await jobRow(tenantId, jobId)).toMatchObject({ state: 'FAILED', failure_code: 'source_unreachable' });
     const stored = await withTenant(migratePool, tenantId, (db) => db.query('SELECT failure_code FROM profiler.jobs WHERE tenant_id=$1', [tenantId]));
     expect(JSON.stringify(stored.rows)).not.toContain('10.0.0.9');
+  });
+
+  it('c5_a_profile_reports_complete_only_after_its_follow_up_steps', async () => {
+    // s12 on #124: a connection removed right after its profile reported complete had its descriptions drafted from a
+    // half-retired catalog, because ID matching and drafting ran after COMPLETED. They now run inside the job.
+    const { tenantId, jobId } = await tenantWithConnection('follow-ups');
+    const seen: string[] = [];
+    expect(await runNextDiscovery(workerPool, async () => createGoldenConnector(listGoldenSources().find((item) => item.type === 'postgres')!.id), tenantId, undefined,
+      async () => { const row = await jobRow(tenantId, jobId); seen.push(`${row.state}/${row.phase}`); })).toBe(true);
+    // Still running, in its own phase: the Profile page shows "matching IDs and writing descriptions".
+    expect(seen).toEqual(['RUNNING/describing']);
+    expect((await jobRow(tenantId, jobId)).state).toBe('COMPLETED');
+  });
+
+  it('c5_a_failed_or_timed_out_follow_up_step_does_not_fail_the_profile', async () => {
+    const { tenantId, jobId } = await tenantWithConnection('follow-up-fails');
+    expect(await runNextDiscovery(workerPool, async () => createGoldenConnector(listGoldenSources().find((item) => item.type === 'postgres')!.id), tenantId, undefined,
+      async () => { throw Object.assign(new Error('model_provider_timeout'), { code: 'model_provider_timeout' }); })).toBe(true);
+    expect((await jobRow(tenantId, jobId)).state).toBe('COMPLETED');
+  });
+
+  it('c5_drafting_survives_a_timed_out_call_and_stops_when_its_connection_is_removed', async () => {
+    // 30 tables: two describe batches (25 per call), so removal during the first can show the second is skipped.
+    const schema = `drafting_${randomUUID().replaceAll('-', '').slice(0, 8)}`;
+    await migratePool.query(`CREATE SCHEMA ${schema}`);
+    for (let index = 0; index < 30; index++) await migratePool.query(`CREATE TABLE ${schema}.area_${String(index).padStart(2, '0')}(code text, label text)`);
+    const real = createPostgresConnector({ connectionString: url('DATABASE_URL_MIGRATE'), statementTimeoutMs: 20_000 });
+    const mine = new Proxy(real, { get: (target, key) => {
+      if (key === 'discover') return async (input: Parameters<ReadOnlyConnector['discover']>[0]) => {
+        const found = await target.discover(input); const objects = found.objects.filter((object) => object.qualifiedName.startsWith(`${schema}.`));
+        return { ...found, objects, unchangedObjects: [], listOnlyObjects: [], excludedObjects: [], inaccessibleObjects: [], coverage: { listed: objects.length, accessible: objects.length, inaccessible: 0 } };
+      };
+      if (key === 'viewDefinitions' || key === 'routines') return async () => [];
+      const value = Reflect.get(target, key, target) as unknown; return typeof value === 'function' ? value.bind(target) : value;
+    } }) as ReadOnlyConnector;
+    const { tenantId, connectionId, jobId } = await tenantWithConnection('drafting-retired');
+    try {
+    expect(await runNextDiscovery(workerPool, async () => mine, tenantId)).toBe(true);
+    expect((await jobRow(tenantId, jobId)).state).toBe('COMPLETED');
+    // A timed-out call: counted and kept as template, never thrown.
+    const timedOut = await draftModelDescriptions(appPool, { tenantId, connectionId, complete: async () => { throw Object.assign(new Error('model_provider_timeout'), { code: 'model_provider_timeout' }); } });
+    expect(timedOut.calls).toBeGreaterThan(1); expect(timedOut.failedBatches).toBe(timedOut.calls); expect(timedOut.drafted).toBe(0);
+    // The connection is removed during the first call: no second call and no writes.
+    let calls = 0;
+    const removed = await draftModelDescriptions(appPool, { tenantId, connectionId, complete: async () => {
+      calls++; await withTenant(migratePool, tenantId, (db) => db.query("UPDATE registry.connections SET status='retired' WHERE tenant_id=$1 AND connection_id=$2", [tenantId, connectionId]));
+      throw Object.assign(new Error('model_provider_timeout'), { code: 'model_provider_timeout' });
+    } });
+    expect(calls).toBe(1); expect(removed.stopped).toBe('connection_not_active'); expect(removed.drafted).toBe(0);
+    const before = await draftModelDescriptions(appPool, { tenantId, connectionId, complete: async () => { throw new Error('must_not_be_called'); } });
+    expect(before.calls).toBe(0); expect(before.stopped).toBe('connection_not_active');
+    } finally { await migratePool.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`); }
   });
 });

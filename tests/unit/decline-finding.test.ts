@@ -32,4 +32,14 @@ describe('decline finding (K26)', () => {
     const ordinary = ['how', 'many', 'what', 'was', 'median', 'average', 'compare', 'number', 'days', 'time', 'died', 'denied', 'recorded', 'within', 'testbed'];
     for (const terms of Object.values(named)) for (const term of terms ?? []) for (const word of term.split(' ')) expect(ordinary).not.toContain(word);
   });
+  it('connector types and generic source words are never named (4284: "postgresql" on a SQL Server selection)', () => {
+    const sources: DeclineSource[] = [{ name: 'sql', type: 'sql_server', assets: [{ qualified_name: 'dbo.orders', columns: [{ name: 'encounter_id' }] }, { qualified_name: 'dbo.encounters', columns: [{ name: 'encounter_id' }] }] }];
+    expect(declineFinding({ question: 'How many SQL Server orders have a matching encounter in the PostgreSQL testbed?', sources })).toBeNull();
+    for (const word of ['Snowflake', 'Excel', 'dbt', 'Tableau', 'Power BI', 'database', 'system', 'source', 'table'])
+      expect(declineFinding({ question: `How many orders are in the ${word}?`, sources }), word).toBeNull();
+  });
+  it('a real missing object is still named next to a connector type', () => {
+    const sources: DeclineSource[] = [{ name: 'sql', type: 'sql_server', assets: [{ qualified_name: 'dbo.orders', columns: [{ name: 'encounter_id' }] }] }];
+    expect(declineFinding({ question: 'How many SQL Server charges have a matching PostgreSQL encounter?', sources })?.terms).toEqual(['charges']);
+  });
 });

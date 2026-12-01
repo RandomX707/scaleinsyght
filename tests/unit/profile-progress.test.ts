@@ -99,5 +99,11 @@ describe('profile failures and notes', () => {
     expect(isObjectError('source_unreachable')).toBe(false);
     expect(isObjectError('source_login_failed')).toBe(false);
   });
+  it('shows the follow-up steps as their own step while the job is still running (K37)', () => {
+    const progress = profileProgress({ state: 'RUNNING', phase: 'describing', planned_count: 9, profiled_count: 9, id_steps_planned: 4, id_steps_done: 4 } as never);
+    expect(progress.percent).toBe(99); expect(progress.complete).toBe(false);
+    expect(progress.steps).toHaveLength(4);
+    expect(progress.steps.at(-1)).toEqual({ label: 'Mapping relationships, lineage and IDs: matching IDs and writing descriptions', state: 'now' });
+    expect(progress.steps.slice(0, -1).every((step) => step.state === 'done')).toBe(true);
+  });
 });
-

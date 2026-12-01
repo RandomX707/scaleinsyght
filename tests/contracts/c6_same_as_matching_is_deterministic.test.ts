@@ -30,7 +30,7 @@ const only = (schema: string): ReadOnlyConnector => {
       const found = await target.discover(input); const mine = found.objects.filter((object) => object.qualifiedName.startsWith(`${schema}.`));
       return { ...found, objects: mine, unchangedObjects: [], listOnlyObjects: [], excludedObjects: [], inaccessibleObjects: [], coverage: { listed: mine.length, accessible: mine.length, inaccessible: 0 } };
     };
-    if (key === 'structuralReferences' || key === 'viewDefinitions' || key === 'routines') return async () => [];
+    if (key === 'viewDefinitions' || key === 'routines') return async () => [];
     const value = Reflect.get(target, key, target) as unknown; return typeof value === 'function' ? value.bind(target) : value;
   } }) as ReadOnlyConnector;
 };
@@ -60,15 +60,18 @@ describe('contract 6 deterministic SAME_AS matching (K21)', () => {
   it('c6_profiling_the_same_sources_twice_gives_an_identical_same_as_list', async () => {
     process.env.ARTIFACT_MASTER_KEY ??= Buffer.alloc(32, 9).toString('base64');
     for (const schema of systems) await migratePool.query(`CREATE SCHEMA ${schema};
-      CREATE TABLE ${schema}.encounters(encounter_id text NOT NULL); COMMENT ON COLUMN ${schema}.encounters.encounter_id IS 'sensitivity:identifier';
+      CREATE TABLE ${schema}.encounters(encounter_id text PRIMARY KEY); COMMENT ON COLUMN ${schema}.encounters.encounter_id IS 'sensitivity:identifier';
       INSERT INTO ${schema}.encounters SELECT 'E' || lpad(n::text, 5, '0') FROM generate_series(1, 500) n;
-      CREATE TABLE ${schema}.orders(encounter_id text NOT NULL); COMMENT ON COLUMN ${schema}.orders.encounter_id IS 'sensitivity:identifier';
+      CREATE TABLE ${schema}.orders(encounter_id text NOT NULL REFERENCES ${schema}.encounters(encounter_id)); COMMENT ON COLUMN ${schema}.orders.encounter_id IS 'sensitivity:identifier';
       INSERT INTO ${schema}.orders SELECT 'E' || lpad((1 + n % 400)::text, 5, '0') FROM generate_series(1, 1200) n;
       ANALYZE ${schema}.encounters; ANALYZE ${schema}.orders;`);
     const forward = await profileAll('forward');
     const reverse = await profileAll('reverse');
-    // Each field's closest match is its same-named twin in the other system, chosen from both sides alike.
-    expect(forward.list).toEqual([`${systems[0]}.encounters.encounter_id -> ${systems[1]}.encounters.encounter_id`, `${systems[0]}.orders.encounter_id -> ${systems[1]}.orders.encounter_id`]);
+    // K20: besides each field's closest twin, orders.encounter_id (a subset, declared as a key to encounters) matches
+    // encounters.encounter_id across the two systems, because both belong to the encounters entities linked by the twins.
+    const [a, b] = systems as [string, string];
+    expect(forward.list).toEqual([`${a}.encounters.encounter_id -> ${b}.encounters.encounter_id`, `${a}.encounters.encounter_id -> ${b}.orders.encounter_id`,
+      `${a}.orders.encounter_id -> ${b}.encounters.encounter_id`, `${a}.orders.encounter_id -> ${b}.orders.encounter_id`]);
     expect(reverse.list).toEqual(forward.list);
     // Each pair in one canonical direction: from the field whose qualified name sorts first.
     for (const pair of forward.list) { const [from, to] = pair.split(' -> ') as [string, string]; expect(from <= to, pair).toBe(true); }
@@ -86,5 +89,109 @@ describe('contract 6 deterministic SAME_AS matching (K21)', () => {
     const job = (await withTenant(migratePool, tenantId, (db) => db.query<{ job_id: string }>("INSERT INTO profiler.jobs(tenant_id,connection_id,job_type,state) VALUES($1,$2,'discovery','RUNNING') RETURNING job_id", [tenantId, connection]))).rows[0]!.job_id;
     expect(await whenProfilesFinished(appPool, tenantId)).toBeNull();
     expect(await whenProfilesFinished(appPool, tenantId, job)).toMatchObject({ matches: expect.any(Number) });
+  }, 180_000);
+
+  it('c6_identifiers_match_across_differently_named_tables_k20', async () => {
+    // A third system that renamed its tables (pat_enc.enc_id): same values, no same-named table anywhere.
+    const renamed = `sc_${tag}`;
+    await migratePool.query(`CREATE SCHEMA ${renamed}; CREATE TABLE ${renamed}.pat_enc(enc_id text NOT NULL); COMMENT ON COLUMN ${renamed}.pat_enc.enc_id IS 'sensitivity:identifier';
+      INSERT INTO ${renamed}.pat_enc SELECT 'E' || lpad(n::text, 5, '0') FROM generate_series(1, 450) n; ANALYZE ${renamed}.pat_enc;`);
+    try {
+      const tenantId = `same-as-renamed-${randomUUID()}`;
+      const userId = await withTenant(migratePool, tenantId, async (db) => {
+        await db.query('INSERT INTO core.tenants(tenant_id,name) VALUES($1,$1)', [tenantId]);
+        return (await db.query<{ user_id: string }>('INSERT INTO core.users(tenant_id,email,password_hash) VALUES($1,$2,$3) RETURNING user_id', [tenantId, `${tenantId}@synthetic.example`, hashPassword('synthetic-password')])).rows[0]!.user_id;
+      });
+      for (const schema of [systems[0]!, renamed]) {
+        const { connectionId } = await activateConnection(appPool, { tenantId, principalId: userId, connectorType: 'postgres' });
+        await runProfile(appPool, { tenantId, connectionId, connector: only(schema), jobType: 'discovery' });
+      }
+      // 450 of pat_enc's values are among encounters' 500 (containment 1); orders' 400 are all among pat_enc's 450.
+      expect(await sameAsList(tenantId)).toEqual([`${systems[0]}.encounters.encounter_id -> ${renamed}.pat_enc.enc_id`, `${systems[0]}.orders.encounter_id -> ${renamed}.pat_enc.enc_id`]);
+    } finally { await migratePool.query(`DROP SCHEMA IF EXISTS ${renamed} CASCADE`); }
+  }, 180_000);
+
+  it('c6_unrelated_keys_with_overlapping_numbers_are_never_linked_k20', async () => {
+    // Patient numbers 1-300 are all among encounter numbers 1-500 in both systems; only the same entity may match.
+    const pair = [`pa_${tag}`, `pb_${tag}`];
+    for (const schema of pair) await migratePool.query(`CREATE SCHEMA ${schema};
+      CREATE TABLE ${schema}.patients(patient_id integer PRIMARY KEY); COMMENT ON COLUMN ${schema}.patients.patient_id IS 'sensitivity:identifier';
+      INSERT INTO ${schema}.patients SELECT n FROM generate_series(1, 300) n;
+      CREATE TABLE ${schema}.encounters(encounter_id integer PRIMARY KEY, patient_id integer NOT NULL REFERENCES ${schema}.patients(patient_id));
+      COMMENT ON COLUMN ${schema}.encounters.encounter_id IS 'sensitivity:identifier'; COMMENT ON COLUMN ${schema}.encounters.patient_id IS 'sensitivity:identifier';
+      INSERT INTO ${schema}.encounters SELECT n, 1 + n % 300 FROM generate_series(1, 500) n; ANALYZE ${schema}.patients; ANALYZE ${schema}.encounters;`);
+    try {
+      const tenantId = `same-as-numbers-${randomUUID()}`;
+      const userId = await withTenant(migratePool, tenantId, async (db) => {
+        await db.query('INSERT INTO core.tenants(tenant_id,name) VALUES($1,$1)', [tenantId]);
+        return (await db.query<{ user_id: string }>('INSERT INTO core.users(tenant_id,email,password_hash) VALUES($1,$2,$3) RETURNING user_id', [tenantId, `${tenantId}@synthetic.example`, hashPassword('synthetic-password')])).rows[0]!.user_id;
+      });
+      for (const schema of pair) {
+        const { connectionId } = await activateConnection(appPool, { tenantId, principalId: userId, connectorType: 'postgres' });
+        await runProfile(appPool, { tenantId, connectionId, connector: only(schema), jobType: 'discovery' });
+      }
+      const list = await sameAsList(tenantId);
+      expect(list).toContain(`${pair[0]}.encounters.encounter_id -> ${pair[1]}.encounters.encounter_id`);
+      expect(list).toContain(`${pair[0]}.patients.patient_id -> ${pair[1]}.patients.patient_id`);
+      for (const item of list) { const [from, to] = item.split(' -> ') as [string, string]; expect(from.endsWith('encounter_id') === to.endsWith('encounter_id'), item).toBe(true); }
+    } finally { for (const schema of pair) await migratePool.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`); }
+  }, 180_000);
+
+  it('c6_unbroken_runs_with_different_names_and_no_shared_key_are_not_matched_decision_80', async () => {
+    // Order numbers 1-1,500 contain encounter numbers 1-1,291 in both systems; nothing but the counters links them.
+    const pair = [`ra_${tag}`, `rb_${tag}`];
+    // As in the testbed, the second system's orders have no order number, so the first system's order_id has no twin
+    // there and its closest set is the second system's encounter numbers.
+    for (const schema of pair) await migratePool.query(`CREATE SCHEMA ${schema};
+      CREATE TABLE ${schema}.encounters(encounter_id integer PRIMARY KEY); COMMENT ON COLUMN ${schema}.encounters.encounter_id IS 'sensitivity:identifier';
+      INSERT INTO ${schema}.encounters SELECT n FROM generate_series(1, 1291) n;
+      ${schema === pair[0] ? `CREATE TABLE ${schema}.orders(order_id integer PRIMARY KEY, encounter_id integer NOT NULL REFERENCES ${schema}.encounters(encounter_id));
+      COMMENT ON COLUMN ${schema}.orders.order_id IS 'sensitivity:identifier'; INSERT INTO ${schema}.orders SELECT n, 1 + n % 804 FROM generate_series(1, 1500) n;`
+      : `CREATE TABLE ${schema}.orders(encounter_id integer NOT NULL REFERENCES ${schema}.encounters(encounter_id)); INSERT INTO ${schema}.orders SELECT 1 + n % 804 FROM generate_series(1, 1500) n;`}
+      COMMENT ON COLUMN ${schema}.orders.encounter_id IS 'sensitivity:identifier'; ANALYZE ${schema}.encounters; ANALYZE ${schema}.orders;`);
+    try {
+      const tenantId = `same-as-runs-${randomUUID()}`;
+      const userId = await withTenant(migratePool, tenantId, async (db) => {
+        await db.query('INSERT INTO core.tenants(tenant_id,name) VALUES($1,$1)', [tenantId]);
+        return (await db.query<{ user_id: string }>('INSERT INTO core.users(tenant_id,email,password_hash) VALUES($1,$2,$3) RETURNING user_id', [tenantId, `${tenantId}@synthetic.example`, hashPassword('synthetic-password')])).rows[0]!.user_id;
+      });
+      for (const schema of pair) {
+        const { connectionId } = await activateConnection(appPool, { tenantId, principalId: userId, connectorType: 'postgres' });
+        await runProfile(appPool, { tenantId, connectionId, connector: only(schema), jobType: 'discovery' });
+      }
+      const runs = await withTenant(migratePool, tenantId, (db) => db.query<{ field_name: string; unbroken_run: boolean }>('SELECT field_name,unbroken_run FROM graph.id_fields WHERE tenant_id=$1 ORDER BY 1', [tenantId]));
+      expect(runs.rows.filter((row) => row.field_name.endsWith('order_id') || row.field_name.endsWith('encounters.encounter_id')).every((row) => row.unbroken_run)).toBe(true);
+      const list = await sameAsList(tenantId);
+      const [a, b] = pair as [string, string];
+      // Same column name: matched (twins, and orders.encounter_id keyed to encounters).
+      expect(list).toEqual(expect.arrayContaining([`${a}.encounters.encounter_id -> ${b}.encounters.encounter_id`, `${a}.encounters.encounter_id -> ${b}.orders.encounter_id`,
+        `${a}.orders.encounter_id -> ${b}.encounters.encounter_id`, `${a}.orders.encounter_id -> ${b}.orders.encounter_id`]));
+      // Different names, no key to the same entity: never matched, though every encounter number is an order number.
+      for (const item of list) expect(/order_id -> .*encounter_id|encounter_id -> .*order_id/.test(item), item).toBe(false);
+    } finally { for (const schema of pair) await migratePool.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`); }
+  }, 180_000);
+
+  it('c6_a_whole_number_set_inside_an_unbroken_run_is_not_matched_without_a_shared_name_or_key_decision_80', async () => {
+    // As in the testbed: the second system's orders reference only some encounters (not an unbroken run), and every one
+    // of those numbers is inside the first system's order numbers 1-1,500.
+    const pair = [`ua_${tag}`, `ub_${tag}`];
+    await migratePool.query(`CREATE SCHEMA ${pair[0]}; CREATE TABLE ${pair[0]}.orders(order_id integer PRIMARY KEY); COMMENT ON COLUMN ${pair[0]}.orders.order_id IS 'sensitivity:identifier';
+      INSERT INTO ${pair[0]}.orders SELECT n FROM generate_series(1, 1500) n; ANALYZE ${pair[0]}.orders;
+      CREATE SCHEMA ${pair[1]}; CREATE TABLE ${pair[1]}.orders(encounter_id integer NOT NULL); COMMENT ON COLUMN ${pair[1]}.orders.encounter_id IS 'sensitivity:identifier';
+      INSERT INTO ${pair[1]}.orders SELECT n FROM generate_series(1, 1291) n WHERE n % 3 <> 0; ANALYZE ${pair[1]}.orders;`);
+    try {
+      const tenantId = `same-as-subset-${randomUUID()}`;
+      const userId = await withTenant(migratePool, tenantId, async (db) => {
+        await db.query('INSERT INTO core.tenants(tenant_id,name) VALUES($1,$1)', [tenantId]);
+        return (await db.query<{ user_id: string }>('INSERT INTO core.users(tenant_id,email,password_hash) VALUES($1,$2,$3) RETURNING user_id', [tenantId, `${tenantId}@synthetic.example`, hashPassword('synthetic-password')])).rows[0]!.user_id;
+      });
+      for (const schema of pair) {
+        const { connectionId } = await activateConnection(appPool, { tenantId, principalId: userId, connectorType: 'postgres' });
+        await runProfile(appPool, { tenantId, connectionId, connector: only(schema), jobType: 'discovery' });
+      }
+      const flags = await withTenant(migratePool, tenantId, (db) => db.query<{ field_name: string; unbroken_run: boolean }>('SELECT field_name,unbroken_run FROM graph.id_fields WHERE tenant_id=$1 ORDER BY 1', [tenantId]));
+      expect(flags.rows.map((row) => [row.field_name.split('.').slice(1).join('.'), row.unbroken_run])).toEqual([['orders.order_id', true], ['orders.encounter_id', false]]);
+      expect(await sameAsList(tenantId)).toEqual([]);
+    } finally { for (const schema of pair) await migratePool.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`); }
   }, 180_000);
 });

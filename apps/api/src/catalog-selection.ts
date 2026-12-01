@@ -74,6 +74,16 @@ export function questionTables(input: { question: string; context?: string; asse
   }).map((asset) => asset.qualified_name));
 }
 
+/** The tables the question names by their own name (not only by a column): used to order cross-source candidates. */
+export function namedTables(input: { question: string; context?: string; assets: CatalogAsset[] }): Set<string> {
+  const text = `${input.question}\n${input.context ?? ''}`.toLowerCase();
+  const asked = new Set(words(`${input.question} ${input.context ?? ''}`).filter((word) => !STOP.has(word) && word.length > 1));
+  return new Set(input.assets.filter((asset) => {
+    const bare = asset.qualified_name.slice(asset.qualified_name.lastIndexOf('.') + 1);
+    return text.includes(asset.qualified_name.toLowerCase()) || words(bare).some((word) => asked.has(word));
+  }).map((asset) => asset.qualified_name));
+}
+
 export function selectCatalogTables<T extends CatalogAsset>(input: { question: string; context?: string; assets: T[]; joins: CatalogJoin[]; limit?: number; joinAllowance?: number }): { assets: T[]; total: number; narrowed: boolean } {
   const limit = input.limit ?? CATALOG_TABLE_LIMIT;
   if (input.assets.length <= limit) return { assets: input.assets, total: input.assets.length, narrowed: false };

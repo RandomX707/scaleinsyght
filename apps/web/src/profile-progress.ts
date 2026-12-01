@@ -30,12 +30,15 @@ export function profileProgress(job: ProfileJob) {
   const percent = job.state === 'COMPLETED' ? 100
     : phase === 'queued' ? 0 : phase === 'listing' ? 5
     : phase === 'profiling' ? 10 + Math.floor((planned ? profiled / planned : 1) * 80)
-    : phase === 'relationships' ? 90 + (Number(job.id_steps_planned ?? 0) ? Math.floor(9 * Math.min(1, Number(job.id_steps_done ?? 0) / Number(job.id_steps_planned))) : 2) : 100;
-  const current = STEPS.findIndex((step) => step.phase === phase);
+    : phase === 'relationships' ? 90 + (Number(job.id_steps_planned ?? 0) ? Math.floor(9 * Math.min(1, Number(job.id_steps_done ?? 0) / Number(job.id_steps_planned))) : 2)
+    // K37: ID matching and drafted descriptions run inside the job, shown on the last step until the job completes.
+    : phase === 'describing' ? 99 : 100;
+  const current = STEPS.findIndex((step) => step.phase === (phase === 'describing' ? 'relationships' : phase));
   const steps = STEPS.map((step, index) => {
     const state: StepState = job.state === 'COMPLETED' || current === -1 || index < current ? 'done' : index === current ? (failed ? 'failed' : running(job) ? 'now' : 'done') : 'todo';
     const label = step.phase === 'profiling' && planned && (state === 'now' || state === 'done' || state === 'failed')
       ? `${step.label}: ${n(profiled)} of ${n(planned)} ${planned === 1 ? 'object' : 'objects'}`
+      : step.phase === 'relationships' && state === 'now' && phase === 'describing' ? `${step.label}: matching IDs and writing descriptions`
       : step.phase === 'relationships' && state === 'now' && Number(job.id_steps_planned ?? 0) > 0
         ? `${step.label}: IDs ${Math.floor((100 * Math.min(1, Number(job.id_steps_done ?? 0) / Number(job.id_steps_planned))))}% done` : step.label;
     return { label, state };

@@ -18,7 +18,11 @@ const ORDINARY = new Set(['as', 'at', 'be', 'than', 'then', 'into', 'out', 'up',
   'report', 'tell', 'find', 'get', 'return', 'include', 'including', 'exclude', 'excluding', 'without', 'not', 'no', 'yes', 'it', 'its', 'they', 'we', 'you', 'our', 'your', 'my',
   'can', 'could', 'would', 'should', 'will', 'please', 'there', 'here', 'also', 'just', 'still', 'ever', 'never', 'some', 'one', 'two', 'three', 'had', 'having', 'been',
   'data', 'dataset', 'system', 'connection', 'sheet', 'column', 'field', 'value', 'kind', 'type', 'group', 'grouped', 'breakdown', 'split', 'sorted']);
-const isOrdinary = (word: string) => STOP.has(word) || ORDINARY.has(word) || /^\d/.test(word) || word.length <= 2 || /(ed|ing)$/.test(word);
+// Connector types and generic source words name a source, never a missing object: "PostgreSQL" in a question about a
+// SQL Server selection names another connected source (4284, 1 Dec 2026).
+const SOURCE_WORDS = new Set(['postgresql', 'postgres', 'sql', 'server', 'sqlserver', 'mssql', 'snowflake', 'excel', 'workbook', 'spreadsheet', 'dbt', 'tableau', 'power', 'bi', 'powerbi',
+  'databricks', 'testbed', 'source', 'database', 'db', 'table', 'system', 'warehouse', 'connection', 'connector']);
+const isOrdinary = (word: string) => SOURCE_WORDS.has(word) || STOP.has(word) || ORDINARY.has(word) || /^\d/.test(word) || word.length <= 2 || /(ed|ing)$/.test(word);
 
 export function declineFinding(input: { question: string; sources: DeclineSource[]; vocabulary?: Record<string, string> }): DeclineFinding | null {
   const known = new Set<string>();
