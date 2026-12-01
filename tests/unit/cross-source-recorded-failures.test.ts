@@ -40,4 +40,15 @@ describe('recorded cross-source failures', () => {
     expect(join).toMatchObject({ kind: 'inner', metric: 'matched_left_keys', right_group: 'dbo.orders.order_type' });
     expect(join.filters).toBeUndefined();
   });
+
+  it('K26 negative test: a question about SQL Server "charges" (no such table) is declined, naming the missing table', () => {
+    // Recorded with the key columns offered (K24): the encounter-to-orders pair was visible, and the planner still did
+    // not guess that "charges" meant dbo.orders. It declined and said why.
+    const decline = recording('20690aac37107eaaf9f0679311cff562');
+    expect(JSON.stringify(decline.request.response_format)).toContain('"right_key":{"enum":["dbo.orders.encounter_id"],"type":"string"}');
+    const plan = JSON.parse(decline.response.content) as { cross_source_join: unknown; declaration: PlanDeclaration };
+    expect(plan.cross_source_join).toBeNull();
+    expect(plan.declaration.answerable).toBe(false);
+    expect(plan.declaration.conditions.join(' ')).toMatch(/SQL Server charges table/);
+  });
 });
