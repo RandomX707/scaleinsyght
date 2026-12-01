@@ -52,8 +52,10 @@ label:has(.ui-input[type=checkbox]),label:has(.ui-input[type=radio]) { display: 
 
 /* Segmented control and pill tabs (prototype .seg and .dtab). */
 .ui-segmented { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; background: var(--side); border-radius: 10px; padding: 3px; gap: 3px; }
-.ui-segmented__item { border: 0; background: transparent; border-radius: 8px; padding: 7px 8px; font: inherit; font-weight: 600; color: var(--muted); cursor: pointer; }
-.ui-segmented__item[aria-selected=true] { background: var(--surface); color: var(--primary-ink); box-shadow: 0 1px 3px rgba(15, 23, 42, .08); }
+/* Scoped to the track so a page-wide button rule (.phase3-workspace button on Lineage) cannot restyle the options. */
+.ui-segmented--wrap { display: flex; flex-wrap: wrap; }
+.ui-segmented .ui-segmented__item { min-height: 0; border: 0; background: transparent; border-radius: 8px; padding: 7px 8px; font: inherit; font-weight: 600; color: var(--muted); cursor: pointer; }
+.ui-segmented .ui-segmented__item[aria-selected=true] { background: var(--surface); color: var(--primary-ink); box-shadow: 0 1px 3px rgba(15, 23, 42, .08); }
 .ui-segmented__item:focus-visible, .ui-pill-tab button:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 .ui-pill-tabs { display: flex; gap: 6px; flex-wrap: wrap; }
 .ui-pill-tab { display: inline-flex; align-items: center; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); font-family: var(--font); font-size: 12px; color: var(--ink); }

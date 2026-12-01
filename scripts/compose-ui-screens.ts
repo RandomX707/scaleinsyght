@@ -38,6 +38,11 @@ const pairs: Pair[] = [
   { out: 'dictionary-er-neighbourhood', app: 'docs/acceptance/s9/er.png', prototype: 'docs/ui/screens/er-explorer.png' },
   // Lineage with many connections: the systems map above the detailed graph (stubbed in phase3.spec.ts), beside the prototype's Lineage tab.
   { out: 'lineage-systems-map', app: 'docs/acceptance/lineage-map/systems-map.png', prototype: 'docs/ui/screens/lineage-table.png' },
+  // Decision 81: Collections on Lineage (a selected collection cutting a path), Connectors (overlapping membership) and
+  // Agents (the collating source groups explanation), from tests/e2e/collections.spec.ts.
+  { out: 'lineage-collections', app: 'docs/acceptance/collections/lineage.png', prototype: 'docs/ui/screens/lineage-table.png' },
+  { out: 'connectors-collections', app: 'docs/acceptance/collections/connectors.png', prototype: 'docs/ui/screens/connectors.png' },
+  { out: 'agents-collections', app: 'docs/acceptance/collections/agents.png', prototype: 'docs/ui/screens/agents.png' },
 ];
 const only = process.argv.slice(2);
 const dataUrl = (path: string) => `data:image/png;base64,${readFileSync(resolve(path)).toString('base64')}`;

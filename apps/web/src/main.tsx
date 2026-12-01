@@ -1,3 +1,4 @@
+import { collectionViews, ManageCollections, scopeLineage, useCollections } from './collections.js';
 import { ConnectorControls, ControlChanges } from './connector-controls.js';
 import React, { useEffect, useRef, useState } from 'react';
 import { DictionaryPage } from './dictionary.js';
@@ -5,7 +6,7 @@ import { GroupedAnswer, TrustBadges, describeRequest, planSummary, recogniseForm
 import { AgentsScreen } from './agents.js';
 import { layoutErGrid } from './er-layout.js';
 import { here, readBack, type Back, type Navigate } from './back.js';
-import { Badge, Button, EmptyState, FileInput, Input, Logo, Modal, PoweredBy, Select, Table, Textarea, answerTitle, plural, runProgressLabel, runStatusLabel } from '@scaleinsyght/ui';
+import { Badge, Button, EmptyState, FileInput, Input, Logo, Modal, PoweredBy, Select, Table, Textarea, answerTitle, plural, runProgressLabel, runStatusLabel, SegmentedControl } from '@scaleinsyght/ui';
 import { createRoot } from 'react-dom/client';
 // Inter and JetBrains Mono are served with the app (SIL Open Font License 1.1, decision 67), not loaded from Google
 // Fonts, so the app works in private networks and calls no third party on page load. Only the weights used; each
@@ -67,6 +68,18 @@ function LineageWorkspace(props: { path: string; navigate: Navigate }) {
   // The profile panel below the diagram (prototype): the focus table until another is chosen.
   const [erSelected,setErSelected]=useState('');const [erProfile,setErProfile]=useState<ErProfile|null>(null);
   const view=props.path.startsWith('/er')?'er':props.path.includes('/ids')?'ids':'lineage';
+  const collectionState = useCollections(api, view === 'lineage');
+  const [collectionId, setCollectionId] = useState('all');
+  const inventory = collectionState.data?.connections;
+  const views = collectionViews(collectionState.data?.collections ?? [], inventory?.map(connection => connection.id) ?? []);
+  const collection = views.find(item => item.id === collectionId);
+  useEffect(() => { if (collectionState.data && !collection && collectionId !== 'all') setCollectionId('all'); }, [collectionState.data, collection, collectionId]);
+  const scoped = lineageGraph && collection && inventory
+    ? scopeLineage(lineageGraph, collection.connectionIds, new Set(inventory.map(connection => connection.id))) : null;
+  const collectionTabs = [{ id: 'all', name: 'All' }, ...views];
+  const activeTab = collection?.id ?? 'all';
+  const graphConnections = collection
+    ? inventory?.filter(connection => collection.connectionIds.includes(connection.id)) : inventory;
   useEffect(()=>{if(view!=='lineage')return;void api<LineageGraphData>('/api/lineage/graph').then(setLineageGraph).catch(reason=>setError(reason instanceof Error?reason.message:'Lineage could not be loaded.'));},[view]);
   const [idEntities,setIdEntities]=useState<IdEntity[]|null>(null);
   useEffect(()=>{if(view!=='ids')return;void api<{entities:IdEntity[]}>('/api/ids/entities').then(result=>setIdEntities(result.entities)).catch(reason=>setError(reason instanceof Error?reason.message:'Identifiers could not be loaded.'));},[view]);
@@ -83,7 +96,22 @@ function LineageWorkspace(props: { path: string; navigate: Navigate }) {
     {(view==='lineage'||view==='ids')&&<nav className="phase3-tabs" aria-label="Lineage workspace views"><a href="/lineage" aria-current={view==='lineage'?'page':undefined} onClick={event=>{event.preventDefault();props.navigate('/lineage');}}>Lineage</a><a href="/lineage/ids" aria-current={view==='ids'?'page':undefined} onClick={event=>{event.preventDefault();props.navigate('/lineage/ids');}}>ID trace</a></nav>}
     {view==='ids'&&(idEntities?<IdTrace entities={idEntities} lookup={async value=>(await api<{matches:Array<{assetId:string;field:string;sourceName:string}>}>('/api/ids/lookup',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({value})})).matches}/>:<p role="status">Loading identifiers…</p>)}
     {error&&<p className="error" role="alert">{error}</p>}{message&&<p role="status">{message}</p>}
-    {view==='lineage'&&(lineageGraph?<LineageGraph data={lineageGraph} onAsk={question=>props.navigate(`/?ask=${encodeURIComponent(question)}`,{back:{label:'Lineage',url:here()}})} onOpenDictionary={sourceId=>props.navigate(`/dictionary?connection=${sourceId}`,{back:{label:'Lineage',url:here()}})} onCopyAction={async(relationshipId,action)=>{const result=await api<{relationshipId:string|null}>(`/api/lineage/probable-copies/${encodeURIComponent(relationshipId)}/${action}`,{method:'POST'});setLineageGraph(await api<LineageGraphData>('/api/lineage/graph'));return result.relationshipId;}} loadImpact={assetId=>api<Impact>(`/api/lineage/${encodeURIComponent(assetId)}/impact`)}/>:<p role="status">Loading lineage…</p>)}
+    {view==='lineage'&&<><div className="collection-toolbar">
+      <div className="collection-tabs"><SegmentedControl label="Collections" wrap idPrefix="lineage-tab-" controls="lineage-collection-panel"
+        items={collectionTabs.map(tab => ({ id: tab.id, label: tab.name }))} selected={activeTab} onSelect={setCollectionId}/>
+      </div><ManageCollections state={collectionState}/></div>
+      <div role="tabpanel" id="lineage-collection-panel" aria-labelledby={`lineage-tab-${activeTab}`}>
+      {scoped && <div className="collection-outside" key={collection?.id}>
+        <p role="status">{plural(scoped.outside.length, 'link')} to connections outside this collection.</p>
+        {scoped.outside.length > 0 && <details><summary>Show outside links</summary><ul>
+          {scoped.outside.map(link => <li key={link.relationshipId}>
+            {link.fromLabel} {link.probableCopy?.direction === 'unknown' ? '↔' : '→'} {link.toLabel}
+            {' · '}{link.probableCopy ? 'Probable copy' : link.methods.join(', ')}
+          </li>)}
+        </ul></details>}
+      </div>}
+      {lineageGraph?<LineageGraph key={collection ? `${collection.id}:${collection.connectionIds.join(',')}` : 'all'} data={scoped?.data ?? lineageGraph}
+        {...(graphConnections && { connections: graphConnections })} {...(scoped && { continuation: scoped.boundary })} onAsk={question=>props.navigate(`/?ask=${encodeURIComponent(question)}`,{back:{label:'Lineage',url:here()}})} onOpenDictionary={sourceId=>props.navigate(`/dictionary?connection=${sourceId}`,{back:{label:'Lineage',url:here()}})} onCopyAction={async(relationshipId,action)=>{const result=await api<{relationshipId:string|null}>(`/api/lineage/probable-copies/${encodeURIComponent(relationshipId)}/${action}`,{method:'POST'});setLineageGraph(await api<LineageGraphData>('/api/lineage/graph'));return result.relationshipId;}} loadImpact={assetId=>api<Impact>(`/api/lineage/${encodeURIComponent(assetId)}/impact`)}/>:<p role="status">Loading lineage…</p>}</div></>}
     {view==='er'&&<article className="er-explorer"><div className="page-heading"><div><h2>Entity relationships</h2><p>{showPossible?'Declared foreign keys, inferred links above 0.90 confidence, and possible links below it, marked low confidence.':'Declared foreign keys and inferred links above 0.90 confidence.'}</p></div><div className="er-heading-actions"><label className="er-possible-toggle"><Input type="checkbox" checked={showPossible} onChange={event=>setShowPossible(event.target.checked)}/>Show possible relationships</label><strong>{erRelationships.length} relationships</strong></div></div>
       <div className="er-toolbar"><label className="er-search">Find a table<Input type="search" aria-label="Find a table" placeholder="Search tables" value={erQuery} onChange={event=>setErQuery(event.target.value)}/>{erMatches.length>0&&<ul className="er-matches" role="listbox" aria-label="Matching tables">{erMatches.map(match=><li key={match.name}><Button variant="ghost" size="small" className="er-match" role="option" aria-selected={match.name===erFocus} onClick={()=>focusEr(match.name)}><span>{match.name}</span><small>{match.links} {match.links===1?'link':'links'}</small></Button></li>)}</ul>}</label>
         <p>Showing <strong>{erFocus||'…'}</strong> and {erDepth===1?'its direct neighbours':'neighbours two steps away'}{erHidden?`; ${erHidden} more ${erHidden===1?'table is':'tables are'} linked but not drawn, search to open them`:''}.</p>
@@ -207,6 +235,7 @@ function ConnectorsPage(props: { connections: Connection[]; reload: () => Promis
   // The list is fetched when the page opens and, while any profile is queued or running, every few seconds, so a card
   // never shows a job state the Profile page has already moved past (finding 2: "Profile queued" after it completed).
   const {reload}=props;
+  const collectionState = useCollections(api);
   const open=props.connections.some(connection=>connection.lastJobState==='QUEUED'||connection.lastJobState==='RUNNING');
   useEffect(()=>{void reload().catch(()=>undefined);},[reload]);
   useEffect(()=>{if(!open)return;const timer=setInterval(()=>void reload().catch(()=>undefined),5_000);return()=>clearInterval(timer);},[open,reload]);
@@ -234,6 +263,8 @@ function ConnectorsPage(props: { connections: Connection[]; reload: () => Promis
   const [snowflake,setSnowflake]=useState({account:'',warehouse:'',database:'',role:'',username:'',authMethod:'key_pair' as 'key_pair'|'password',privateKey:'',passphrase:'',password:''});
   const [databricks,setDatabricks]=useState({host:'',httpPath:'',catalog:'',schemas:'',authMethod:'pat' as 'pat'|'oauth_m2m',token:'',clientId:'',clientSecret:''});
   const visibleConnections=props.connections.filter(connection=>connection.status==='active').sort((a,b)=>Number(Boolean(b.lastJobState))-Number(Boolean(a.lastJobState)));
+  const collections = collectionState.data?.collections ?? [];
+  const connectorGroups = collectionViews(collections, visibleConnections.map(connection => connection.connectionId));
   async function createDraft(event:React.FormEvent){event.preventDefault();setError('');setMessage('');if(connectorType==='excel'){await uploadWorkbook();return;}if(connectorType==='dbt'){await importDbt();return;}if(connectorType==='tableau'){await importTableau();return;}try{const created=await api<{connectionId:string}>('/api/connections',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({...(connectionId?{draftConnectionId:connectionId}:{}),...(connectorType==='snowflake'?{connectorType,displayName:credential.displayName,snowflake:{...snowflake,role:snowflake.role||null}}:connectorType==='databricks'?{connectorType,displayName:credential.displayName,databricks:{host:databricks.host.trim(),httpPath:databricks.httpPath.trim(),catalog:databricks.catalog.trim(),schemas:databricks.schemas.split(',').map(item=>item.trim()).filter(Boolean),authMethod:databricks.authMethod,...(databricks.authMethod==='pat'?{token:databricks.token}:{clientId:databricks.clientId.trim(),clientSecret:databricks.clientSecret})}}:{connectorType,displayName:credential.displayName,credential:{...credential,port:Number(credential.port)}})})});setConnectionId(created.connectionId);const tested=await api<{ok:boolean;readOnly:boolean;writeAccess?:{reason:string}}>(`/api/connections/${created.connectionId}/test`,{method:'POST'});if(!tested.ok)throw new Error('connection_test_failed');if(!tested.readOnly&&tested.writeAccess){setWriteAccess(tested.writeAccess.reason);setStage('write_warning');return;}if(!tested.readOnly)throw new Error('The supplied login must be read-only.');setWriteAccess(null);setStage('scope');}catch(reason){setError(reason instanceof Error?reason.message:'Connection test failed. Check the host and read-only credentials.');}}
   async function importDbt(){
     if(!dbtReplacement&&!dbtFiles.warehouseId){setError('Choose the warehouse connection this dbt project builds into.');return;}
@@ -277,8 +308,12 @@ function ConnectorsPage(props: { connections: Connection[]; reload: () => Promis
   async function activate(){if(startingRef.current)return;startingRef.current=true;setStarting(true);setError('');try{await api<{connectionId:string;jobId:string}>(`/api/connections/${connectionId}/activate`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({scope:scopeRules(catalog.objects,scopeModes),...(writeAccess?{connectAnyway:true}:{})})});await props.reload();close();props.navigate(`/profile/${connectionId}`);}catch(reason){setError(reason instanceof Error?reason.message:'Profiling could not be started. Check the connection and try again.');}finally{startingRef.current=false;setStarting(false);}}
   function close(){setDbtReplacement(null);setTableauReplacement(null);setStage('closed');setConnectionId('');setError('');setWriteAccess(null);}
   return <section className="connectors-page"><div className="page-heading"><div><p className="eyebrow">Data sources</p><h1>Connectors</h1><p>Connect sources and manage the profiles that keep your answers current.</p></div><Button variant="primary" onClick={()=>{setStage('form');setError('');setMessage('');}}>＋ Add connector</Button></div>
+    <div className="collection-toolbar"><ManageCollections state={collectionState}/></div>
     {error&&stage==='closed'&&!dbtReplacement&&!tableauReplacement&&<p role="alert" className="error">{error}</p>}
-    {visibleConnections.length===0?<EmptyState title="No sources connected" description="Connect a read-only source to start building your catalog and profile." action={<Button variant="primary" onClick={()=>setStage('form')}>Add connector</Button>}/>:<div className="cards connector-grid">{visibleConnections.map(connection=><article className="connector-card" key={connection.connectionId}><div className="connector-card-head"><span className="connector-icon" aria-hidden="true">{connectionDisplayName(connection).split(' ').map(word=>word[0]).join('').slice(0,2)}</span><div><h2>{connectionDisplayName(connection)}</h2><small>{connectorTypeLabel(connection.connectorType)}</small></div><Badge tone="good">Connected</Badge></div>{connection.connectorType==='tableau'?<><p className="faint">Reads workbook metadata only</p><p>Warehouse: {connection.warehouseName??'Unavailable'}</p>
+    {visibleConnections.length===0?<EmptyState title="No sources connected" description="Connect a read-only source to start building your catalog and profile." action={<Button variant="primary" onClick={()=>setStage('form')}>Add connector</Button>}/>:<>{connectorGroups.map(group => <section className="collection-group" key={group.id} aria-label={group.name}><h2>{group.name}</h2><div className="cards connector-grid">{visibleConnections.filter(connection => group.connectionIds.includes(connection.connectionId)).map(connection=><article className="connector-card" key={connection.connectionId}><div className="connector-card-head"><span className="connector-icon" aria-hidden="true">{connectionDisplayName(connection).split(' ').map(word=>word[0]).join('').slice(0,2)}</span><div><h2>{connectionDisplayName(connection)}</h2><small>{connectorTypeLabel(connection.connectorType)}</small></div><Badge tone="good">Connected</Badge></div>{(() => {
+      const memberships = collections.filter(item => item.connectionIds.includes(connection.connectionId));
+      return memberships.length > 1 ? <p className="faint">Collections · {memberships.map(item => item.name).join(', ')}</p> : null;
+    })()}{connection.connectorType==='tableau'?<><p className="faint">Reads workbook metadata only</p><p>Warehouse: {connection.warehouseName??'Unavailable'}</p>
     <dl className="connector-facts"><dt>Found</dt><dd>{connection.tableauImport?plural(connection.tableauImport.worksheets,'worksheet'):'Not imported'}</dd><dt>Scope</dt><dd>{connection.tableauImport?plural(connection.tableauImport.datasources,'data source'):'—'}</dd><dt>Last import</dt><dd>{connection.tableauImport?new Date(connection.tableauImport.importedAt).toLocaleString():'Import date unavailable'}</dd></dl>
     <div className="actions"><Button size="small" onClick={()=>props.navigate('/bi-reports')}>Reports</Button>
     <Button size="small" onClick={()=>props.navigate('/lineage')}>View lineage</Button>
@@ -290,7 +325,7 @@ function ConnectorsPage(props: { connections: Connection[]; reload: () => Promis
     <Button size="small" onClick={()=>props.navigate('/lineage')}>View lineage</Button>
     <Button size="small" onClick={()=>{if(window.confirm(`Remove ${connectionDisplayName(connection)}?`))void api(`/api/connections/${connection.connectionId}`,{method:'DELETE'}).then(props.reload).catch(reason=>setError(String(reason)));}}>Remove</Button></div></>:(()=>{const status=profileStatus({state:connection.lastJobState,at:connection.lastJobAt??null,failure:connection.lastJobFailure??null,failed:connection.lastJobFailed??null,limited:connection.lastJobLimited??null,completedAt:connection.lastCompletedAt??null});
       return <><div className="connector-card-status"><Badge tone={connection.agentId?'good':'muted'}>{connection.agentId?'Agent created':'Connection active'}</Badge><Badge tone={status.tone}>{status.badge}</Badge>{connection.writeCapableLogin&&<Badge tone="warn">Write-capable login</Badge>}</div><p>{status.line}</p><div className="actions"><Button size="small" onClick={()=>props.navigate(`/profile/${connection.connectionId}`,{back:{label:'Connectors',url:'/connectors'}})}>Profile</Button><Button size="small" onClick={()=>props.navigate(`/dictionary?connection=${connection.connectionId}`,{back:{label:'Connectors',url:'/connectors'}})}>Dictionary</Button><Button size="small" onClick={()=>props.navigate(`/er?connection=${connection.connectionId}`,{back:{label:'Connectors',url:'/connectors'}})}>ER diagram</Button>
-        {status.canRun&&<Button size="small" onClick={()=>void runProfileNow(connection.connectionId)}>Run profile now</Button>}<Button size="small" onClick={()=>setRemoving(connection)}>Remove</Button></div></>;})()}</article>)}</div>}
+        {status.canRun&&<Button size="small" onClick={()=>void runProfileNow(connection.connectionId)}>Run profile now</Button>}<Button size="small" onClick={()=>setRemoving(connection)}>Remove</Button></div></>;})()}</article>)}</div></section>)}</>}
     {removing&&<Modal title={`Remove ${connectionDisplayName(removing)}?`} open onClose={()=>setRemoving(null)}><p>Its agent is retired and it is no longer profiled or queried. Its stored credentials are deleted. Everything already learned about it is kept as history and stays visible for past dates; nothing in the source is changed.</p>
       <div className="actions"><Button onClick={()=>setRemoving(null)}>Cancel</Button><Button variant="primary" onClick={()=>void removeConnection(removing.connectionId)}>Remove connection</Button></div></Modal>}
     {dbtReplacement&&stage==='closed'&&<Modal title="Upload new manifest" open onClose={close}><form onSubmit={event=>{event.preventDefault();void importDbt();}}>

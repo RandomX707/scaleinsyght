@@ -35,9 +35,10 @@ export function pairKey(edge: MapEdge, systemOf: (assetId: string) => string | u
   return { key: `flow:${from}:${to}`, from, to, sameData: false };
 }
 
-export function buildSystemsMap(datasets: MapDataset[], tableEdges: MapEdge[], gaps: MapGap[]): { systems: SystemNode[]; pairs: SystemPair[] } {
+export function buildSystemsMap(datasets: MapDataset[], tableEdges: MapEdge[], gaps: MapGap[], connections: { id: string; name: string; connectorType: string }[] = []): { systems: SystemNode[]; pairs: SystemPair[] } {
   const systemOf = new Map(datasets.map((dataset) => [dataset.assetId, dataset.sourceId]));
   const systems = new Map<string, SystemNode>();
+  for (const connection of connections) systems.set(connection.id, { ...connection, tables: 0, inside: empty(), missing: 0 });
   for (const dataset of datasets) {
     const node = systems.get(dataset.sourceId) ?? { id: dataset.sourceId, name: dataset.sourceName, connectorType: dataset.connectorType, tables: 0, inside: empty(), missing: 0 };
     node.tables += 1; systems.set(dataset.sourceId, node);
@@ -123,7 +124,7 @@ export function layoutSystems(systems: SystemNode[], pairs: SystemPair[]): Map<s
   return place;
 }
 
-export function SystemsMap(props: { systems: SystemNode[]; pairs: SystemPair[]; scope: MapScope; onScope: (scope: MapScope) => void }) {
+export function SystemsMap(props: { systems: SystemNode[]; pairs: SystemPair[]; scope: MapScope; partialConnections?: ReadonlySet<string>; onScope: (scope: MapScope) => void }) {
   const { systems, pairs, scope } = props;
   const place = layoutSystems(systems, pairs);
   const position = new Map([...place.entries()].map(([id, at]) => [id, { x: PAD_X + 96 + at.column * COL_W, y: PAD_Y + at.row * ROW_H, ...at }]));
@@ -174,10 +175,10 @@ export function SystemsMap(props: { systems: SystemNode[]; pairs: SystemPair[]; 
   const siblings = new Map<string, number>();
   const offsetOf = (pair: SystemPair) => { const id = [pair.from, pair.to].sort().join('|'); const n = siblings.get(id) ?? 0; siblings.set(id, n + 1); return n === 0 ? 0 : n % 2 ? 14 : -14; };
   const name = (id: string) => systems.find((system) => system.id === id)?.name ?? '';
-  return <figure className="lineage-map" aria-label="Systems map">
-    <figcaption className="lineage-map-head"><h2>Systems</h2><p className="faint">Each box is a connection, in columns by role: sources, then warehouses, then dbt and reports. Each line is the lineage between two connections, by evidence. Click one to show only that part below.</p>
+  return <figure className="lineage-map" aria-label="Connections map">
+    <figcaption className="lineage-map-head"><h2>Connections</h2><p className="faint">Each box is a connection, in columns by role: sources, then warehouses, then dbt and reports. Each line is the lineage between two connections, by evidence. Click one to show only that part below.</p>
       {scope.kind !== 'all' && <Button size="small" onClick={() => props.onScope({ kind: 'all' })}>Show everything</Button>}</figcaption>
-    <div className="lineage-map-wrap"><svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="group" aria-label={`${systems.length} systems and ${pairs.length} links between them`}>
+    <div className="lineage-map-wrap"><svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="group" aria-label={`${systems.length} connections and ${pairs.length} ${pairs.length === 1 ? 'link' : 'links'} between them`}>
       <defs>{(Object.keys(EVIDENCE_STYLE) as Array<keyof typeof EVIDENCE_STYLE>).map((key) => <marker key={key} id={`map-arrow-${key}`} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill={EVIDENCE_STYLE[key].color} /></marker>)}</defs>
       {pairs.map((pair) => {
         const style = EVIDENCE_STYLE[weakest(pair.counts)]; const path = pairPath(pair, offsetOf(pair)); const { d } = path; const text = pair.sameData ? `same data in both · ${pair.edges.length.toLocaleString('en-US')}` : countsLabel(pair.counts);
@@ -198,14 +199,16 @@ export function SystemsMap(props: { systems: SystemNode[]; pairs: SystemPair[]; 
       {systems.map((system) => {
         const at = position.get(system.id)!; const dim = scope.kind !== 'all' && !focused(system.id) && !(scope.kind === 'pair' && pairs.some((pair) => pair.key === scope.key && (pair.from === system.id || pair.to === system.id)));
         const inside = countsLabel(system.inside);
+        const partial = props.partialConnections?.has(system.id);
         const choose = () => props.onScope(focused(system.id) ? { kind: 'all' } : { kind: 'system', id: system.id });
         return <g key={system.id} className={`lineage-map-node${focused(system.id) ? ' is-on' : ''}`} role="button" tabIndex={0} aria-pressed={focused(system.id)} data-system={system.id} opacity={dim ? 0.35 : 1}
-          aria-label={`${system.name}, ${typeLabel(system.connectorType)}: ${system.tables.toLocaleString('en-US')} tables and views${inside ? `, ${inside} inside` : ''}${system.missing ? `, ${system.missing} missing ${system.missing === 1 ? 'link' : 'links'}` : ''}`}
+          aria-label={`${system.name}, ${typeLabel(system.connectorType)}: ${system.tables.toLocaleString('en-US')} tables and views${inside ? `, ${inside} inside` : ''}${system.missing ? `, ${system.missing} missing ${system.missing === 1 ? 'link' : 'links'}` : ''}${partial ? ', partial path continues outside this collection' : ''}`}
           onClick={choose} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); choose(); } }}>
           <rect x={at.x} y={at.y} width={NODE_W} height={NODE_H} rx={10} fill={focused(system.id) ? '#EEF0FC' : '#FFFFFF'} stroke={focused(system.id) ? '#5A67D8' : '#CBD5E1'} strokeWidth={focused(system.id) ? 2.5 : 1} />
           <text className="lineage-map-name" x={at.x + 12} y={at.y + 22}>{system.name.length > 26 ? `${system.name.slice(0, 25)}…` : system.name}<title>{system.name}</title></text>
           <text className="lineage-map-type" x={at.x + 12} y={at.y + 41}>{typeLabel(system.connectorType)} · {system.tables.toLocaleString('en-US')} {system.tables === 1 ? 'table' : 'tables'}</text>
           {/* Gaps: a dotted red stub into the box's left edge, its count beside it (never hidden). */}
+          {partial && <text x={at.x + NODE_W - 12} y={at.y + 42} textAnchor="end" fill="#5A67D8" fontSize={12}>↗ Partial<title>Path continues outside this collection</title></text>}
           {system.missing > 0 && <g><path d={`M${at.x - 30} ${at.y + NODE_H - 12} H${at.x - 2}`} stroke={EVIDENCE_STYLE.gap.color} strokeDasharray={EVIDENCE_STYLE.gap.dash} strokeWidth={2} markerEnd="url(#map-arrow-gap)" />
             <text className="lineage-map-missing" x={at.x - 34} y={at.y + NODE_H - 8} textAnchor="end" fill={EVIDENCE_STYLE.gap.color}>{system.missing} missing</text></g>}
         </g>;
