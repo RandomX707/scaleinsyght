@@ -133,7 +133,10 @@ export function decodeCrossSourceJoin(raw: unknown, declaration: PlanDeclaration
   if (!Array.isArray(requirements) || requirements.some(item=>typeof item!=='string')) throw new Error('cross_source_invalid_plan');
   const link = ({source_id,field_id,column}:Endpoint) => ({source_id,field_id,column});
   const exposed=new Set(declaration.exposed_columns);
-  const read=new Set(declaration.read_columns);
+  // K27: the columns the typed join groups or sums by are read by definition; each is still checked below (it exists,
+  // is unprotected and sits on its key's table) and a shown one must be exposed. A plan that declared only its keys as
+  // read was refused for that alone.
+  const read=new Set([...(declaration.read_columns??[]),...[request.left_group,request.right_group,request.right_amount].filter((path):path is string=>typeof path==='string')]);
   for (const endpoint of [candidate.left,candidate.right]) {
     if (!read.has(endpoint.column) || exposed.has(endpoint.column)) throw new Error('cross_source_join_key_read_only');
   }

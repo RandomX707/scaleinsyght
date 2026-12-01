@@ -58,11 +58,15 @@ describe('recorded cross-source failures', () => {
     return { plan, catalog: catalogOf(hash), join: { ...plan.cross_source_join, assertion_id: id(5) }, candidate: pair(id(5)) };
   };
 
-  it('inner: a plan that declares only its keys as read cannot group or sum; the prompt asked for "keys only"', () => {
+  it('inner: a plan that declares only its keys as read now decodes; its typed groups and sum count as read', () => {
+    // The prompt asked for "keys only in read_columns" and the model declared nothing else, so it was refused.
     const { plan, catalog, join, candidate } = corrected('1764694de87705b3576389aa657ea4ef');
     expect(plan.declaration.read_columns).toEqual(['public.encounters.encounter_id', 'dbo.orders.encounter_id']);
-    expect(plan.cross_source_join).toMatchObject({ left_group: 'public.encounters.department_id', right_amount: 'dbo.orders.amount' });
-    expect(() => decodeCrossSourceJoin(join, plan.declaration, catalog, [candidate])).toThrow('cross_source_projection_undeclared');
+    const decoded = decodeCrossSourceJoin(join, plan.declaration, catalog, [candidate]);
+    expect(decoded).toMatchObject({ kind: 'inner', metric: 'right_totals', left_group: 'public.encounters.department_id', right_amount: 'dbo.orders.amount' });
+    expect(describeCrossSourceJoin(decoded)).toMatch(/grouped by public\.encounters\.department_id; summing dbo\.orders\.amount/);
+    // A shown group must still be exposed.
+    expect(() => decodeCrossSourceJoin(join, { ...plan.declaration, exposed_columns: [] }, catalog, [candidate])).toThrow('cross_source_projection_undeclared');
   });
 
   it('left: every row-matching condition must be listed as a join requirement; an unlisted one is refused as a filter', () => {
