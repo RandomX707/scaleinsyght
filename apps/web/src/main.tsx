@@ -348,7 +348,7 @@ function formatCrossSourceAmount(minorUnits:string):string {
   const digits=minorUnits.replace(/^-/,'').padStart(3,'0');
   return `${sign}${digits.slice(0,-2)}.${digits.slice(-2)}`;
 }
-type AnalyticRun = { runId: string; state: string; stateVersion:number; startedAt?:string; endedAt?:string|null; technicalDetailsAllowed?:boolean; terminal?:{reason?:string;options?:Array<{sourceId:string;name:string}>;objects?:string[]}; planHash?:string; plan: { question: string; combine?:Array<{cross_source_join?:{right_amount:string|null}}>; steps: Array<{ source_id: string; agent_id: string; inputs?:Record<string,unknown> }> }; modelProvenance?:Array<{purpose:'plan'|'answer';model:string;inputTokens:number;outputTokens:number;typedPlan:unknown;summaries?:string[]}>; answer: { answer: { claims?: Array<{ statement: string; evidence_ids: string[] }>; evidence?: Array<{ evidence_id: string; locator: string; redacted_summary: string }>; bySource?: Array<{ value: number; sourceId?: string; rows?:Array<Record<string,unknown>>; summary?:GroupSummary; groupLabel?:string; groupKeyLabel?:string; lineage?:Parameters<typeof LineageAnswer>[0]['lineage'] }>; trust?:{joins?:Array<{probable?:boolean}>} }; presentation: { title: string; layout: string } } | null };
+type AnalyticRun = { runId: string; state: string; stateVersion:number; startedAt?:string; endedAt?:string|null; technicalDetailsAllowed?:boolean; terminal?:{finding?:{message:string}|null;reason?:string;options?:Array<{sourceId:string;name:string}>;objects?:string[]}; planHash?:string; plan: { question: string; combine?:Array<{cross_source_join?:{right_amount:string|null}}>; steps: Array<{ source_id: string; agent_id: string; inputs?:Record<string,unknown> }> }; modelProvenance?:Array<{purpose:'plan'|'answer';model:string;inputTokens:number;outputTokens:number;typedPlan:unknown;summaries?:string[]}>; answer: { answer: { claims?: Array<{ statement: string; evidence_ids: string[] }>; evidence?: Array<{ evidence_id: string; locator: string; redacted_summary: string }>; bySource?: Array<{ value: number; sourceId?: string; rows?:Array<Record<string,unknown>>; summary?:GroupSummary; groupLabel?:string; groupKeyLabel?:string; lineage?:Parameters<typeof LineageAnswer>[0]['lineage'] }>; trust?:{joins?:Array<{probable?:boolean}>} }; presentation: { title: string; layout: string } } | null };
 
 /** The live plan's agents and their state, from the run state (CLAUDE.md 7, "How a question runs"). */
 function livePlanSteps(state:string,sources:string[]){
@@ -444,7 +444,7 @@ function AnalyticWorkspace(props: { connections: Connection[]; navigate: Navigat
       const turn=item.run;const last=index===threadItems.length-1;
       const progress=runProgressLabel(turn.state,turn.plan.steps.map(step=>friendlySource(step.source_id)));
       const refused=!turn.answer&&['FAILED','POLICY_BLOCKED','CANCELLED','EXPIRED'].includes(turn.state);
-      const refusal=refused?refusalCopy(turn.terminal?.reason,turn.terminal?.objects):null;
+      const refusal=refused?refusalCopy(turn.terminal?.reason,turn.terminal?.objects,turn.terminal?.finding):null;
       const attempts=turn.modelProvenance?.flatMap(call=>call.summaries??[])??[];
       const blocked=attempts.find(summary=>summary.startsWith('Blocked because'));
       const sources=turn.plan.steps.map(step=>friendlySource(step.source_id));

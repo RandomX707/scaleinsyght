@@ -44,7 +44,7 @@ export function countEnumValues(schema: unknown): number {
   return Object.entries(schema as Record<string, unknown>).reduce((total, [key, value]) => total + (key === 'enum' && Array.isArray(value) ? value.length : countEnumValues(value)), 0);
 }
 
-const STOP = new Set(['the', 'a', 'an', 'of', 'in', 'on', 'for', 'to', 'and', 'or', 'by', 'with', 'from', 'is', 'are', 'was', 'were', 'be', 'how', 'many', 'much',
+export const STOP = new Set(['the', 'a', 'an', 'of', 'in', 'on', 'for', 'to', 'and', 'or', 'by', 'with', 'from', 'is', 'are', 'was', 'were', 'be', 'how', 'many', 'much',
   'what', 'which', 'who', 'when', 'where', 'does', 'do', 'did', 'have', 'has', 'each', 'every', 'per', 'give', 'me', 'show', 'list', 'count', 'number', 'total',
   'their', 'them', 'there', 'this', 'that', 'these', 'those', 'all', 'any', 'only', 'now', 'top', 'most', 'least', 'highest', 'lowest', 'use', 'name', 'names',
   'record', 'records', 'row', 'rows', 'table', 'tables', 'testbed', 'database', 'source', 'id', 'ids']);
