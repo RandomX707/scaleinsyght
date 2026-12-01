@@ -170,4 +170,28 @@ describe('contract 6 deterministic SAME_AS matching (K21)', () => {
       for (const item of list) expect(/order_id -> .*encounter_id|encounter_id -> .*order_id/.test(item), item).toBe(false);
     } finally { for (const schema of pair) await migratePool.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`); }
   }, 180_000);
+
+  it('c6_a_whole_number_set_inside_an_unbroken_run_is_not_matched_without_a_shared_name_or_key_decision_80', async () => {
+    // As in the testbed: the second system's orders reference only some encounters (not an unbroken run), and every one
+    // of those numbers is inside the first system's order numbers 1-1,500.
+    const pair = [`ua_${tag}`, `ub_${tag}`];
+    await migratePool.query(`CREATE SCHEMA ${pair[0]}; CREATE TABLE ${pair[0]}.orders(order_id integer PRIMARY KEY); COMMENT ON COLUMN ${pair[0]}.orders.order_id IS 'sensitivity:identifier';
+      INSERT INTO ${pair[0]}.orders SELECT n FROM generate_series(1, 1500) n; ANALYZE ${pair[0]}.orders;
+      CREATE SCHEMA ${pair[1]}; CREATE TABLE ${pair[1]}.orders(encounter_id integer NOT NULL); COMMENT ON COLUMN ${pair[1]}.orders.encounter_id IS 'sensitivity:identifier';
+      INSERT INTO ${pair[1]}.orders SELECT n FROM generate_series(1, 1291) n WHERE n % 3 <> 0; ANALYZE ${pair[1]}.orders;`);
+    try {
+      const tenantId = `same-as-subset-${randomUUID()}`;
+      const userId = await withTenant(migratePool, tenantId, async (db) => {
+        await db.query('INSERT INTO core.tenants(tenant_id,name) VALUES($1,$1)', [tenantId]);
+        return (await db.query<{ user_id: string }>('INSERT INTO core.users(tenant_id,email,password_hash) VALUES($1,$2,$3) RETURNING user_id', [tenantId, `${tenantId}@synthetic.example`, hashPassword('synthetic-password')])).rows[0]!.user_id;
+      });
+      for (const schema of pair) {
+        const { connectionId } = await activateConnection(appPool, { tenantId, principalId: userId, connectorType: 'postgres' });
+        await runProfile(appPool, { tenantId, connectionId, connector: only(schema), jobType: 'discovery' });
+      }
+      const flags = await withTenant(migratePool, tenantId, (db) => db.query<{ field_name: string; unbroken_run: boolean }>('SELECT field_name,unbroken_run FROM graph.id_fields WHERE tenant_id=$1 ORDER BY 1', [tenantId]));
+      expect(flags.rows.map((row) => [row.field_name.split('.').slice(1).join('.'), row.unbroken_run])).toEqual([['orders.order_id', true], ['orders.encounter_id', false]]);
+      expect(await sameAsList(tenantId)).toEqual([]);
+    } finally { for (const schema of pair) await migratePool.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`); }
+  }, 180_000);
 });

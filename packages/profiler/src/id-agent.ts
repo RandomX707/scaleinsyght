@@ -165,7 +165,8 @@ export async function matchTenantIdentifiers(pool: Pool, tenantId: string): Prom
     const nameOf = new Map(fields.map((field) => [field.asset_id, field.name]));
     // A field's entity: its source and home table (the table it references, or its own).
     const entityOf = new Map(fields.map((field) => [field.asset_id, `${field.source_id}|${field.entity_hint ?? field.name.slice(0, field.name.lastIndexOf('.'))}`]));
-    // Decision 80: two unbroken runs of whole numbers share values whatever they identify, so such a pair needs the same
+    // Decision 80 (amended): a pair with an unbroken run of whole numbers on either side shares values whatever it
+    // identifies, so such a pair needs the same
     // column name, or keys to the same entity: each field is a key of, or references, a table of the same name in its own
     // source (declared, or inferred at 0.98 or more).
     const keyed = new Set((await client.query<{ asset_id: string }>(
@@ -176,7 +177,9 @@ export async function matchTenantIdentifiers(pool: Pool, tenantId: string): Prom
     const bare = (name: string) => name.slice(name.lastIndexOf('.') + 1);
     const runsNeedMore = (here: string, there: string) => {
       const a = byAsset.get(here); const b = byAsset.get(there);
-      if (!a?.unbroken_run || !b?.unbroken_run) return false;
+      // Any set of whole numbers inside an unbroken run's range is contained in it, so one run on either side is enough to
+      // make shared values meaningless (formats are already equal, so the other side is whole numbers too).
+      if (!a || !b || !(a.unbroken_run || b.unbroken_run)) return false;
       if (bare(a.name) === bare(b.name)) return false;
       const home = (field: typeof a) => bare(field.entity_hint ?? field.name.slice(0, field.name.lastIndexOf('.')));
       return !(keyed.has(here) && keyed.has(there) && home(a) === home(b));
