@@ -138,7 +138,7 @@ export function planSummary(input: { state: string; sources: string[]; steps: nu
 }
 
 /** Refusals and failures: what happened and a safe next step (section 2, last row). Codes come from the run. */
-export function refusalCopy(reason: string | undefined, objects: string[] | undefined): { title: string; explanation: string; alternative: { label: string; kind: 'ask' | 'controls' | 'retry'; question?: string } | null } {
+export function refusalCopy(reason: string | undefined, objects: string[] | undefined, finding?: { message: string } | null): { title: string; explanation: string; alternative: { label: string; kind: 'ask' | 'controls' | 'retry'; question?: string } | null } {
   switch (reason) {
     case 'analytic_sensitive_column':
       return { title: 'Protected information', explanation: 'This question would show values from a column tagged as sensitive, so it was not run.',
@@ -147,7 +147,8 @@ export function refusalCopy(reason: string | undefined, objects: string[] | unde
       return { title: 'Excluded in Controls', explanation: `${objects?.length ? `${objects.join(', ')} ${objects.length === 1 ? 'is' : 'are'} excluded in Controls` : 'This question reads data that is excluded in Controls'}, so it was not queried. An admin can change this in Controls.`,
         alternative: { label: 'Open Controls', kind: 'controls' } };
     case 'analytic_query_unsupported': case 'analytic_plan_rejected':
-      return { title: 'Not a question I can answer yet', explanation: 'I can count records, add up a numeric column, compare sources and group by one column, with conditions; this question needs something else.',
+      // K26: when the question's words match nothing in the sources asked about, say which (a finding, not a verdict).
+      return { title: 'Not a question I can answer yet', explanation: reason === 'analytic_query_unsupported' && finding?.message ? finding.message : 'I can count records, add up a numeric column, compare sources and group by one column, with conditions; this question needs something else.',
         alternative: { label: 'Try a count or a breakdown', kind: 'ask', question: 'How many records are there, by one column?' } };
     case 'planner_schema_too_large':
       return { title: 'Too many tables at once', explanation: 'The selected sources have too many tables and columns to plan this question in one go, even narrowed to the tables it mentions. Nothing was run.',
