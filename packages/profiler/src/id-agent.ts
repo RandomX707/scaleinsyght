@@ -147,11 +147,13 @@ type Overlap = { here: string; there: string; there_source: string; shared: stri
 export async function matchTenantIdentifiers(pool: Pool, tenantId: string): Promise<{ matches: number }> {
   return withTenant(pool, tenantId, async (client) => {
     await client.query("SELECT pg_advisory_xact_lock(hashtextextended('id-match:'||$1,0))", [tenantId]);
-    const fields = (await client.query<{ asset_id: string; source_id: string; name: string }>(
-      `SELECT i.asset_id,a.source_id,a.qualified_name AS name FROM graph.id_fields i JOIN graph.assets a ON a.tenant_id=i.tenant_id AND a.asset_id=i.asset_id AND a.active
+    const fields = (await client.query<{ asset_id: string; source_id: string; name: string; entity_hint: string | null }>(
+      `SELECT i.asset_id,a.source_id,a.qualified_name AS name,i.entity_hint FROM graph.id_fields i JOIN graph.assets a ON a.tenant_id=i.tenant_id AND a.asset_id=i.asset_id AND a.active
        JOIN registry.connections c ON c.tenant_id=a.tenant_id AND c.connection_id=a.source_id AND c.status='active'
        WHERE i.tenant_id=$1 AND i.active ORDER BY a.qualified_name, a.source_id`, [tenantId])).rows;
     const nameOf = new Map(fields.map((field) => [field.asset_id, field.name]));
+    // A field's entity: its source and home table (the table it references, or its own).
+    const entityOf = new Map(fields.map((field) => [field.asset_id, `${field.source_id}|${field.entity_hint ?? field.name.slice(0, field.name.lastIndexOf('.'))}`]));
     const overlaps: Overlap[] = [];
     for (const field of fields) {
       const others = fields.filter((other) => other.source_id !== field.source_id).map((other) => other.asset_id);
@@ -171,14 +173,17 @@ export async function matchTenantIdentifiers(pool: Pool, tenantId: string): Prom
        FROM shared s JOIN fields h ON h.asset_id=s.here JOIN fields t ON t.asset_id=s.there JOIN sizes hs ON hs.asset_id=s.here JOIN sizes ts ON ts.asset_id=s.there`,
       [tenantId, field.source_id, others, field.asset_id])).rows);
     }
-    // K20: every pair that passes the fingerprint rules (same format, enough shared values, almost all of the smaller set
-    // matched) is a match, whatever the tables are called. Keeping only one best match per field and other connection
-    // dropped real ones: public.encounters.encounter_id matched dbo.encounters.encounter_id (the same set) but never
-    // dbo.orders.encounter_id (a subset), so a renamed or related table in another system could not be joined.
-    // A pair seen from both sides is one match, stored from the field whose name sorts first; the list depends only on
-    // the fields and their values, never on profile order (K21).
+    // K20, in two steps, both under the same fingerprint rules (same format, enough shared values, almost all of the
+    // smaller set matched), identifier fields only:
+    // 1. Each field's best match in each other connection (closest set size, then the other field's name), from both
+    //    sides. This is how a renamed table matches (pat_enc.enc_id with encounters.encounter_id).
+    // 2. Any other qualifying pair whose two fields belong to entities already linked in step 1, so
+    //    dbo.orders.encounter_id (entity: encounters) also matches public.encounters.encounter_id. Keeping every
+    //    qualifying pair without this linked two unrelated keys whose values happen to overlap (patient and encounter
+    //    numbers) and merged their identifiers.
+    // Each pair is stored from the field whose name sorts first; the list depends only on the fields and their values.
     type Match = { here: string; there: string; shared: number; hereCount: number; thereCount: number; containment: number; jaccard: number; sampled: boolean };
-    const pairs = new Map<string, Match>();
+    const qualifying: Match[] = [];
     for (const row of overlaps) {
       // When either field was sampled, both are compared on the values the consistent rule keeps (decision 61).
       const sampled = row.sampled;
@@ -186,8 +191,18 @@ export async function matchTenantIdentifiers(pool: Pool, tenantId: string): Prom
       if (!hereCount || !thereCount) continue;
       const containment = shared / Math.min(hereCount, thereCount); const jaccard = shared / (hereCount + thereCount - shared);
       if (row.here_format !== row.there_format || shared < MIN_SHARED || containment < MIN_CONTAINMENT) continue;
-      const [from, to] = (nameOf.get(row.here) ?? '') <= (nameOf.get(row.there) ?? '') ? [row.here, row.there] : [row.there, row.here];
-      if (!pairs.has(`${from}|${to}`)) pairs.set(`${from}|${to}`, { here: row.here, there: row.there, shared, hereCount, thereCount, containment, jaccard, sampled });
+      qualifying.push({ here: row.here, there: row.there, shared, hereCount, thereCount, containment, jaccard, sampled });
+    }
+    const best = new Map<string, Match>();
+    for (const match of qualifying) {
+      const key = `${match.here}\0${fields.find((field) => field.asset_id === match.there)?.source_id}`; const current = best.get(key);
+      if (!current || match.jaccard > current.jaccard || (match.jaccard === current.jaccard && (nameOf.get(match.there) ?? '') < (nameOf.get(current.there) ?? ''))) best.set(key, match);
+    }
+    const linked = new Set([...best.values()].flatMap((match) => [`${entityOf.get(match.here)}~${entityOf.get(match.there)}`, `${entityOf.get(match.there)}~${entityOf.get(match.here)}`]));
+    const pairs = new Map<string, Match>();
+    for (const match of [...best.values(), ...qualifying.filter((item) => linked.has(`${entityOf.get(item.here)}~${entityOf.get(item.there)}`))]) {
+      const [from, to] = (nameOf.get(match.here) ?? '') <= (nameOf.get(match.there) ?? '') ? [match.here, match.there] : [match.there, match.here];
+      if (!pairs.has(`${from}|${to}`)) pairs.set(`${from}|${to}`, match);
     }
     const kept = new Set<string>();
     for (const [key, match] of [...pairs.entries()].sort(([a], [b]) => a.localeCompare(b))) {
