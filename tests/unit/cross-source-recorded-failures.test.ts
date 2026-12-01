@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
-import { crossSourceResponseSchema, decodeCrossSourceJoin, type CrossSourceCandidate } from '../../apps/api/src/cross-source-planner.js';
+import { crossSourceResponseSchema, decodeCrossSourceJoin, describeCrossSourceJoin, type CrossSourceCandidate } from '../../apps/api/src/cross-source-planner.js';
 import type { PlannerCatalog, PlanDeclaration } from '../../apps/api/src/structured-planner.js';
 
 // The recorded cross-source requests of 1 Dec 2026 that failed (tests/fixtures/model-replay). Structural metadata only.
@@ -50,5 +50,33 @@ describe('recorded cross-source failures', () => {
     expect(plan.cross_source_join).toBeNull();
     expect(plan.declaration.answerable).toBe(false);
     expect(plan.declaration.conditions.join(' ')).toMatch(/SQL Server charges table/);
+  });
+
+  // The corrected questions (K26), recorded 1 Dec 2026 with key columns and join requirements in the plan.
+  const corrected = (hash: string) => {
+    const plan = JSON.parse(recording(hash).response.content) as { declaration: PlanDeclaration; cross_source_join: Record<string, unknown> };
+    return { plan, catalog: catalogOf(hash), join: { ...plan.cross_source_join, assertion_id: id(5) }, candidate: pair(id(5)) };
+  };
+
+  it('inner: a plan that declares only its keys as read cannot group or sum; the prompt asked for "keys only"', () => {
+    const { plan, catalog, join, candidate } = corrected('1764694de87705b3576389aa657ea4ef');
+    expect(plan.declaration.read_columns).toEqual(['public.encounters.encounter_id', 'dbo.orders.encounter_id']);
+    expect(plan.cross_source_join).toMatchObject({ left_group: 'public.encounters.department_id', right_amount: 'dbo.orders.amount' });
+    expect(() => decodeCrossSourceJoin(join, plan.declaration, catalog, [candidate])).toThrow('cross_source_projection_undeclared');
+  });
+
+  it('left: every row-matching condition must be listed as a join requirement; an unlisted one is refused as a filter', () => {
+    const { plan, catalog, join, candidate } = corrected('210c7d9d009d0acc54ee06dd03352062');
+    expect(plan.declaration.conditions).toEqual(['Match PostgreSQL encounters to SQL Server orders by encounter ID', 'Count only encounters with no matching order']);
+    expect(() => decodeCrossSourceJoin(join, plan.declaration, catalog, [candidate])).toThrow('cross_source_filter_unsupported');
+    const declaration = { ...plan.declaration, read_columns: [...plan.declaration.read_columns, 'public.encounters.department_id'] };
+    expect(decodeCrossSourceJoin({ ...join, join_requirements: plan.declaration.conditions }, declaration, catalog, [candidate]))
+      .toMatchObject({ kind: 'left', metric: 'unmatched_left', left_group: 'public.encounters.department_id' });
+  });
+
+  it('disclosure: the description the verifier checks names the groups (it said the plan did not group by them)', () => {
+    const { plan, catalog, join, candidate } = corrected('778868c6dd9eab26d0860b6dfdfc3080');
+    const decoded = decodeCrossSourceJoin(join, plan.declaration, catalog, [candidate]);
+    expect(describeCrossSourceJoin(decoded)).toContain('grouped by public.encounters.department_id and dbo.orders.order_type');
   });
 });

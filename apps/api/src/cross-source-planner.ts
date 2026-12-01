@@ -161,9 +161,11 @@ export function decodeCrossSourceJoin(raw: unknown, declaration: PlanDeclaration
 }
 
 export function describeCrossSourceJoin(join:CrossSourceJoin):string {
+  // The verifier checks this description against the question, so it names the groups and the summed column too.
+  const groups=[join.left_group,join.right_group].filter((item):item is string=>typeof item==='string');
   const filters=join.filters?.map(filter=>[filter.column,filter.operator,
     ...(filter.value===undefined?[]:[JSON.stringify(filter.value)])].join(' ')).join(', ');
-  return `${join.metric}${join.retain_left_count?' and an independent left count':''}, ${join.kind} join on ${join.left.column} and ${join.right.column} using ${join.probable?'a probable':'a verified'} SAME_AS assertion ${join.assertion_id}${join.probable&&join.confidence!==null?` (confidence ${join.confidence})`:''}${filters?'; source filters: '+filters:''}`;
+  return `${join.metric}${join.retain_left_count?' and an independent left count':''}, ${join.kind} join on ${join.left.column} and ${join.right.column} using ${join.probable?'a probable':'a verified'} SAME_AS assertion ${join.assertion_id}${join.probable&&join.confidence!==null?` (confidence ${join.confidence})`:''}${groups.length?`; grouped by ${groups.join(' and ')}`:''}${join.right_amount?`; summing ${join.right_amount}`:''}${filters?'; source filters: '+filters:''}`;
 }
 
 /**
