@@ -13,6 +13,15 @@ const MIN_SHARED = 20;
 const MIN_CONTAINMENT = 0.98;
 const COLLECTOR = 'id-agent-v1';
 
+/** Decision 80: whether distinct values are every whole number from their smallest to their largest (1, 2, 3 … n). */
+export function unbrokenRun(values: string[]): boolean {
+  if (!values.length || values.some((value) => !/^-?\d+$/.test(value.trim()))) return false;
+  const numbers = [...new Set(values.map((value) => BigInt(value.trim())))];
+  let min = numbers[0]!; let max = numbers[0]!;
+  for (const number of numbers) { if (number < min) min = number; if (number > max) max = number; }
+  return max - min + 1n === BigInt(numbers.length);
+}
+
 type Candidate = { assetId: string; name: string; table: string; column: string; tagged: boolean; declared: boolean; home: string | null };
 
 /** Values are sorted into a coarse format so only like-shaped identifiers are compared. Computed in memory. */
@@ -105,11 +114,13 @@ export async function runIdAgent(pool: Pool, input: { tenantId: string; connecti
     const fingerprints = values ? values.map((value) => Buffer.from(fingerprintIdentifier(input.masterKey!, input.tenantId, value), 'hex')) : null;
     // Whether each value passes the sampling rule, so a whole column can be compared with a sampled one on the same values.
     const inSample = values ? values.map((value) => inIdSample(value)) : null;
+    // Decision 80: only whether the whole value set is an unbroken run of whole numbers; never a value or range.
+    const run = values && !sampled ? unbrokenRun(values) : false;
     await withTenant(pool, input.tenantId, async (client) => {
       await client.query(
-        `INSERT INTO graph.id_fields(tenant_id,asset_id,field_name,entity_hint,format_pattern,detection,confidence,active,sampled) VALUES($1,$2,$3,$4,$5,$6,$7,true,$8)
-         ON CONFLICT(tenant_id,asset_id,field_name) DO UPDATE SET entity_hint=EXCLUDED.entity_hint,format_pattern=EXCLUDED.format_pattern,detection=EXCLUDED.detection,confidence=EXCLUDED.confidence,active=true,sampled=EXCLUDED.sampled,detected_at=clock_timestamp()`,
-        [input.tenantId, candidate.assetId, candidate.name, candidate.home ?? candidate.table, format, candidate.declared ? 'declared' : 'inferred', candidate.tagged ? 1 : 0.9, sampled]);
+        `INSERT INTO graph.id_fields(tenant_id,asset_id,field_name,entity_hint,format_pattern,detection,confidence,active,sampled,unbroken_run) VALUES($1,$2,$3,$4,$5,$6,$7,true,$8,$9)
+         ON CONFLICT(tenant_id,asset_id,field_name) DO UPDATE SET entity_hint=EXCLUDED.entity_hint,format_pattern=EXCLUDED.format_pattern,detection=EXCLUDED.detection,confidence=EXCLUDED.confidence,active=true,sampled=EXCLUDED.sampled,unbroken_run=EXCLUDED.unbroken_run,detected_at=clock_timestamp()`,
+        [input.tenantId, candidate.assetId, candidate.name, candidate.home ?? candidate.table, format, candidate.declared ? 'declared' : 'inferred', candidate.tagged ? 1 : 0.9, sampled, run]);
       // Fingerprints are the field's current value set: replaced on every profile, never mixed across runs.
       await client.query('DELETE FROM graph.id_fingerprints WHERE tenant_id=$1 AND asset_id=$2 AND field_name=$3', [input.tenantId, candidate.assetId, candidate.name]);
       if (fingerprints?.length) {
@@ -147,13 +158,29 @@ type Overlap = { here: string; there: string; there_source: string; shared: stri
 export async function matchTenantIdentifiers(pool: Pool, tenantId: string): Promise<{ matches: number }> {
   return withTenant(pool, tenantId, async (client) => {
     await client.query("SELECT pg_advisory_xact_lock(hashtextextended('id-match:'||$1,0))", [tenantId]);
-    const fields = (await client.query<{ asset_id: string; source_id: string; name: string; entity_hint: string | null }>(
-      `SELECT i.asset_id,a.source_id,a.qualified_name AS name,i.entity_hint FROM graph.id_fields i JOIN graph.assets a ON a.tenant_id=i.tenant_id AND a.asset_id=i.asset_id AND a.active
+    const fields = (await client.query<{ asset_id: string; source_id: string; name: string; entity_hint: string | null; unbroken_run: boolean | null }>(
+      `SELECT i.asset_id,a.source_id,a.qualified_name AS name,i.entity_hint,i.unbroken_run FROM graph.id_fields i JOIN graph.assets a ON a.tenant_id=i.tenant_id AND a.asset_id=i.asset_id AND a.active
        JOIN registry.connections c ON c.tenant_id=a.tenant_id AND c.connection_id=a.source_id AND c.status='active'
        WHERE i.tenant_id=$1 AND i.active ORDER BY a.qualified_name, a.source_id`, [tenantId])).rows;
     const nameOf = new Map(fields.map((field) => [field.asset_id, field.name]));
     // A field's entity: its source and home table (the table it references, or its own).
     const entityOf = new Map(fields.map((field) => [field.asset_id, `${field.source_id}|${field.entity_hint ?? field.name.slice(0, field.name.lastIndexOf('.'))}`]));
+    // Decision 80: two unbroken runs of whole numbers share values whatever they identify, so such a pair needs the same
+    // column name, or keys to the same entity: each field is a key of, or references, a table of the same name in its own
+    // source (declared, or inferred at 0.98 or more).
+    const keyed = new Set((await client.query<{ asset_id: string }>(
+      `SELECT x.asset_id FROM graph.relationships r CROSS JOIN LATERAL (VALUES (r.from_asset_id),(r.to_asset_id)) x(asset_id)
+       WHERE r.tenant_id=$1 AND r.relationship_type='REFERENCES' AND EXISTS(SELECT 1 FROM graph.assertions a WHERE a.tenant_id=r.tenant_id AND a.relationship_id=r.relationship_id
+         AND a.valid_to IS NULL AND a.review_status NOT IN ('rejected','stale') AND (a.evidence_method='declared' OR a.confidence_score>=0.98))`, [tenantId])).rows.map((row) => row.asset_id));
+    const byAsset = new Map(fields.map((field) => [field.asset_id, field]));
+    const bare = (name: string) => name.slice(name.lastIndexOf('.') + 1);
+    const runsNeedMore = (here: string, there: string) => {
+      const a = byAsset.get(here); const b = byAsset.get(there);
+      if (!a?.unbroken_run || !b?.unbroken_run) return false;
+      if (bare(a.name) === bare(b.name)) return false;
+      const home = (field: typeof a) => bare(field.entity_hint ?? field.name.slice(0, field.name.lastIndexOf('.')));
+      return !(keyed.has(here) && keyed.has(there) && home(a) === home(b));
+    };
     const overlaps: Overlap[] = [];
     for (const field of fields) {
       const others = fields.filter((other) => other.source_id !== field.source_id).map((other) => other.asset_id);
@@ -191,6 +218,7 @@ export async function matchTenantIdentifiers(pool: Pool, tenantId: string): Prom
       if (!hereCount || !thereCount) continue;
       const containment = shared / Math.min(hereCount, thereCount); const jaccard = shared / (hereCount + thereCount - shared);
       if (row.here_format !== row.there_format || shared < MIN_SHARED || containment < MIN_CONTAINMENT) continue;
+      if (runsNeedMore(row.here, row.there)) continue;
       qualifying.push({ here: row.here, there: row.there, shared, hereCount, thereCount, containment, jaccard, sampled });
     }
     const best = new Map<string, Match>();

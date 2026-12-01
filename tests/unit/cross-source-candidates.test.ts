@@ -51,4 +51,12 @@ describe('cross-source candidates offered to the planner (K23)', () => {
     expect(offered[1]!.left.column).toBe('public.encounters.zy_encounter_id');
     expect(offered).toHaveLength(8); expect(omitted).toBe(4);
   });
+  it('a pair joining two different tables the question names comes before twins of one table (the left-join case)', () => {
+    // Nine exact twins on the question's tables, and the subset key encounters to orders (overlap 0.62).
+    const twins = Array.from({ length: 9 }, (_, index) => ({ ...pair(`public.encounters.k${index}`, `dbo.encounters.k${index}`, 1), overlap: 1 }));
+    const key = { ...pair('public.encounters.encounter_id', 'dbo.orders.encounter_id', 1), overlap: 0.62 };
+    const tables = [new Set(['public.encounters', 'public.orders']), new Set(['dbo.encounters', 'dbo.orders'])];
+    const { offered } = selectCrossCandidates({ candidates: [...twins, key], questionTables: tables, catalogTables: tables, namedTables: tables });
+    expect(offered[0]).toMatchObject({ left: { column: 'public.encounters.encounter_id' }, right: { column: 'dbo.orders.encounter_id' } });
+  });
 });

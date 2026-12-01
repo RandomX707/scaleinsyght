@@ -693,7 +693,7 @@ export async function retireConnection(
   if (store) await Promise.all(artifactIds.map((artifactId) => store.remove(input.tenantId, artifactId)));
 }
 
-export { runIdAgent, matchTenantIdentifiers, whenProfilesFinished, formatPattern, ID_FINGERPRINT_LIMIT } from './id-agent.js';
+export { runIdAgent, matchTenantIdentifiers, whenProfilesFinished, formatPattern, unbrokenRun, ID_FINGERPRINT_LIMIT } from './id-agent.js';
 export { DESCRIPTION_LIMITS, descriptionBatches, descriptionSubjects, describeInput, describeRequest, draftModelDescriptions, inputHash, validDraft, type DescribeCall, type DescribeRequest, type DescriptionSubject } from './descriptions.js';
 export { isObjectError, sourceErrorCode } from './source-errors.js';
 export { COPY_SIMILARITY, detectCopies, normaliseRoutine, routineSimilarity } from './copies.js';

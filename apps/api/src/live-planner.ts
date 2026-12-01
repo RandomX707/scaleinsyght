@@ -4,7 +4,7 @@ import { OpenAIModelGateway } from '@scaleinsyght/model-gateway';
 import { describeCrossSourceJoin, selectCrossCandidates, type CrossSourceCandidate } from './cross-source-planner.js';
 import type { CrossSourceJoin, QueryIntent } from '@scaleinsyght/contracts';
 import { selectSources,type CandidateSource } from './source-selection.js';
-import { CATALOG_TABLE_LIMIT, PROVIDER_ENUM_LIMIT, SCHEMA_ENUM_BUDGET, countEnumValues, narrowToEnumBudget, questionTables, selectCatalogTables } from './catalog-selection.js';
+import { CATALOG_TABLE_LIMIT, PROVIDER_ENUM_LIMIT, SCHEMA_ENUM_BUDGET, countEnumValues, namedTables, narrowToEnumBudget, questionTables, selectCatalogTables } from './catalog-selection.js';
 import { isColumnDeclarationError,decodePlannerOutput,describeLineage,describePlan,normalizeCatalogMentions,plannerSchema,verificationSchema,type DisplayLabel,type LineageRequest,type PlannerFacts } from './structured-planner.js';
 
 export type PlanningSource = {source_id:string;agent_id:string;group_id:string;group_version:number;display_name:string;connector_type:string};
@@ -62,7 +62,8 @@ export async function planLiveQuestion(pool:Pool, tenantId:string, question:stri
   // order, sorted by their columns and only then capped; pairs over the cap are counted and said, never dropped silently.
   const chooseCross=(chosen:Map<string,typeof catalogue.rows[number]['assets']>)=>sameAs?selectCrossCandidates({candidates:sameAs,
     questionTables:candidates.map(row=>{const assets=chosen.get(row.source_id)??[];const located=questionTables({question,context:priorTurns.map(turn=>turn.content).join('\n'),assets});return located.size?located:new Set(assets.map(asset=>asset.qualified_name));}),
-    catalogTables:candidates.map(row=>new Set((chosen.get(row.source_id)??[]).map(asset=>asset.qualified_name)))}):undefined;
+    catalogTables:candidates.map(row=>new Set((chosen.get(row.source_id)??[]).map(asset=>asset.qualified_name))),
+    namedTables:candidates.map(row=>namedTables({question,context:priorTurns.map(turn=>turn.content).join('\n'),assets:chosen.get(row.source_id)??[]}))}):undefined;
   // K22: the whole response schema (catalog, joins, lineage names and cross-source candidates) must stay within the
   // provider's limit on enum values (1,000), whatever the catalog's table count. Two sources of 12 and
   // 7 tables with 86 columns reached 1,043-1,277 and the provider rejected the request (HTTP 400). Narrow step by step

@@ -175,19 +175,26 @@ export function describeCrossSourceJoin(join:CrossSourceJoin):string {
 
 /**
  * The SAME_AS candidates offered to the planner (K23): only pairs that touch a table the question points at, with both
- * tables in the question's catalog, each oriented by the question's source order, strongest first (exact, then
- * containment, then overlap; columns break ties), and only then capped. Pairs over the cap are counted, never dropped silently: the count goes into the planner's input and the plan.
+ * tables in the question's catalog, each oriented by the question's source order, pairs joining two of the question's tables first,
+ * then strongest (exact, containment, overlap; columns break ties), and only then capped. Pairs over the cap are counted, never dropped silently: the count goes into the planner's input and the plan.
  */
-export function selectCrossCandidates(input: { candidates: CrossSourceCandidate[]; questionTables: Array<Set<string>>; catalogTables: Array<Set<string>>; cap?: number }): { offered: CrossSourceCandidate[]; omitted: number } {
+export function selectCrossCandidates(input: { candidates: CrossSourceCandidate[]; questionTables: Array<Set<string>>; catalogTables: Array<Set<string>>; namedTables?: Array<Set<string>>; cap?: number }): { offered: CrossSourceCandidate[]; omitted: number } {
   const tableOf = (column: string) => column.slice(0, column.lastIndexOf('.'));
   const inCatalog = (endpoint: CrossSourceCandidate['left']) => input.catalogTables[endpoint.source_index]?.has(tableOf(endpoint.column)) ?? false;
   const located = (endpoint: CrossSourceCandidate['left']) => input.questionTables[endpoint.source_index]?.has(tableOf(endpoint.column)) ?? false;
+  // How many different tables the question names (by table name) this pair joins: encounters to orders is 2 when the
+  // question names both; a twin (encounters to encounters) is at most 1.
+  const named = (endpoint: CrossSourceCandidate['left']) => input.namedTables?.[endpoint.source_index]?.has(tableOf(endpoint.column)) ?? false;
+  const bareTable = (endpoint: CrossSourceCandidate['left']) => tableOf(endpoint.column).slice(tableOf(endpoint.column).lastIndexOf('.') + 1);
+  const namedEntities = (candidate: CrossSourceCandidate) => new Set([candidate.left, candidate.right].filter(named).map(bareTable)).size;
   const relevant = input.candidates
     .map((candidate) => (candidate.left.source_index <= candidate.right.source_index ? candidate : { ...candidate, left: candidate.right, right: candidate.left }))
     .filter((candidate) => inCatalog(candidate.left) && inCatalog(candidate.right) && (located(candidate.left) || located(candidate.right)))
-    // Strongest first, so more pairs can never push the real key out of view: exact matches (the same value set), then
-    // containment (the assertion's confidence), then overlap; column names only break ties.
-    .sort((a, b) => Number((b.overlap ?? 0) >= 0.9999) - Number((a.overlap ?? 0) >= 0.9999) || (b.confidence ?? 0) - (a.confidence ?? 0)
+    // Pairs joining two different tables the question names come first, so other pairs can never push the question's
+    // key out of view; then the strongest: exact matches (the same value set), containment (the assertion's confidence), overlap;
+    // column names only break ties.
+    .sort((a, b) => namedEntities(b) - namedEntities(a)
+      || Number((b.overlap ?? 0) >= 0.9999) - Number((a.overlap ?? 0) >= 0.9999) || (b.confidence ?? 0) - (a.confidence ?? 0)
       || (b.overlap ?? 0) - (a.overlap ?? 0) || a.left.column.localeCompare(b.left.column) || a.right.column.localeCompare(b.right.column));
   const cap = input.cap ?? 8;
   return { offered: relevant.slice(0, cap), omitted: Math.max(0, relevant.length - cap) };
