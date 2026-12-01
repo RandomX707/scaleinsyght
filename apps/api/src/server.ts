@@ -6,6 +6,7 @@ import { dailyBudgetCaps } from '@scaleinsyght/model-gateway';
 import type { Pool } from 'pg';
 import { withTenant, getUsage } from '@scaleinsyght/db';
 import { recordAgentRun, tenantAgent } from '@scaleinsyght/registry';
+import { declineFinding, declineMessage, type DeclineSource } from './decline-finding.js';
 import { activateConnection, approveGovernedVersion, createConnectionDraft, createGovernedDraft, deletePersonalMemory, getApprovedGovernedVersion, getPersonalMemory, moveConnectionToGroup, putPersonalMemory, type ConnectorType, type PersonalMemoryData } from '@scaleinsyght/registry';
 import { isConnectionTestFailure, type ConnectionTestResult, type ConnectionTestStep, connectionConnectTimeout, connectionQueryTimeout, decryptConnectionSecret, encryptConnectionSecret, createExcelConnector, createPostgresConnector, createSqlServerConnector, createSnowflakeConnector, snowflakeCredentialProblem, type SnowflakeCredential, createDatabricksConnector, databricksCredentialProblem, type DatabricksCredential, type ReadOnlyConnector, type Routine, type SourceConnectorType } from '@scaleinsyght/connectors';
 import { EncryptedArtifactStore } from '@scaleinsyght/artifacts';
@@ -1007,8 +1008,23 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
     const admin = await withTenant(options.pool,current.tenantId,client=>client.query("SELECT 1 FROM core.entitlements WHERE tenant_id=$1 AND principal_id=$2 AND capability_id='tenant.admin' AND allowed AND resource_id IS NULL LIMIT 1",[current.tenantId,current.userId]));
     const technicalDetailsAllowed=Boolean(admin.rowCount);
     const modelProvenance=row.model_provenance.map(call=>call.purpose==='plan'?{...call,...publicPlannerDetails(call.typedPlan,technicalDetailsAllowed)}:call);
+    // K26: a declined question names the words that match nothing in the sources asked about (decline message only).
+    const terminal=row.terminal?.reason==='analytic_query_unsupported'&&row.state==='FAILED'
+      ?{...row.terminal,finding:await withTenant(options.pool,current.tenantId,async(client)=>{
+        const asked=(await client.query<{question:string;sources:Array<{source_id:string;display_name?:string;connector_type:string}>}>('SELECT question,sources FROM runs.planning_requests WHERE tenant_id=$1 AND run_id=$2',[current.tenantId,row.run_id])).rows[0];
+        if(!asked)return null;
+        const catalog=await client.query<{source_id:string;assets:DeclineSource['assets']}>(`SELECT c.connection_id AS source_id,coalesce(jsonb_agg(jsonb_build_object('qualified_name',d.qualified_name,'columns',coalesce(fields.columns,'[]'::jsonb)) ORDER BY d.qualified_name) FILTER(WHERE d.asset_id IS NOT NULL),'[]'::jsonb) AS assets
+          FROM registry.connections c LEFT JOIN graph.assets d ON d.tenant_id=c.tenant_id AND d.source_id=c.connection_id AND d.asset_type='dataset' AND d.active
+          LEFT JOIN LATERAL(SELECT jsonb_agg(jsonb_build_object('name',substr(f.qualified_name,length(d.qualified_name)+2),'label',p.display_name) ORDER BY f.qualified_name) AS columns FROM graph.relationships r JOIN graph.assets f ON f.tenant_id=r.tenant_id AND f.asset_id=r.to_asset_id LEFT JOIN LATERAL(SELECT display_name FROM profiler.field_profiles WHERE tenant_id=f.tenant_id AND asset_id=f.asset_id ORDER BY profile_version DESC LIMIT 1)p ON true WHERE r.tenant_id=c.tenant_id AND r.from_asset_id=d.asset_id AND r.relationship_type='CONTAINS') fields ON true
+          WHERE c.tenant_id=$1 AND c.connection_id=ANY($2::uuid[]) GROUP BY c.connection_id`,[current.tenantId,asked.sources.map(source=>source.source_id)]);
+        const byId=new Map(catalog.rows.map(item=>[item.source_id,item.assets]));
+        const found=declineFinding({question:asked.question,vocabulary:memory.vocabulary,
+          sources:asked.sources.map(source=>({name:source.display_name||source.connector_type,type:source.connector_type,assets:byId.get(source.source_id)??[]}))});
+        return found?{...found,message:declineMessage(found)}:null;
+      })}
+      :row.terminal;
     const times=row as unknown as {started_at:Date;ended_at:Date|null};
-    return reply.send({runId:row.run_id,state:row.state,stateVersion:row.state_version,startedAt:times.started_at.toISOString(),endedAt:times.ended_at?.toISOString()??null,plan:row.plan,planHash:row.plan_hash,modelProvenance,technicalDetailsAllowed,terminal:row.terminal,answer:row.answer?applyPersonalContext(row.answer as unknown as StructuredAnswer,memory):null});
+    return reply.send({runId:row.run_id,state:row.state,stateVersion:row.state_version,startedAt:times.started_at.toISOString(),endedAt:times.ended_at?.toISOString()??null,plan:row.plan,planHash:row.plan_hash,modelProvenance,technicalDetailsAllowed,terminal,answer:row.answer?applyPersonalContext(row.answer as unknown as StructuredAnswer,memory):null});
   });
   app.post<{Params:{runId:string}}>('/api/runs/:runId/retry',async(request,reply)=>{
     const current=await authenticatedSession(request);if(!current)return reply.code(401).send({error:'unauthorized'});

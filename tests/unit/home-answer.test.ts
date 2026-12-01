@@ -31,6 +31,11 @@ describe('display rule (decision 56, section 2)', () => {
   it('explains every refusal with a safe next step', () => {
     expect(refusalCopy('object_out_of_scope', ['public.patients']).explanation).toBe('public.patients is excluded in Controls, so it was not queried. An admin can change this in Controls.');
     expect(refusalCopy('analytic_sensitive_column', undefined).alternative?.kind).toBe('ask');
+    // K26: a declined question with a finding names what matched nothing; without one, the general explanation stays.
+    const finding = { message: 'No table or column in SQL Server testbed matches "charges". Closest tables: dbo.encounters.' };
+    expect(refusalCopy('analytic_query_unsupported', undefined, finding).explanation).toBe(finding.message);
+    expect(refusalCopy('analytic_query_unsupported', undefined, null).explanation).toMatch(/^I can count records/);
+    expect(refusalCopy('analytic_plan_rejected', undefined, finding).explanation).toMatch(/^I can count records/);
     expect(refusalCopy('something_new', undefined).explanation).toBe('I couldn’t answer this question from the selected sources.');
   });
 });
