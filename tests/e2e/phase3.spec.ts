@@ -87,7 +87,7 @@ test('lineage_systems_map_scopes_the_graph_and_groups_272_probable_copies', asyn
   await page.goto('/lineage');
 
   // The map: one node per connection, one arrow per pair, labelled by evidence.
-  const map = page.getByRole('figure', { name: 'Systems map' });
+  const map = page.getByRole('figure', { name: 'Connections map' });
   await expect(map.locator('[data-system]')).toHaveCount(4);
   const copies = map.locator('[data-pair="flow:s-keystone:s-aurora"]');
   await expect(copies).toHaveAttribute('aria-label', 'Keystone to Aurora Cloud: 272 probable copies');

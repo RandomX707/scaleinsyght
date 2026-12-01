@@ -92,8 +92,8 @@ function closure(start: string, edges: Edge[]) {
   return { up, down, nodes: new Set([start, ...up, ...down]), edges: used };
 }
 
-export function LineageGraph(props: { data: LineageGraphData; onAsk: (question: string) => void; onOpenDictionary: (sourceId: string) => void; loadImpact: (assetId: string) => Promise<Impact>; onCopyAction?: (relationshipId: string, action: 'flip' | 'reject') => Promise<string | null> }) {
-  const { data } = props;
+export function LineageGraph(props: { data: LineageGraphData; connections?: { id: string; name: string; connectorType: string }[]; continuation?: ReadonlySet<string>; onAsk: (question: string) => void; onOpenDictionary: (sourceId: string) => void; loadImpact: (assetId: string) => Promise<Impact>; onCopyAction?: (relationshipId: string, action: 'flip' | 'reject') => Promise<string | null> }) {
+  const { data, connections, continuation } = props;
   const [off, setOff] = useState<Partial<Record<Filter, boolean>>>({});
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [selected, setSelected] = useState<string | null>(null);
@@ -117,6 +117,7 @@ export function LineageGraph(props: { data: LineageGraphData; onAsk: (question: 
     catch { setImpact((current) => current?.assetId === assetId ? { assetId, state: 'error' } : current); }
   }
   const impactPanel = (assetId: string, name: string) => {
+    if (continuation) return null;
     const current = impact?.assetId === assetId ? impact.state : null;
     if (!current) return <Button size="small" onClick={() => void showImpact(assetId)}>Show impact</Button>;
     if (current === 'loading') return <p role="status">Finding what depends on {name}…</p>;
@@ -124,7 +125,8 @@ export function LineageGraph(props: { data: LineageGraphData; onAsk: (question: 
     return <ImpactSummary name={name} assetId={assetId} impact={current} />;
   };
 
-  const map = useMemo(() => buildSystemsMap(data.datasets, data.tableEdges, data.gaps), [data]);
+  const partialConnections = new Set(data.datasets.filter(dataset => continuation?.has(dataset.assetId)).map(dataset => dataset.sourceId));
+  const map = useMemo(() => buildSystemsMap(data.datasets, data.tableEdges, data.gaps, connections), [data, connections]);
   const systemOf = useMemo(() => new Map(data.datasets.map((dataset) => [dataset.assetId, dataset.sourceId])), [data]);
   /** Links between two systems, both directions, grouped by the unordered pair of systems. */
   const bundles = useMemo(() => {
@@ -214,8 +216,6 @@ export function LineageGraph(props: { data: LineageGraphData; onAsk: (question: 
   }, [data, open, shownKey, scope, expanded, off]);
   const fullLanes = useMemo(() => { const lane = lanesOf(data.datasets, data.tableEdges); return { lane, lanes: Math.max(0, ...lane.values()) + 1 }; }, [data]);
 
-  if (!data.datasets.length) return <EmptyState title="No lineage to show yet" description="Profile a database with views, or add a dbt project, to see how data moves between tables. Only lineage backed by declared or parsed evidence is drawn." />;
-
   const datasetById = new Map(data.datasets.map((dataset) => [dataset.assetId, dataset]));
   const fieldById = new Map(data.fields.map((field) => [field.assetId, field]));
   const gapsFor = (id: string) => data.gaps.filter((gap) => gap.assetId === id);
@@ -226,10 +226,10 @@ export function LineageGraph(props: { data: LineageGraphData; onAsk: (question: 
   const highlighted = columnClosure ? new Set([...columnClosure.nodes].map((id) => fieldById.get(id)?.datasetId).filter((id): id is string => Boolean(id))) : tableClosure?.nodes ?? null;
   const counts: Record<Filter, number> = { declared: 0, parsed: 0, observed: 0, inferred: 0, gap: data.gaps.length };
   for (const edge of data.tableEdges) counts[edge.method]++;
-  const systems = new Set(data.datasets.map((dataset) => dataset.sourceId)).size;
+  const connectionCount = map.systems.length;
   // "Nothing reads this yet" is information, not a problem; a warehouse copy that nothing reads is expected and not counted.
   const copyTarget = new Set(data.tableEdges.filter((edge) => edge.probableCopy).map((edge) => edge.to));
-  const notRead = (assetId: string) => (fullLanes.lane.get(assetId) ?? 0) < fullLanes.lanes - 1 && !data.tableEdges.some((edge) => edge.from === assetId) && !copyTarget.has(assetId);
+  const notRead = (assetId: string) => !continuation?.has(assetId) && (fullLanes.lane.get(assetId) ?? 0) < fullLanes.lanes - 1 && !data.tableEdges.some((edge) => edge.from === assetId) && !copyTarget.has(assetId);
   const unused = data.datasets.filter((dataset) => notRead(dataset.assetId)).length;
   const strong = counts.declared + counts.parsed; const evidenceParts = [
     strong ? `${strong.toLocaleString('en-US')} declared or parsed` : '', counts.observed ? `${counts.observed.toLocaleString('en-US')} observed` : '', counts.inferred ? `${counts.inferred.toLocaleString('en-US')} inferred` : '',
@@ -278,10 +278,10 @@ export function LineageGraph(props: { data: LineageGraphData; onAsk: (question: 
       const node = layout.nodes.get(dataset.assetId)!; const on = !highlighted || highlighted.has(dataset.assetId); const match = Boolean(find) && dataset.name.toLowerCase().includes(find.toLowerCase());
       const gaps = off.gap ? [] : gapsFor(dataset.assetId); const columns = layout.fieldsOf.get(dataset.assetId) ?? [];
       const isUnused = notRead(dataset.assetId);
-      const meta = isUnused ? 'nothing reads this yet' : dataset.objectType === 'view' ? 'view' : dataset.connectorType === 'dbt' ? 'dbt model' : '';
+      const meta = continuation?.has(dataset.assetId) ? 'partial path ↗' : isUnused ? 'nothing reads this yet' : dataset.objectType === 'view' ? 'view' : dataset.connectorType === 'dbt' ? 'dbt model' : '';
       return <g key={dataset.assetId} className="lnode2" opacity={on || match ? 1 : 0.25}>
         {gaps.length > 0 && <path d={`M${node.x - 34} ${node.y + 15} H${node.x - 2}`} stroke={EVIDENCE.gap.color} strokeDasharray={EVIDENCE.gap.dash} strokeWidth={2} markerEnd="url(#lineage-arrow-gap)"><title>{gaps.map((gap) => gap.reason).join('; ')}</title></path>}
-        <g role="button" tabIndex={0} aria-expanded={Boolean(open[dataset.assetId])} aria-label={`${dataset.name}, ${open[dataset.assetId] ? 'hide' : 'show'} columns`} onClick={() => chooseTable(dataset.assetId)} onKeyDown={(event) => { if (event.key === 'Enter') chooseTable(dataset.assetId); }}>
+        <g role="button" tabIndex={0} aria-expanded={Boolean(open[dataset.assetId])} aria-label={`${dataset.name}, ${open[dataset.assetId] ? 'hide' : 'show'} columns${continuation?.has(dataset.assetId) ? ', partial path continues outside this collection' : ''}`} onClick={() => chooseTable(dataset.assetId)} onKeyDown={(event) => { if (event.key === 'Enter') chooseTable(dataset.assetId); }}>
           <rect x={node.x} y={node.y} width={NODE_W} height={node.h} rx={7} fill={dataset.objectType === 'view' ? '#EEF0FC' : dataset.connectorType === 'dbt' ? '#FEFCE8' : '#FFFFFF'} stroke={selected === dataset.assetId ? '#5A67D8' : match ? '#EA580C' : '#CBD5E1'} strokeWidth={selected === dataset.assetId || match ? 2.5 : 1} />
           {columns.length > 0 && <path d={open[dataset.assetId] ? `M${node.x + 9} ${node.y + 12} l4 5 l4 -5` : `M${node.x + 10} ${node.y + 10} l5 4 l-5 4`} fill="none" stroke="#64748B" strokeWidth={1.6} strokeLinecap="round" />}
           {/* The name is cut with an ellipsis before the type label ("dbt model", "view", "nothing reads this yet"), never under it. */}
@@ -293,14 +293,14 @@ export function LineageGraph(props: { data: LineageGraphData; onAsk: (question: 
           return <g key={field.assetId} className="lcol" role="button" tabIndex={0} aria-label={`Column ${dataset.name}.${field.name}`} onClick={(event) => { event.stopPropagation(); chooseColumn(field.assetId); }} onKeyDown={(event) => { if (event.key === 'Enter') chooseColumn(field.assetId); }}>
             <rect x={node.x + 6} y={y} width={NODE_W - 12} height={ROW - 2} rx={5} fill={isSelected ? '#C7D2FE' : inPath ? '#E0E7FF' : '#FFFFFF'} stroke={isSelected ? '#5A67D8' : gap ? '#B91C1C' : '#E2E8F0'} strokeDasharray={gap ? '2 3' : undefined} />
             <text className="cn" x={node.x + 14} y={y + 15}>{field.name}</text>
-            <text className="ct" x={node.x + NODE_W - 12} y={y + 15} textAnchor="end" style={gap ? { fill: '#B91C1C' } : undefined}>{gap ? 'source missing' : shortType(field.dataType)}</text>
+            <text className="ct" x={node.x + NODE_W - 12} y={y + 15} textAnchor="end" style={gap ? { fill: '#B91C1C' } : undefined}>{gap ? 'source missing' : continuation?.has(field.assetId) ? 'continues outside ↗' : shortType(field.dataType)}</text>
           </g>;
         })}
       </g>;
     })}
   </svg>;
 
-  let detail: React.ReactNode = <article className="lineage-detail"><p className="muted">Click a table to open its columns and highlight everything upstream and downstream of it. Click a column to follow it end to end. Click a link to see its evidence.</p></article>;
+  let detail: React.ReactNode = <article className="lineage-detail"><p className="muted">Click a table to open its columns and highlight everything upstream and downstream of it. Click a column to follow its path. Click a link to see its evidence.</p></article>;
   if (edge) {
     const isColumn = data.columnEdges.includes(edge);
     const copy = edge.probableCopy;
@@ -321,17 +321,17 @@ export function LineageGraph(props: { data: LineageGraphData; onAsk: (question: 
   } else if (column && columnClosure) {
     const field = fieldById.get(column)!; const dataset = datasetById.get(field.datasetId)!;
     const ordered = [...columnClosure.nodes].sort((a, b) => (layout.lane.get(fieldById.get(a)!.datasetId) ?? 0) - (layout.lane.get(fieldById.get(b)!.datasetId) ?? 0) || label(a).localeCompare(label(b)));
-    const sources = ordered.filter((id) => !columnEdges.some((item) => item.to === id && columnClosure.edges.has(item)));
+    const sources = ordered.filter((id) => !continuation?.has(id) && !columnEdges.some((item) => item.to === id && columnClosure.edges.has(item)));
     const gaps = ordered.flatMap((id) => gapsFor(id));
     detail = <article className="lineage-detail"><div className="lineage-detail-head"><div><p className="faint">Column flow · {dataset.sourceName}</p><h2><code>{dataset.name}.{field.name}</code></h2></div>
       <div className="lineage-actions"><Button size="small" onClick={() => props.onAsk(`Where does ${dataset.name}.${field.name} come from?`)}>Ask where it comes from</Button><Button size="small" onClick={() => props.onAsk(`What breaks if ${dataset.name}.${field.name} changes?`)}>Ask what depends on it</Button></div></div>
       <div className="lineage-impact">{impactPanel(column, `${dataset.name}.${field.name}`)}</div>
       <div className="lineage-stats"><div><b>{sources.length}</b><span>source columns</span></div><div><b>{ordered.length - 1}</b><span>columns on its path</span></div><div><b>{gaps.length}</b><span>missing links</span></div></div>
-      <Table caption="Every column on its path" headers={['System', 'Column', '', 'How it gets its value']} rows={ordered.map((id) => {
+      <Table caption={ordered.some(id => continuation?.has(id)) ? 'Partial path · columns in this collection' : 'Every column on its path'} headers={['Connection', 'Column', '', 'How it gets its value']} rows={ordered.map((id) => {
         const inputs = columnEdges.filter((item) => item.to === id && columnClosure.edges.has(item));
         const role = id === column ? <Badge key="r">Selected</Badge> : columnClosure.up.has(id) ? <Badge key="r" tone="muted">Upstream</Badge> : <Badge key="r" tone="muted">Downstream</Badge>;
         return [datasetById.get(fieldById.get(id)!.datasetId)!.sourceName, <Button variant="ghost" size="small" key="c" className="lineage-link" onClick={() => chooseColumn(id)}><code>{label(id)}</code></Button>, role,
-          <div key="h">{inputs.map((item) => <div key={item.relationshipId}>{methodChip(item.method)} <span className="muted">{item.transformation === 'derived' ? 'computed' : 'copied'} from <code>{label(item.from)}</code></span></div>)}{gapsFor(id).map((gap) => <div key={gap.gapId}>{methodChip('gap')} <span className="muted">{gap.reason}</span></div>)}{!inputs.length && !gapsFor(id).length && <span className="faint">Starts here</span>}</div>];
+          <div key="h">{inputs.map((item) => <div key={item.relationshipId}>{methodChip(item.method)} <span className="muted">{item.transformation === 'derived' ? 'computed' : 'copied'} from <code>{label(item.from)}</code></span></div>)}{gapsFor(id).map((gap) => <div key={gap.gapId}>{methodChip('gap')} <span className="muted">{gap.reason}</span></div>)}{continuation?.has(id) && <div>Continues outside this collection ↗</div>}{!continuation?.has(id) && !inputs.length && !gapsFor(id).length && <span className="faint">Starts here</span>}</div>];
       })} />
       <p className="faint">Column lineage comes from parsed view SQL and dbt models. A link is drawn only when the SQL or the dbt project proves it; anything else is shown as missing.</p></article>;
   } else if (selected) {
@@ -339,13 +339,13 @@ export function LineageGraph(props: { data: LineageGraphData; onAsk: (question: 
     const methods: Record<Filter, number> = { declared: 0, parsed: 0, observed: 0, inferred: 0, gap: 0 }; for (const item of reach.edges) methods[item.method]++;
     const total = reach.edges.size || 1; const gaps = gapsFor(selected);
     const columns = layout.fieldsOf.get(selected) ?? [];
-    detail = <div className="lineage-detail-grid"><article className="lineage-detail"><div><p className="faint">{dataset.sourceName}</p><h2>{dataset.name}</h2></div>
-      <div className="lineage-stats"><div><b>{[...reach.up].filter((id) => !tableEdges.some((item) => item.to === id)).length}</b><span>starting points</span></div><div><b>{reach.nodes.size - 1}</b><span>objects on its paths</span></div><div><b>{reach.down.size}</b><span>objects affected by a change here</span></div></div>
+    detail = <div className="lineage-detail-grid"><article className="lineage-detail"><div><p className="faint">{dataset.sourceName}</p><h2>{dataset.name}</h2>{[...reach.nodes].some(id => continuation?.has(id)) && <p>Partial path · continues outside this collection ↗</p>}</div>
+      <div className="lineage-stats"><div><b>{[...reach.up].filter((id) => !continuation?.has(id) && !tableEdges.some((item) => item.to === id)).length}</b><span>starting points</span></div><div><b>{reach.nodes.size - 1}</b><span>objects on its paths</span></div><div><b>{reach.down.size}</b><span>objects affected by a change here</span></div></div>
       <div><p className="faint">How its links are known ({reach.edges.size} links)</p><div className="lineage-coverage">{(Object.keys(EVIDENCE) as Filter[]).map((key) => methods[key] ? <i key={key} style={{ width: `${(methods[key] / total) * 100}%`, background: EVIDENCE[key].color }} /> : null)}</div>
         <p className="lineage-legend">{(Object.keys(EVIDENCE) as Filter[]).filter((key) => methods[key]).map((key) => <span key={key}>{EVIDENCE[key].label} {methods[key]}</span>)}</p></div>
       <div><h3>Direct inputs</h3><ul className="lineage-inputs">{tableEdges.filter((item) => item.to === selected).map((item) => <li key={item.relationshipId}><b>{label(item.from)}</b> {methodChip(item.method)}<div className="faint">{item.explanations.join(' ')}</div></li>)}
         {gaps.map((gap) => <li key={gap.gapId}>{methodChip('gap')}<div className="faint">{gap.reason}</div></li>)}
-        {!tableEdges.some((item) => item.to === selected) && !gaps.length && <li className="faint">Nothing upstream: this is where the data starts.</li>}</ul></div>
+        {!continuation?.has(selected) && !tableEdges.some((item) => item.to === selected) && !gaps.length && <li className="faint">Nothing upstream: this is where the data starts.</li>}</ul></div>
       <div className="lineage-actions"><Button size="small" onClick={() => props.onOpenDictionary(dataset.sourceId)}>Open in Dictionary</Button></div>
       <div className="lineage-impact">{impactPanel(selected, dataset.name)}</div></article>
       <article className="lineage-detail"><h2>Columns and where they come from</h2><Table caption={`Columns of ${dataset.name}`} headers={['Column', 'Type', 'Comes from']} rows={columns.map((field) => {
@@ -368,12 +368,20 @@ export function LineageGraph(props: { data: LineageGraphData; onAsk: (question: 
   const scopeLabel = scope.kind === 'all' ? '' : scope.kind === 'system' ? systemName(scope.id) : (() => { const pair = map.pairs.find((item) => item.key === scope.key); return pair ? `${systemName(pair.from)} ${pair.sameData ? 'and' : 'to'} ${systemName(pair.to)}` : ''; })();
   const chooseScope = (next: MapScope) => { setScope(next); setSelected(null); setEdgeId(null); };
 
+  const summary = <>
+    <div className="lineage-tiles"><div><b>{data.datasets.length}</b><span>tables and views</span></div><div><b>{connectionCount}</b><span>connections</span></div><div><b>{data.tableEdges.length.toLocaleString('en-US')}</b><span>links{evidenceParts.length ? `: ${evidenceParts.join(', ')}` : ''}</span></div><div><b>{counts.inferred + counts.gap}</b><span>probable or missing links</span></div><div className="lineage-tile-neutral"><b>{unused.toLocaleString('en-US')}</b><span>nothing reads these yet</span></div></div>
+    {map.systems.length > 0 && <SystemsMap systems={map.systems} pairs={map.pairs} scope={scope} partialConnections={partialConnections} onScope={chooseScope} />}
+  </>;
+  if (!data.datasets.length) return <div className="lineage-graph-page">
+    {(continuation || map.systems.length > 0) && summary}
+    <EmptyState title="No lineage to show yet" description="Profile a database with views, or add a dbt project, to see how data moves between tables." />
+  </div>;
+
   return <div className="lineage-graph-page">
-    <div className="lineage-tiles"><div><b>{data.datasets.length}</b><span>tables and views</span></div><div><b>{systems}</b><span>systems on the path</span></div><div><b>{data.tableEdges.length.toLocaleString('en-US')}</b><span>links{evidenceParts.length ? `: ${evidenceParts.join(', ')}` : ''}</span></div><div><b>{counts.inferred + counts.gap}</b><span>probable or missing links</span></div><div className="lineage-tile-neutral"><b>{unused.toLocaleString('en-US')}</b><span>nothing reads these yet</span></div></div>
-    {map.systems.length > 1 && <SystemsMap systems={map.systems} pairs={map.pairs} scope={scope} onScope={chooseScope} />}
+    {summary}
     <article className="lineage-canvas-card">
       {scopeLabel && <p className="lineage-scope" role="status">Showing {scopeLabel}: {shownDatasets.length.toLocaleString('en-US')} of {data.datasets.length.toLocaleString('en-US')} tables and views. <Button size="small" onClick={() => chooseScope({ kind: 'all' })}>Show everything</Button></p>}
-      {grouped.length > 0 && <ul className="lineage-bundles" aria-label="Grouped links between systems">{grouped.map((bundle) => {
+      {grouped.length > 0 && <ul className="lineage-bundles" aria-label="Grouped links between connections">{grouped.map((bundle) => {
         const style = EVIDENCE_STYLE[weakest(bundle.counts)]; const open = Boolean(expanded[bundle.key]);
         return <li key={bundle.key}><Button size="small" className="lineage-bundle" aria-expanded={open} data-bundle={bundle.key} onClick={() => setExpanded({ ...expanded, [bundle.key]: !open })}>
           <i aria-hidden="true" style={{ borderTop: `3px ${style.dash ? 'dashed' : 'solid'} ${style.color}` }} />
@@ -388,7 +396,7 @@ export function LineageGraph(props: { data: LineageGraphData; onAsk: (question: 
         {(selected || column || edgeId || find) && <Button size="small" onClick={clear}>Clear</Button>}</div>
         <div className="lineage-filters"><Button size="small" onClick={() => setOpen(Object.fromEntries(data.datasets.map((dataset) => [dataset.assetId, true])))}>Show all columns</Button><Button size="small" onClick={() => setOpen({})}>Hide all columns</Button></div></div>
       <div className="lwrap">{graph}</div>
-      <p className="faint">Click a table to open its columns; click a column to follow it end to end. Blue boxes are views, yellow boxes are dbt models. A red dotted arrow is a missing link: its source is not visible to any connected source.</p>
+      <p className="faint">Click a table to open its columns; click a column to follow its path. Blue boxes are views, yellow boxes are dbt models. A red dotted arrow is a missing link: its source is not visible to any connected source.</p>
     </article>
     {detail}
   </div>;

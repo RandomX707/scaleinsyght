@@ -67,7 +67,7 @@ export function AgentsScreen(props: { connections: Connection[]; request: Reques
   }
   const agent = (title: string, detail: string, className = '') => <div className={`agent-node ${className}`.trim()}><b>{title}</b><span>{detail}</span></div>;
   return <section className="agents-page">
-    <div className="page-heading"><div><h1>Agents</h1><p>One agent per connector, collating agents per group of related sources, one orchestrator, and your own agent in front.</p></div>
+    <div className="page-heading"><div><h1>Agents</h1><p>One agent per connector, collating agents per group of related sources, one orchestrator, and your own agent in front.</p><p>Each connection belongs to one collating source group for joins. Collections organise the Lineage and Connectors pages.</p></div>
       {groups.length > 1 && <Button aria-pressed={adjusting} onClick={() => setAdjusting(!adjusting)}>{adjusting ? 'Done adjusting' : 'Adjust groups'}</Button>}</div>
     {error && <p role="alert" className="error">{error}</p>}{message && <p role="status">{message}</p>}
     <article className="agent-tiers" aria-label="How the agents are arranged">
@@ -75,7 +75,7 @@ export function AgentsScreen(props: { connections: Connection[]; request: Reques
       <span className="agent-down" aria-hidden="true">↓</span>
       {agent('Orchestrator agent', 'Plans and routes every question')}
       <span className="agent-down" aria-hidden="true">↓</span>
-      {groups.length ? <div className="agent-groups">{groups.map((group) => <section className="agent-group" key={group.groupId} aria-label={`Collating agent for ${list(group.members.map(name))}`}>
+      {groups.length ? <div className="agent-groups" role="group" aria-label="Collating source groups"><h2>Collating source groups</h2>{groups.map((group) => <section className="agent-group" key={group.groupId} aria-label={`Collating agent for ${list(group.members.map(name))}`}>
         <div className="agent-group-head"><b>Collating agent · {list(group.members.map(name))}</b><Badge tone="muted">Proposed by profiler</Badge></div>
         <div className="agent-row">{group.members.map((member) => <div key={member.connectionId} className="agent-member">{agent(name(member), `${TYPE[member.connectorType] ?? member.connectorType} agent`)}
           {adjusting && <Select aria-label={`Move ${name(member)} to`} value="" onChange={(event) => { if (event.target.value) void move(member.connectionId, event.target.value); }}>
