@@ -64,29 +64,6 @@ const comparisons = new Map([
   ['>','gt'],['>=','gte'],['<','lt'],['<=','lte'],
 ]);
 
-// Join requirements in the existing declaration are evaluated by the join operator itself.
-function joinRequirement(condition:string,catalog:PlannerCatalog,candidate:CrossSourceCandidate,request:Record<string,unknown>):boolean {
-  const normalize=(name:string)=>name.toLowerCase().trim().replace(/^the /,'')
-    .split(/[\s_-]+/).map(word=>word.replace(/s$/,'')).join(' ').replace(/ line$/,'');
-  const refersTo=(phrase:string|undefined,endpoint:Endpoint)=>{
-    if(!phrase)return false;
-    const table=endpoint.column.split('.').at(-2)??'';
-    const display=catalog[endpoint.source_index]?.name??'';
-    const displayNoun=display.split(/\s+/).at(-1)??'';
-    return [table,display,displayNoun].filter(Boolean).some(name=>normalize(name)===normalize(phrase));
-  };
-  const [left,right]=[candidate.left,candidate.right];
-  const linked=/^only (.+) linked to (.+)$/i.exec(condition);
-  const matched=/^at least one matching (.+)$/i.exec(condition);
-  const unmatched=/^no matching (.+)$/i.exec(condition);
-  const independent=/^count all (.+) before joining$/i.exec(condition);
-  const sum=/^sum (.+) only for linked (.+)$/i.exec(condition);
-  return (request.kind==='inner' && ((refersTo(linked?.[1],right)&&refersTo(linked?.[2],left))||refersTo(matched?.[1],right)))
-    || (request.kind==='left' && request.metric==='unmatched_left' && refersTo(unmatched?.[1],right))
-    || (request.retain_left_count===true && refersTo(independent?.[1],left))
-    || (request.metric==='right_totals' && request.kind==='inner' && refersTo(sum?.[1],right)&&refersTo(sum?.[2],left));
-}
-
 function bindsAsFilter(condition:string,read:Set<string>,catalog:PlannerCatalog,candidate:CrossSourceCandidate):boolean {
   const match=/^([\w.]+)\s*(is not null|is null|is not\s+|equals\s+|is\s+|>=|<=|!=|<>|=|>|<)/i.exec(condition);
   if (!match) return false;
@@ -106,7 +83,6 @@ function filtersFor(declaration:PlanDeclaration, catalog:PlannerCatalog, candida
       if (bindsAsFilter(condition,read,catalog,candidate)) throw new Error('cross_source_join_requirement_is_a_filter');
       continue;
     }
-    if (joinRequirement(condition,catalog,candidate,request)) continue;
 
     // Conditions are model-authored prose. Accept a single bound field and scalar comparison, never SQL or a compound expression.
     const match=/^([\w.]+)\s*(is not null|is null|is not\s+|equals\s+|is\s+|>=|<=|!=|<>|=|>|<)\s*(.*)$/i.exec(condition);
