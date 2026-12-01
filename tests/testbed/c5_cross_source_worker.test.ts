@@ -122,6 +122,9 @@ it.runIf(process.env.CROSS_SOURCE_JOIN_ENABLED!=='false')('c5 mixed connector ty
       const {response:{content}}=JSON.parse(readFileSync(directory+'/'+filename,'utf8'));
       const response=JSON.parse(content);
       response.cross_source_join.assertion_id=assertionId;
+      // Recorded before the key columns (K24) and join requirements (K19) were part of the plan. Every condition in these
+      // four plans only says which rows match ("No matching SQL Server charge"), so all of them are join requirements.
+      Object.assign(response.cross_source_join,{left_key:candidate.left.column,right_key:candidate.right.column,join_requirements:response.declaration.conditions});
       const join=decodePlannerOutput(JSON.stringify(response),catalog,[],[],[],[candidate]).crossSourceJoin!;
       return createCrossSourceAnalyticPlan({
         question:'Replay the recorded cross-source '+scenario+' plan',runId:randomUUID(),join:{...join,limits},

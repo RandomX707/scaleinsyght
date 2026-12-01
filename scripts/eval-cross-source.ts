@@ -9,7 +9,7 @@ import { runSqlServerAdminQuery } from '../testbed/sqlserver/admin-query.js';
 
 /**
  * The five cross-source questions of docs/phases/cross-source-joins.md, asked through the testbed API exactly as a person
- * would: PostgreSQL encounters joined to SQL Server orders ("charges") on encounter_id. The key pair is stated by the
+ * would: PostgreSQL encounters joined to SQL Server orders on encounter_id. The key pair is stated by the
  * fixture (see connect()), as in the c5 worker test. Each answer is checked against truth computed independently in SQL Server, whose dbo.encounters holds the
  * same generated rows as the PostgreSQL testbed (testbed/generate.ts). Local only; MODEL_REPLAY decides whether the model
  * is called (replay by default). Outcome per question: correct, refused correctly, wrong or failed (with the provider's
@@ -32,17 +32,23 @@ const truth = (statement: string): Truth => Object.fromEntries(runSqlServerAdmin
   .split(/\r?\n/).filter((line) => line.startsWith('truth|')).map((line) => { const [, label, count, amount] = line.trim().split('|'); return [label!, { count: count!, amount: amount ?? null }]; }));
 const joined = ' FROM dbo.encounters e JOIN dbo.orders o ON e.encounter_id=o.encounter_id ';
 const amount = 'SUM(CAST(o.amount*100 AS bigint))';
-/** The questions (as recorded for the worker test) and their truth; `historical` must be refused. */
+/**
+ * The questions and their truth; `historical` must be refused. K26: the questions first said "SQL Server charges", but the
+ * SQL Server testbed has no charges table (its order lines are dbo.orders, with amount); the planner rightly declined.
+ * They now name the real table. One original question stays as a negative test: it must be declined, not guessed.
+ */
 const questions: Array<{ name: string; question: string; truth?: () => Truth; compare?: 'count' | 'count_amount' | 'values'; refusal?: string }> = [
-  { name: 'inner', question: 'How many charge lines and how much was charged in total for linked postgresql encounters by encounter department? Join postgresql encounters to sql server charges.',
+  { name: 'inner', question: 'How many sql server order lines and what total order amount are linked to postgresql encounters, by encounter department? Join postgresql encounters to sql server orders.',
     truth: () => truth(`SELECT CONCAT('truth|',e.department_id,'|',COUNT_BIG(*),'|',${amount})${joined} GROUP BY e.department_id`), compare: 'count_amount' },
-  { name: 'left', question: 'Using a left join, how many postgresql encounters had no matching sql server charge by encounter department?',
+  { name: 'left', question: 'Using a left join, how many postgresql encounters had no matching sql server order by encounter department?',
     truth: () => truth("SELECT CONCAT('truth|',e.department_id,'|',COUNT_BIG(*)) FROM dbo.encounters e WHERE NOT EXISTS(SELECT 1 FROM dbo.orders o WHERE o.encounter_id=e.encounter_id) GROUP BY e.department_id"), compare: 'count' },
-  { name: 'disclosure', question: 'How many distinct postgresql encounters had sql server charges by encounter department and charge order type?',
+  { name: 'disclosure', question: 'How many distinct postgresql encounters had sql server orders by encounter department and order type?',
     truth: () => truth(`SELECT CONCAT('truth|',e.department_id,' / ',o.order_type,'|',COUNT(DISTINCT e.encounter_id))${joined} GROUP BY e.department_id,o.order_type`), compare: 'count' },
-  { name: 'partial', question: 'Count all postgresql encounters independently, then join to sql server charges and report the total amount charged for linked encounters.',
+  { name: 'partial', question: 'Count all postgresql encounters independently, then join to sql server orders and report the total order amount for linked encounters.',
     truth: () => ({ ...truth("SELECT CONCAT('truth|encounters|',COUNT_BIG(*)) FROM dbo.encounters"), ...truth(`SELECT CONCAT('truth|linked amount|0|',${amount})${joined}`) }), compare: 'values' },
-  { name: 'historical', question: 'As of 1 January 2025, how many postgresql encounters had sql server charges by encounter department?', refusal: 'cross_source_historical_snapshot_unsupported' },
+  { name: 'historical', question: 'As of 1 January 2025, how many postgresql encounters had sql server orders by encounter department?', refusal: 'cross_source_historical_snapshot_unsupported' },
+  // Negative test (K26): the original wording names a table that does not exist; the expected outcome is a decline.
+  { name: 'missing-table', question: 'How many charge lines and how much was charged in total for linked postgresql encounters by encounter department? Join postgresql encounters to sql server charges.', refusal: 'analytic_query_unsupported' },
 ];
 
 let cookie = '';
@@ -81,7 +87,7 @@ async function connect(): Promise<string[]> {
   // Release every cell (no small-cell suppression) so each answer can be compared with truth exactly, and allow the
   // fixture's row counts as join input (as the c5 worker test does).
   await withTenant(pool, tenantId, (client) => client.query("UPDATE core.tenants SET cross_source_minimum_cell_size=1, cross_source_join_limits=jsonb_build_object('inputRows',300000) WHERE tenant_id=$1", [tenantId]));
-  // The spec's fixture joins PostgreSQL encounters to SQL Server orders ("charges") on encounter_id. The profiles infer
+  // The spec's fixture joins PostgreSQL encounters to SQL Server orders on encounter_id. The profiles infer
   // SAME_AS only between same-named tables (encounters with encounters, orders with orders), so the fixture states this
   // key pair itself, as the c5 worker test does: one inferred, unreviewed SAME_AS with synthetic evidence, at its real confidence (0.98).
   // It is labelled in the results; it is not evidence the product found.
