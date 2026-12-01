@@ -83,7 +83,7 @@ jobs:
       - name: Show running and slow PostgreSQL statements
         if: failure()
         run: |
-          psql "$DATABASE_URL_SUPERUSER" -c "SELECT pid, now()-query_start AS running, state, wait_event_type, wait_event, left(query, 4000) AS query FROM pg_stat_activity WHERE datname LIKE 'si_test%' AND state <> 'idle'"
+          psql "$DATABASE_URL_SUPERUSER" -c "SELECT pid, usename, backend_type, now()-query_start AS running, state, wait_event_type, wait_event, left(query, 4000) AS query FROM pg_stat_activity WHERE datname LIKE 'si_test%' AND state IS DISTINCT FROM 'idle'"
           docker logs "${{ job.services.postgres.id }}" 2>&1 | grep -E -A120 "duration: [0-9]{4,}" | tail -600
       - run: pnpm exec playwright install --with-deps chromium
       - run: pnpm test:e2e
