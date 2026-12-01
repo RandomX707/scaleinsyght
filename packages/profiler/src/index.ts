@@ -137,7 +137,10 @@ export async function runProfile(
     /** A claimed background discovery job (decision 57): progress is written as it goes and every write is fenced. */
     job?: DiscoveryJob;
     /** The job's lease heartbeat, kept by the caller until the job is finished (relationships and findings included). */
-    beat?: { stop: () => void; lost: () => boolean } },
+    beat?: { stop: () => void; lost: () => boolean };
+    /** Steps that belong to the profile (ID matching, drafted descriptions): run before the job reports complete, so no
+     * one can act on a completed profile (Retry, Remove) while they are still running. Failures are logged, not fatal. */
+    followUps?: (jobId: string | undefined) => Promise<void> },
 ): Promise<ProfileSummary> {
   const started = performance.now();
   const scope = await readEffectiveScope(pool, input.tenantId, input.connectionId);
@@ -438,6 +441,10 @@ export async function runProfile(
     if (job) await holdDiscovery(client, job);
     await inferProbableCopies(client, { tenantId: input.tenantId, connectionId: input.connectionId, jobId });
   });
+  if (input.followUps) {
+    try { await input.followUps(job?.jobId); }
+    catch (error) { console.error(`After-profile step failed for connection ${input.connectionId}: ${error instanceof Error && /^[\w:-]{1,80}$/.test(error.message) ? error.message : 'after_profile_failed'}`); }
+  }
   if (job && !(await finishDiscovery(pool, job, { state: 'COMPLETED' }))) throw new StaleDiscoveryJobError();
   return {
     ...(lineage ? { lineage } : {}),
@@ -722,12 +729,10 @@ export async function runNextDiscovery(pool: Pool, connectorFor: (tenantId: stri
   const beat = heartbeat(pool, job, leaseMs);
   try {
     connector = await connectorFor(job.tenantId, job.connectionId);
-    await runProfile(pool, { tenantId: job.tenantId, connectionId: job.connectionId, connector, jobType: job.jobType ?? 'discovery', job, beat });
-    await matchWhenLast(pool, job.tenantId);
-    if (afterProfile) {
-      try { await afterProfile(job.tenantId, job.connectionId); }
-      catch (error) { console.error(`After-profile step failed for connection ${job.connectionId}: ${error instanceof Error && /^[\w:-]{1,80}$/.test(error.message) ? error.message : 'after_profile_failed'}`); }
-    }
+    // ID matching and drafted descriptions run inside the job, before it reports complete (s12 on #124: a connection
+    // removed right after its profile completed had its descriptions drafted from a half-retired catalog).
+    await runProfile(pool, { tenantId: job.tenantId, connectionId: job.connectionId, connector, jobType: job.jobType ?? 'discovery', job, beat,
+      followUps: async (jobId) => { await matchWhenLast(pool, job.tenantId, jobId); if (afterProfile) await afterProfile(job.tenantId, job.connectionId); } });
   } catch (error) {
     if (error instanceof StaleDiscoveryJobError) return true;
     const code = sourceErrorCode(error);
@@ -743,8 +748,8 @@ export async function runNextDiscovery(pool: Pool, connectorFor: (tenantId: stri
 }
 
 /** After a job is finished: if it was the tenant's last open profile, match identifiers across connections. Never fails the job. */
-async function matchWhenLast(pool: Pool, tenantId: string): Promise<void> {
-  try { await whenProfilesFinished(pool, tenantId); }
+async function matchWhenLast(pool: Pool, tenantId: string, exceptJob?: string): Promise<void> {
+  try { await whenProfilesFinished(pool, tenantId, exceptJob); }
   catch (error) { console.error(`ID matching failed for tenant ${tenantId}: ${error instanceof Error && /^[\w:-]{1,80}$/.test(error.message) ? error.message : 'id_matching_failed'}`); }
 }
 

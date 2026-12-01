@@ -229,4 +229,15 @@ describe('contract 5 background profile resilience', () => {
     const stored = await withTenant(migratePool, tenantId, (db) => db.query('SELECT failure_code FROM profiler.jobs WHERE tenant_id=$1', [tenantId]));
     expect(JSON.stringify(stored.rows)).not.toContain('10.0.0.9');
   });
+
+  it('c5_a_profile_reports_complete_only_after_its_follow_up_steps', async () => {
+    // s12 on #124: a connection removed right after its profile reported complete had its descriptions drafted from a
+    // half-retired catalog, because ID matching and drafting ran after COMPLETED. They now run inside the job.
+    const { tenantId, jobId } = await tenantWithConnection('follow-ups');
+    const seen: string[] = [];
+    expect(await runNextDiscovery(workerPool, async () => createGoldenConnector(listGoldenSources().find((item) => item.type === 'postgres')!.id), tenantId, undefined,
+      async () => { seen.push((await jobRow(tenantId, jobId)).state); })).toBe(true);
+    expect(seen).toEqual(['RUNNING']);
+    expect((await jobRow(tenantId, jobId)).state).toBe('COMPLETED');
+  });
 });
