@@ -1,3 +1,5 @@
+import { SAME_AS_CANDIDATES_SQL } from '../../apps/api/src/live-planner.js';
+import { SAME_AS_CANDIDATES_BEFORE_K31 } from '../support/same-as-candidates-before-k31.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -89,5 +91,15 @@ describe('S5 ID agent and ID trace on the testbed', () => {
     const stored = await withTenant(adminPool, tenantId, async (db) => (await db.query<{ n: string }>(
       `SELECT ((SELECT count(*) FROM graph.evidence WHERE tenant_id=$1 AND safe_metadata::text LIKE '%'||$2||'%')+(SELECT count(*) FROM graph.id_fields WHERE tenant_id=$1 AND (entity_hint LIKE '%'||$2||'%' OR format_pattern LIKE '%'||$2||'%')))::text AS n`, [tenantId, mrn])).rows[0]!.n);
     expect(stored).toBe('0');
+  });
+
+  it('k31_the_rewritten_same_as_candidate_query_returns_exactly_what_the_old_one_did_on_the_testbed', async () => {
+    const ids = (await withTenant(adminPool, tenantId, (db) => db.query<{ connection_id: string }>("SELECT connection_id FROM registry.connections WHERE tenant_id=$1 AND connector_type IN ('postgres','sql_server') AND status='active' ORDER BY connector_type", [tenantId]))).rows.map((row) => row.connection_id);
+    expect(ids).toHaveLength(2);
+    const run = (sql: string) => withTenant(appPool, tenantId, async (db) => (await db.query(sql, [tenantId, ids])).rows);
+    const before = await run(SAME_AS_CANDIDATES_BEFORE_K31); const after = await run(SAME_AS_CANDIDATES_SQL);
+    expect(before.length).toBeGreaterThan(0);
+    // Same candidates, same order, same count; overlap is what the strongest-first ordering reads.
+    expect(after).toEqual(before);
   });
 });

@@ -12,6 +12,37 @@ export type PlanningSource = {source_id:string;agent_id:string;group_id:string;g
 /** The question's sources are too wide for one planner request, even narrowed to five tables each (K22). */
 export class PlannerSchemaTooLargeError extends Error { readonly code='planner_schema_too_large'; constructor(){super('planner_schema_too_large');} }
 
+/** The SAME_AS candidates offered to the planner, for the selected sources ($1 tenant, $2 source ids in order). */
+export const SAME_AS_CANDIDATES_SQL = `-- K31 test stall (1 Dec 2026): planned from row estimates for a tenant the table statistics had not seen yet (its rows
+       -- bulk-written after the last ANALYZE), PostgreSQL estimated one asset and cross-joined the tenant's assets with each
+       -- other (89-113 s for 5,898 fields). The tenant's live SAME_AS assertions come first (a small, materialized set), and
+       -- each side's asset is then fetched by primary key, one row at a time (OFFSET 0, as in K4), so no estimate can turn it
+       -- into a cross join. Same filters and order as before (tests/contracts/c3_same_as_candidates_plan_stable.test.ts).
+       WITH pairs AS MATERIALIZED (
+         SELECT a.assertion_id,a.review_status,a.verification,a.confidence_score,a.evidence_ids,a.tenant_id,r.from_asset_id,r.to_asset_id
+         FROM graph.relationships r JOIN graph.assertions a ON a.tenant_id=r.tenant_id AND a.relationship_id=r.relationship_id
+         WHERE r.tenant_id=$1 AND a.tenant_id=$1 AND r.relationship_type='SAME_AS' AND a.valid_to IS NULL AND a.review_status IN ('accepted','unreviewed'))
+       SELECT p.assertion_id, 'SAME_AS' AS relationship_type, p.review_status,p.verification,p.confidence_score::float8 AS confidence,
+          -- Overlap of the two value sets (shared / union) from the fingerprint evidence; 1 means the same set (exact).
+          (SELECT CASE WHEN (e.safe_metadata->>'shared') IS NULL THEN NULL ELSE (e.safe_metadata->>'shared')::float8/NULLIF((e.safe_metadata->>'here_count')::float8+(e.safe_metadata->>'there_count')::float8-(e.safe_metadata->>'shared')::float8,0) END
+             FROM graph.evidence e WHERE e.tenant_id=p.tenant_id AND e.evidence_id=p.evidence_ids[1]) AS overlap,
+          true AS current,
+          jsonb_build_object('source_index',array_position($2::uuid[],l.source_id)-1,'source_id',l.source_id,'field_id',l.asset_id,'column',l.qualified_name) AS "left",
+          jsonb_build_object('source_index',array_position($2::uuid[],rr.source_id)-1,'source_id',rr.source_id,'field_id',rr.asset_id,'column',rr.qualified_name) AS "right",
+          'text' AS key_type
+       FROM pairs p
+       CROSS JOIN LATERAL (SELECT f.asset_id,f.source_id,f.qualified_name FROM graph.assets f WHERE f.tenant_id=$1 AND f.asset_id=p.from_asset_id
+         AND f.active AND f.asset_type='field' AND f.source_id=ANY($2::uuid[])
+         -- Identifier fields only (the ID agent's active fields on both sides).
+         AND EXISTS(SELECT 1 FROM graph.id_fields i WHERE i.tenant_id=$1 AND i.asset_id=f.asset_id AND i.active) OFFSET 0) l
+       CROSS JOIN LATERAL (SELECT f.asset_id,f.source_id,f.qualified_name FROM graph.assets f WHERE f.tenant_id=$1 AND f.asset_id=p.to_asset_id
+         AND f.active AND f.asset_type='field' AND f.source_id=ANY($2::uuid[])
+         AND EXISTS(SELECT 1 FROM graph.id_fields i WHERE i.tenant_id=$1 AND i.asset_id=f.asset_id AND i.active) OFFSET 0) rr
+       WHERE l.source_id<>rr.source_id
+       -- Ties are broken by the two columns' names, which are stable; assertion ids are random per tenant, so ordering by
+       -- them gave each run a different candidate order (and request), which could never replay.
+       ORDER BY LEAST(l.qualified_name,rr.qualified_name), GREATEST(l.qualified_name,rr.qualified_name), p.assertion_id LIMIT 500`;
+
 export async function planLiveQuestion(pool:Pool, tenantId:string, question:string, candidates:PlanningSource[], priorTurns:Array<{role:'user'|'assistant';content:string}>, principalId?:string) {
   let selected=candidates;
   let intents:QueryIntent[]|undefined;
@@ -35,35 +66,17 @@ export async function planLiveQuestion(pool:Pool, tenantId:string, question:stri
   const lineageExtras=candidates.map(row=>linked.rows.filter(item=>item.source_ref===`warehouse:${row.source_id}`).map(item=>item.qualified_name));
   const sameAs: CrossSourceCandidate[] | undefined = process.env.CROSS_SOURCE_JOIN_ENABLED!=='false' && candidates.length>1
     ? await withTenant(pool,tenantId,async(client)=>(await client.query<CrossSourceCandidate>(
-      `SELECT a.assertion_id, 'SAME_AS' AS relationship_type, a.review_status,a.verification,a.confidence_score::float8 AS confidence,
-          -- Overlap of the two value sets (shared / union) from the fingerprint evidence; 1 means the same set (exact).
-          (SELECT CASE WHEN (e.safe_metadata->>'shared') IS NULL THEN NULL ELSE (e.safe_metadata->>'shared')::float8/NULLIF((e.safe_metadata->>'here_count')::float8+(e.safe_metadata->>'there_count')::float8-(e.safe_metadata->>'shared')::float8,0) END
-             FROM graph.evidence e WHERE e.tenant_id=a.tenant_id AND e.evidence_id=a.evidence_ids[1]) AS overlap,
-          true AS current,
-          jsonb_build_object('source_index',array_position($2::uuid[],l.source_id)-1,'source_id',l.source_id,'field_id',l.asset_id,'column',l.qualified_name) AS "left",
-          jsonb_build_object('source_index',array_position($2::uuid[],rr.source_id)-1,'source_id',rr.source_id,'field_id',rr.asset_id,'column',rr.qualified_name) AS "right",
-          'text' AS key_type
-       FROM graph.assertions a JOIN graph.relationships r USING(tenant_id,relationship_id)
-       JOIN graph.assets l ON l.tenant_id=r.tenant_id AND l.asset_id=r.from_asset_id
-       JOIN graph.assets rr ON rr.tenant_id=r.tenant_id AND rr.asset_id=r.to_asset_id
-       -- Identifier fields only (the ID agent's active fields on both sides).
-       JOIN graph.id_fields il ON il.tenant_id=l.tenant_id AND il.asset_id=l.asset_id AND il.active
-       JOIN graph.id_fields ir ON ir.tenant_id=rr.tenant_id AND ir.asset_id=rr.asset_id AND ir.active
-       WHERE a.tenant_id=$1 AND a.valid_to IS NULL AND a.review_status IN ('accepted','unreviewed')
-         AND l.active AND rr.active AND l.asset_type='field' AND rr.asset_type='field' AND r.relationship_type='SAME_AS'
-         AND l.source_id=ANY($2::uuid[]) AND rr.source_id=ANY($2::uuid[]) AND l.source_id<>rr.source_id
-       -- Ties are broken by the two columns' names, which are stable; assertion ids are random per tenant, so ordering by
-       -- them gave each run a different candidate order (and request), which could never replay.
-       ORDER BY LEAST(l.qualified_name,rr.qualified_name), GREATEST(l.qualified_name,rr.qualified_name), a.assertion_id LIMIT 500`,
+      SAME_AS_CANDIDATES_SQL,
       [tenantId,candidates.filter(source=>['postgres','sql_server'].includes(source.connector_type)).map(source=>source.source_id).length===candidates.length
         ? candidates.map(source=>source.source_id) : []])).rows)
     : undefined;
   // K21, K23: the pairs offered are those touching the tables this question points at, oriented by the question's source
   // order, sorted by their columns and only then capped; pairs over the cap are counted and said, never dropped silently.
+  let crossCap=8;
   const chooseCross=(chosen:Map<string,typeof catalogue.rows[number]['assets']>)=>sameAs?selectCrossCandidates({candidates:sameAs,
     questionTables:candidates.map(row=>{const assets=chosen.get(row.source_id)??[];const located=questionTables({question,context:priorTurns.map(turn=>turn.content).join('\n'),assets});return located.size?located:new Set(assets.map(asset=>asset.qualified_name));}),
     catalogTables:candidates.map(row=>new Set((chosen.get(row.source_id)??[]).map(asset=>asset.qualified_name))),
-    namedTables:candidates.map(row=>namedTables({question,context:priorTurns.map(turn=>turn.content).join('\n'),assets:chosen.get(row.source_id)??[]}))}):undefined;
+    namedTables:candidates.map(row=>namedTables({question,context:priorTurns.map(turn=>turn.content).join('\n'),assets:chosen.get(row.source_id)??[]})),cap:crossCap}):undefined;
   // K22: the whole response schema (catalog, joins, lineage names and cross-source candidates) must stay within the
   // provider's limit on enum values (1,000), whatever the catalog's table count. Two sources of 12 and
   // 7 tables with 86 columns reached 1,043-1,277 and the provider rejected the request (HTTP 400). Narrow step by step
@@ -77,7 +90,21 @@ export async function planLiveQuestion(pool:Pool, tenantId:string, question:stri
   const catalogOnly=(chosen:Map<string,typeof catalogue.rows[number]['assets']>)=>countEnumValues(plannerSchema(
     candidates.map((row,index)=>({index,name:row.display_name||row.connector_type,type:row.connector_type,assets:chosen.get(row.source_id)??[]})),joinsWithin(chosen),[]));
   const fullCount=(chosen:Map<string,typeof catalogue.rows[number]['assets']>)=>countEnumValues(draftSchema(chosen));
-  const fitted=narrowToEnumBudget(narrow,chosen=>(isNarrowed&&catalogOnly(chosen)>SCHEMA_ENUM_BUDGET)||fullCount(chosen)>PROVIDER_ENUM_LIMIT,fullCount);
+  let fitted=narrowToEnumBudget(narrow,chosen=>(isNarrowed&&catalogOnly(chosen)>SCHEMA_ENUM_BUDGET)||fullCount(chosen)>PROVIDER_ENUM_LIMIT,fullCount);
+  // K31: still over at five tables per source (wide tables, or SAME_AS candidates repeating their columns), so count only
+  // the tables each selected source's question names by table name, with up to two join neighbours; a selected source
+  // whose tables the question does not name contributes none. Then offer fewer SAME_AS candidates before giving up.
+  if(!fitted){
+    const context=priorTurns.map(turn=>turn.content).join('\n');
+    const namedOnly=new Map(candidates.map((row,index)=>{
+      const assets=catalogById.get(row.source_id)??[];const named=namedTables({question,context,assets});
+      const neighbours=new Set(relationships.rows.filter(join=>join.source_index===index).flatMap(join=>{const from=tableOf(join.from_name);const to=tableOf(join.to_name);
+        return named.has(from)&&!named.has(to)?[to]:named.has(to)&&!named.has(from)?[from]:[];}));
+      const kept=new Set([...named,...[...neighbours].sort().slice(0,2)]);
+      return [row.source_id,assets.filter(asset=>kept.has(asset.qualified_name))];
+    }));
+    for(const cap of [8,4,2]){crossCap=cap;if(fullCount(namedOnly)<=PROVIDER_ENUM_LIMIT){fitted=namedOnly;break;}}
+  }
   if(!fitted)throw new PlannerSchemaTooLargeError();
   const plannerCatalogById=fitted;
   const plannerJoins=joinsWithin(plannerCatalogById);
