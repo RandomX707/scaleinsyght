@@ -48,7 +48,7 @@ export function crossSourceResponseSchema(catalog: PlannerCatalog, candidates: r
       kind:literal(['inner','left']),
       // K19: the declaration's conditions that only say which rows match across sources ("only encounters with a
       // charge", "including encounters with none"). The join type applies them; they are never read as value filters.
-      join_requirements:{type:'array',items:{type:'string'}},
+      join_requirements:{type:'array',items:{type:'string'},description:'Copy here every declaration condition that only says which rows match across the two sources or how the join counts them: only rows with a match (inner), rows with no match (left with unmatched_left), or counting all left rows independently of the join (retain_left_count). Never a condition on a column value.'},
       metric:literal(['right_totals','matched_left_keys','unmatched_left']),
       snapshot:literal(['current','historical']),retain_left_count:{type:'boolean'},
       left_group:nullable(fields(candidate.left)),right_group:nullable(fields(candidate.right)),right_amount:nullable(fields(candidate.right)),
