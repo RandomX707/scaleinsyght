@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { config, parse } from 'dotenv';
 import { Client } from 'pg';
 import { adminUrl } from '@scaleinsyght/db';
+import { describeBlocking, sessionsToHandle, type Session } from './test-db-sessions.js';
 
 const envPath = resolve(process.cwd(), '.env');
 const requestedDatabase = process.env.SI_TEST_DATABASE;
@@ -40,7 +41,15 @@ try {
     throw new Error(`Refusing to reset ${testDatabase} because si_migrate does not own it`);
   }
   // Model spend is tallied by the gateway as each live call is recorded (SPEND_TALLY_FILE); nothing is read here.
-  await admin.query(`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`, [testDatabase]);
+  // End only our own roles' sessions; autovacuum is left to DROP DATABASE; wait for anything else (test-db-sessions.ts).
+  const sessions = async () => (await admin.query<Session>(`SELECT pid, usename, backend_type FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`, [testDatabase])).rows;
+  for (let waited = 0; ; waited++) {
+    const plan = sessionsToHandle(await sessions());
+    if (plan.end.length) await admin.query('SELECT pg_terminate_backend(pid) FROM unnest($1::int[]) AS pid', [plan.end]);
+    if (!plan.waitFor.length) break;
+    if (waited >= 30) throw new Error(describeBlocking(testDatabase, plan.waitFor));
+    await new Promise((done) => setTimeout(done, 1_000));
+  }
   if (state.rowCount) { await admin.query('SET ROLE si_migrate'); await admin.query(`DROP DATABASE ${testDatabase}`); await admin.query('RESET ROLE'); }
   await admin.query(`CREATE DATABASE ${testDatabase} OWNER si_migrate`);
   await admin.query('SET ROLE si_migrate');
