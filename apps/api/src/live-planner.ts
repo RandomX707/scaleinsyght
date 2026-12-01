@@ -36,6 +36,9 @@ export async function planLiveQuestion(pool:Pool, tenantId:string, question:stri
   const sameAs: CrossSourceCandidate[] | undefined = process.env.CROSS_SOURCE_JOIN_ENABLED!=='false' && candidates.length>1
     ? await withTenant(pool,tenantId,async(client)=>(await client.query<CrossSourceCandidate>(
       `SELECT a.assertion_id, 'SAME_AS' AS relationship_type, a.review_status,a.verification,a.confidence_score::float8 AS confidence,
+          -- Overlap of the two value sets (shared / union) from the fingerprint evidence; 1 means the same set (exact).
+          (SELECT CASE WHEN (e.safe_metadata->>'shared') IS NULL THEN NULL ELSE (e.safe_metadata->>'shared')::float8/NULLIF((e.safe_metadata->>'here_count')::float8+(e.safe_metadata->>'there_count')::float8-(e.safe_metadata->>'shared')::float8,0) END
+             FROM graph.evidence e WHERE e.tenant_id=a.tenant_id AND e.evidence_id=a.evidence_ids[1]) AS overlap,
           true AS current,
           jsonb_build_object('source_index',array_position($2::uuid[],l.source_id)-1,'source_id',l.source_id,'field_id',l.asset_id,'column',l.qualified_name) AS "left",
           jsonb_build_object('source_index',array_position($2::uuid[],rr.source_id)-1,'source_id',rr.source_id,'field_id',rr.asset_id,'column',rr.qualified_name) AS "right",

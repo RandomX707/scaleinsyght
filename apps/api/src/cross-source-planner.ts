@@ -10,6 +10,8 @@ export type CrossSourceCandidate = {
   review_status: 'accepted' | 'unreviewed' | 'rejected' | 'disputed' | 'stale';
   verification: 'unverified' | 'run_verified' | 'reconciled';
   confidence: number | null;
+  /** Shared values over the union of both sets, from the fingerprint evidence: 1 is the same set (exact). */
+  overlap?: number | null;
   key_type: CrossSourceJoin['key_type'];
   current: boolean;
 };
@@ -173,8 +175,8 @@ export function describeCrossSourceJoin(join:CrossSourceJoin):string {
 
 /**
  * The SAME_AS candidates offered to the planner (K23): only pairs that touch a table the question points at, with both
- * tables in the question's catalog, each oriented by the question's source order, sorted by its columns, and only then
- * capped. Pairs over the cap are counted, never dropped silently: the count goes into the planner's input and the plan.
+ * tables in the question's catalog, each oriented by the question's source order, strongest first (exact, then
+ * containment, then overlap; columns break ties), and only then capped. Pairs over the cap are counted, never dropped silently: the count goes into the planner's input and the plan.
  */
 export function selectCrossCandidates(input: { candidates: CrossSourceCandidate[]; questionTables: Array<Set<string>>; catalogTables: Array<Set<string>>; cap?: number }): { offered: CrossSourceCandidate[]; omitted: number } {
   const tableOf = (column: string) => column.slice(0, column.lastIndexOf('.'));
@@ -183,7 +185,10 @@ export function selectCrossCandidates(input: { candidates: CrossSourceCandidate[
   const relevant = input.candidates
     .map((candidate) => (candidate.left.source_index <= candidate.right.source_index ? candidate : { ...candidate, left: candidate.right, right: candidate.left }))
     .filter((candidate) => inCatalog(candidate.left) && inCatalog(candidate.right) && (located(candidate.left) || located(candidate.right)))
-    .sort((a, b) => a.left.column.localeCompare(b.left.column) || a.right.column.localeCompare(b.right.column));
+    // Strongest first, so more pairs can never push the real key out of view: exact matches (the same value set), then
+    // containment (the assertion's confidence), then overlap; column names only break ties.
+    .sort((a, b) => Number((b.overlap ?? 0) >= 0.9999) - Number((a.overlap ?? 0) >= 0.9999) || (b.confidence ?? 0) - (a.confidence ?? 0)
+      || (b.overlap ?? 0) - (a.overlap ?? 0) || a.left.column.localeCompare(b.left.column) || a.right.column.localeCompare(b.right.column));
   const cap = input.cap ?? 8;
   return { offered: relevant.slice(0, cap), omitted: Math.max(0, relevant.length - cap) };
 }
