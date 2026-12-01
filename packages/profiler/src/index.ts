@@ -442,6 +442,8 @@ export async function runProfile(
     await inferProbableCopies(client, { tenantId: input.tenantId, connectionId: input.connectionId, jobId });
   });
   if (input.followUps) {
+    // Shown on the Profile page as its own step ("Writing descriptions"); the job is still RUNNING.
+    if (job) await reportDiscovery(pool, job, { phase: 'describing' });
     try { await input.followUps(job?.jobId); }
     catch (error) { console.error(`After-profile step failed for connection ${input.connectionId}: ${error instanceof Error && /^[\w:-]{1,80}$/.test(error.message) ? error.message : 'after_profile_failed'}`); }
   }
@@ -739,7 +741,7 @@ export async function runNextDiscovery(pool: Pool, connectorFor: (tenantId: stri
     const stored = await withTenant(pool, job.tenantId, (client) => client.query<{ phase: string | null }>('SELECT phase FROM profiler.jobs WHERE tenant_id=$1 AND job_id=$2', [job.tenantId, job.jobId]));
     // Decision 73: a nightly run that found the warehouse suspended (and may not resume it) is a skip, not a failure.
     if (code === 'source_warehouse_suspended') { await finishDiscovery(pool, job, { state: 'CANCELLED', failureCode: code }); return true; }
-    await finishDiscovery(pool, job, { state: stored.rows[0]?.phase === 'relationships' ? 'PARTIAL' : 'FAILED', failureCode: code });
+    await finishDiscovery(pool, job, { state: stored.rows[0]?.phase === 'relationships' || stored.rows[0]?.phase === 'describing' ? 'PARTIAL' : 'FAILED', failureCode: code });
     await matchWhenLast(pool, job.tenantId);
     // The reason code and connection only: driver messages can carry host or user names.
     console.error(`Profile (${job.jobType ?? 'discovery'}) failed for connection ${job.connectionId} (tenant ${job.tenantId}): ${code}`);

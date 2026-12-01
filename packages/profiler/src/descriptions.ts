@@ -120,7 +120,11 @@ export async function draftModelDescriptions(pool: Pool, input: { tenantId: stri
   const pending = subjects.filter((subject) => !state.described.has(subject.name) && !(state.drafts.get(subject.name)?.equals(inputHash(subject))));
   const result = { objects: subjects.length, pending: pending.length, drafted: 0, kept: 0, failedBatches: 0, calls: 0, stopped: null as string | null };
   const failed: DescriptionSubject[] = [];
+  // A connection removed (retired) while drafting runs gets no more calls or writes: checked before every batch.
+  const active = async () => (await withTenant(pool, input.tenantId, (client) => client.query<{ status: string }>('SELECT status FROM registry.connections WHERE tenant_id=$1 AND connection_id=$2',
+    [input.tenantId, input.connectionId]))).rows[0]?.status === 'active';
   for (const batch of descriptionBatches(pending)) {
+    if (!result.stopped && !(await active())) result.stopped = 'connection_not_active';
     if (result.stopped) { failed.push(...batch); continue; }
     let parsed: { descriptions?: Array<{ name?: unknown; text?: unknown }> };
     try { result.calls++; parsed = JSON.parse((await input.complete(describeRequest(input.tenantId, batch))).text) as typeof parsed; }
@@ -141,6 +145,7 @@ export async function draftModelDescriptions(pool: Pool, input: { tenantId: stri
       }
     });
   }
+  if (result.stopped === 'connection_not_active') { result.kept = failed.length; return result; }
   // An object that changed but could not be redrafted falls back to the template rather than show an outdated draft.
   const stale = failed.filter((subject) => state.drafts.has(subject.name)).map((subject) => subject.name);
   if (stale.length) await withTenant(pool, input.tenantId, (client) => client.query(`DELETE FROM graph.description_reviews WHERE tenant_id=$1 AND source_id=$2 AND field_name='' AND status='draft' AND drafted_by='model' AND qualified_name=ANY($3::text[])`,

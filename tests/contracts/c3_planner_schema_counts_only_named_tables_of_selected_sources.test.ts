@@ -26,6 +26,9 @@ const migratePool = new Pool({ connectionString: url('DATABASE_URL_MIGRATE') });
 const tag = randomUUID().replaceAll('-', '').slice(0, 8); const tenantId = `k31-${tag}`;
 const small = [`k31pg_${tag}`, `k31ms_${tag}`]; const large = [`k31sf_${tag}`, `k31em_${tag}`];
 const sources = new Map<string, PlanningSource>();
+const MODEL_KEYS = ['MODEL_REPLAY', 'MODEL_REPLAY_DIR', 'MODEL_REPLAY_MISSES_DIR', 'MODEL_REPLAY_MISSES_FILE', 'OPENAI_API_KEY', 'MODEL_BASE_URL', 'MODEL_CHEAP', 'MODEL_DEFAULT',
+  'MODEL_PLANNING', 'MODEL_DAILY_COST_CAP_USD', 'MODEL_DAILY_USER_COST_CAP_USD', 'IDENTIFIER_FINGERPRINT_KEY', 'MODEL_PRICING_JSON'] as const;
+const saved = new Map<string, string | undefined>();
 const misses = mkdtempSync(join(tmpdir(), 'k31-misses-')); const replay = mkdtempSync(join(tmpdir(), 'k31-replay-'));
 const only = (name: string): ReadOnlyConnector => {
   const real = createPostgresConnector({ connectionString: url('DATABASE_URL_MIGRATE'), statementTimeoutMs: 20_000 });
@@ -53,7 +56,13 @@ async function plan(question: string, names: string[]) {
 describe('contract 3 planner schema counts only the named tables of the selected sources (K31)', () => {
   beforeAll(async () => {
     process.env.ARTIFACT_MASTER_KEY ??= Buffer.alloc(32, 9).toString('base64');
-    Object.assign(process.env, { MODEL_REPLAY: 'replay', MODEL_REPLAY_DIR: replay, MODEL_REPLAY_MISSES_DIR: misses, MODEL_REPLAY_MISSES_FILE: join(misses, 'misses.log') });
+    // Synthetic model settings, never a real key or address (as c7_model_gateway_contract): the test must not depend on a
+    // developer's .env, and replay mode never reaches the network. Restored afterwards.
+    for (const key of MODEL_KEYS) saved.set(key, process.env[key]);
+    Object.assign(process.env, { MODEL_REPLAY: 'replay', MODEL_REPLAY_DIR: replay, MODEL_REPLAY_MISSES_DIR: misses, MODEL_REPLAY_MISSES_FILE: join(misses, 'misses.log'),
+      OPENAI_API_KEY: 'synthetic-test-key-never-real', MODEL_BASE_URL: 'https://gateway.invalid/v1', MODEL_CHEAP: 'test-cheap', MODEL_DEFAULT: 'test-strong', MODEL_PLANNING: 'test-strong',
+      MODEL_DAILY_COST_CAP_USD: '2', MODEL_DAILY_USER_COST_CAP_USD: '2', IDENTIFIER_FINGERPRINT_KEY: 'f'.repeat(48),
+      MODEL_PRICING_JSON: JSON.stringify({ 'test-cheap': { inputPerMillionUsd: 0.2, outputPerMillionUsd: 0.8 }, 'test-strong': { inputPerMillionUsd: 2, outputPerMillionUsd: 10 } }) });
     // Two small systems: encounters and orders keyed by the same encounter numbers, and five more tables whose columns
     // the question's words match (as on 4284), so ordinary narrowing keeps them.
     for (const schema of small) {
@@ -83,13 +92,14 @@ describe('contract 3 planner schema counts only the named tables of the selected
   }, 600_000);
   afterAll(async () => {
     for (const schema of [...small, ...large]) await migratePool.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
-    for (const key of ['MODEL_REPLAY', 'MODEL_REPLAY_DIR', 'MODEL_REPLAY_MISSES_DIR', 'MODEL_REPLAY_MISSES_FILE']) delete process.env[key];
+    for (const [key, value] of saved) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
     rmSync(misses, { recursive: true, force: true }); rmSync(replay, { recursive: true, force: true }); await appPool.end(); await migratePool.end();
   });
 
   it('c3_two_small_selected_sources_fit_by_counting_only_the_tables_the_question_names', async () => {
     const result = await plan('How many orders have a matching encounter in the other system?', small);
-    expect(result.error).not.toBe('planner_schema_too_large');
+    // Planning reached the model gateway, which recorded the request it would have sent (no model in replay).
+    expect(result.error).toBe('model_replay_missing');
     expect(result.enums).not.toBeNull(); expect(result.enums!).toBeLessThanOrEqual(PROVIDER_ENUM_LIMIT);
     // The tables the question names are in, in both selected sources; the large unselected sources are not.
     for (const [index, schema] of small.entries()) expect(result.tables[index]).toEqual(expect.arrayContaining([`${schema}.encounters`, `${schema}.orders`]));
@@ -98,7 +108,7 @@ describe('contract 3 planner schema counts only the named tables of the selected
 
   it('c3_all_sources_selected_still_fit_the_large_unnamed_ones_contribute_no_tables', async () => {
     const result = await plan('How many orders have a matching encounter in the other system?', [...small, ...large]);
-    expect(result.error).not.toBe('planner_schema_too_large');
+    expect(result.error).toBe('model_replay_missing');
     expect(result.enums!).toBeLessThanOrEqual(PROVIDER_ENUM_LIMIT);
     expect(result.tables[2]).toEqual([]); expect(result.tables[3]).toEqual([]);
   }, 120_000);

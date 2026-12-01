@@ -9,7 +9,7 @@ import { withTenant } from '@scaleinsyght/db';
  */
 export type ProfileJobType = 'discovery' | 'profile' | 'nightly';
 export type DiscoveryJob = { tenantId: string; connectionId: string; jobId: string; token: number; jobType?: ProfileJobType };
-export type JobPhase = 'queued' | 'listing' | 'profiling' | 'relationships' | 'done';
+export type JobPhase = 'queued' | 'listing' | 'profiling' | 'relationships' | 'describing' | 'done';
 export const DISCOVERY_LEASE_MS = Number(process.env.DISCOVERY_LEASE_MS ?? 120_000);
 /** A job whose worker died this many times is failed rather than retried forever. */
 export const DISCOVERY_MAX_CLAIMS = 3;
