@@ -67,8 +67,11 @@ describe('contract 6 deterministic SAME_AS matching (K21)', () => {
       ANALYZE ${schema}.encounters; ANALYZE ${schema}.orders;`);
     const forward = await profileAll('forward');
     const reverse = await profileAll('reverse');
-    // Each field's closest match is its same-named twin in the other system, chosen from both sides alike.
-    expect(forward.list).toEqual([`${systems[0]}.encounters.encounter_id -> ${systems[1]}.encounters.encounter_id`, `${systems[0]}.orders.encounter_id -> ${systems[1]}.orders.encounter_id`]);
+    // K20: every pair that passes the fingerprint rules, not only each field's closest twin: orders.encounter_id (a subset)
+    // matches encounters.encounter_id across the two systems as well.
+    const [a, b] = systems as [string, string];
+    expect(forward.list).toEqual([`${a}.encounters.encounter_id -> ${b}.encounters.encounter_id`, `${a}.encounters.encounter_id -> ${b}.orders.encounter_id`,
+      `${a}.orders.encounter_id -> ${b}.encounters.encounter_id`, `${a}.orders.encounter_id -> ${b}.orders.encounter_id`]);
     expect(reverse.list).toEqual(forward.list);
     // Each pair in one canonical direction: from the field whose qualified name sorts first.
     for (const pair of forward.list) { const [from, to] = pair.split(' -> ') as [string, string]; expect(from <= to, pair).toBe(true); }
@@ -86,5 +89,25 @@ describe('contract 6 deterministic SAME_AS matching (K21)', () => {
     const job = (await withTenant(migratePool, tenantId, (db) => db.query<{ job_id: string }>("INSERT INTO profiler.jobs(tenant_id,connection_id,job_type,state) VALUES($1,$2,'discovery','RUNNING') RETURNING job_id", [tenantId, connection]))).rows[0]!.job_id;
     expect(await whenProfilesFinished(appPool, tenantId)).toBeNull();
     expect(await whenProfilesFinished(appPool, tenantId, job)).toMatchObject({ matches: expect.any(Number) });
+  }, 180_000);
+
+  it('c6_identifiers_match_across_differently_named_tables_k20', async () => {
+    // A third system that renamed its tables (pat_enc.enc_id): same values, no same-named table anywhere.
+    const renamed = `sc_${tag}`;
+    await migratePool.query(`CREATE SCHEMA ${renamed}; CREATE TABLE ${renamed}.pat_enc(enc_id text NOT NULL); COMMENT ON COLUMN ${renamed}.pat_enc.enc_id IS 'sensitivity:identifier';
+      INSERT INTO ${renamed}.pat_enc SELECT 'E' || lpad(n::text, 5, '0') FROM generate_series(1, 450) n; ANALYZE ${renamed}.pat_enc;`);
+    try {
+      const tenantId = `same-as-renamed-${randomUUID()}`;
+      const userId = await withTenant(migratePool, tenantId, async (db) => {
+        await db.query('INSERT INTO core.tenants(tenant_id,name) VALUES($1,$1)', [tenantId]);
+        return (await db.query<{ user_id: string }>('INSERT INTO core.users(tenant_id,email,password_hash) VALUES($1,$2,$3) RETURNING user_id', [tenantId, `${tenantId}@synthetic.example`, hashPassword('synthetic-password')])).rows[0]!.user_id;
+      });
+      for (const schema of [systems[0]!, renamed]) {
+        const { connectionId } = await activateConnection(appPool, { tenantId, principalId: userId, connectorType: 'postgres' });
+        await runProfile(appPool, { tenantId, connectionId, connector: only(schema), jobType: 'discovery' });
+      }
+      // 450 of pat_enc's values are among encounters' 500 (containment 1); orders' 400 are all among pat_enc's 450.
+      expect(await sameAsList(tenantId)).toEqual([`${systems[0]}.encounters.encounter_id -> ${renamed}.pat_enc.enc_id`, `${systems[0]}.orders.encounter_id -> ${renamed}.pat_enc.enc_id`]);
+    } finally { await migratePool.query(`DROP SCHEMA IF EXISTS ${renamed} CASCADE`); }
   }, 180_000);
 });

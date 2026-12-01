@@ -171,10 +171,14 @@ export async function matchTenantIdentifiers(pool: Pool, tenantId: string): Prom
        FROM shared s JOIN fields h ON h.asset_id=s.here JOIN fields t ON t.asset_id=s.there JOIN sizes hs ON hs.asset_id=s.here JOIN sizes ts ON ts.asset_id=s.there`,
       [tenantId, field.source_id, others, field.asset_id])).rows);
     }
-    // One best match per field and other connection: almost all of the smaller set matched, then the closest set size,
-    // then the other field's name. Taken from every field's side, so the result does not depend on which side ran last.
+    // K20: every pair that passes the fingerprint rules (same format, enough shared values, almost all of the smaller set
+    // matched) is a match, whatever the tables are called. Keeping only one best match per field and other connection
+    // dropped real ones: public.encounters.encounter_id matched dbo.encounters.encounter_id (the same set) but never
+    // dbo.orders.encounter_id (a subset), so a renamed or related table in another system could not be joined.
+    // A pair seen from both sides is one match, stored from the field whose name sorts first; the list depends only on
+    // the fields and their values, never on profile order (K21).
     type Match = { here: string; there: string; shared: number; hereCount: number; thereCount: number; containment: number; jaccard: number; sampled: boolean };
-    const best = new Map<string, Match>();
+    const pairs = new Map<string, Match>();
     for (const row of overlaps) {
       // When either field was sampled, both are compared on the values the consistent rule keeps (decision 61).
       const sampled = row.sampled;
@@ -182,15 +186,8 @@ export async function matchTenantIdentifiers(pool: Pool, tenantId: string): Prom
       if (!hereCount || !thereCount) continue;
       const containment = shared / Math.min(hereCount, thereCount); const jaccard = shared / (hereCount + thereCount - shared);
       if (row.here_format !== row.there_format || shared < MIN_SHARED || containment < MIN_CONTAINMENT) continue;
-      const key = `${row.here}\0${row.there_source}`; const current = best.get(key);
-      const better = !current || jaccard > current.jaccard || (jaccard === current.jaccard && (nameOf.get(row.there) ?? '') < (nameOf.get(current.there) ?? ''));
-      if (better) best.set(key, { here: row.here, there: row.there, shared, hereCount, thereCount, containment, jaccard, sampled });
-    }
-    // A pair chosen from both sides is one match; stored from the field whose name sorts first.
-    const pairs = new Map<string, Match>();
-    for (const match of best.values()) {
-      const [from, to] = (nameOf.get(match.here) ?? '') <= (nameOf.get(match.there) ?? '') ? [match.here, match.there] : [match.there, match.here];
-      if (!pairs.has(`${from}|${to}`)) pairs.set(`${from}|${to}`, match);
+      const [from, to] = (nameOf.get(row.here) ?? '') <= (nameOf.get(row.there) ?? '') ? [row.here, row.there] : [row.there, row.here];
+      if (!pairs.has(`${from}|${to}`)) pairs.set(`${from}|${to}`, { here: row.here, there: row.there, shared, hereCount, thereCount, containment, jaccard, sampled });
     }
     const kept = new Set<string>();
     for (const [key, match] of [...pairs.entries()].sort(([a], [b]) => a.localeCompare(b))) {
