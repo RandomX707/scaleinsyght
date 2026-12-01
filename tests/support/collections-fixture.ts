@@ -49,12 +49,14 @@ export async function collectionsFixture(pool: Pool, { admin = true, links = tru
       INSERT INTO graph.relationships (tenant_id,family,relationship_type,from_asset_id,to_asset_id,granularity) VALUES
         ($1,'data_flow','MAPS_TO',$2,$3,'dataset'),
         ($1,'data_flow','MAPS_TO',$4,$3,'dataset'),
-        ($1,'structural','REFERENCES',$2,$4,'dataset')
+        ($1,'structural','REFERENCES',$2,$4,'dataset'),
+        ($1,'data_flow','MAPS_TO',$4,$2,'dataset')
       RETURNING relationship_id`, [tenantId, from, to, ignored]);
     await db.query(`INSERT INTO graph.assertions (tenant_id,relationship_id,evidence_method,review_status,evidence_ids,collector_version) VALUES
       ($1,$2,'parsed','unreviewed',ARRAY[gen_random_uuid()],'collections-fixture'),
       ($1,$3,'declared','rejected',ARRAY[gen_random_uuid()],'collections-fixture'),
-      ($1,$4,'declared','unreviewed',ARRAY[gen_random_uuid()],'collections-fixture')`,
+      ($1,$4,'declared','unreviewed',ARRAY[gen_random_uuid()],'collections-fixture'),
+      ($1,$5,'declared','stale',ARRAY[gen_random_uuid()],'collections-fixture')`,
     [tenantId, ...relationships.rows.map(row => row.relationship_id)]);
   });
   return { tenantId, email, userId, intake, warehouse, notes, connection };
