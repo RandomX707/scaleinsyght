@@ -106,4 +106,12 @@ describe('contract 3 cross-source planner replay', () => {
       cross_source_join:{...replay.cross_source_join,join_requirements:['dbo.charges.amount >= 10']}})).toThrow('cross_source_join_requirement_is_a_filter');
     expect(()=>decode({...replay,cross_source_join:{...replay.cross_source_join,join_requirements:['Only matched encounters']}})).toThrow('cross_source_join_requirement_undeclared');
   });
+
+  it('the join_requirements guidance names every kind of row-matching condition, inside SAME_AS candidates only (K27)', () => {
+    const schema=crossSourceResponseSchema(catalog,[assertion]) as {anyOf:Array<{properties?:{join_requirements?:{description?:string}}}>};
+    const description=schema.anyOf.find(item=>item.properties)!.properties!.join_requirements!.description!;
+    for(const phrase of ['only rows with a match','rows with no match','counting all left rows independently'])expect(description).toContain(phrase);
+    // A question offered no SAME_AS candidates has no cross-source schema at all, so its request is unchanged.
+    expect(JSON.stringify(plannerSchema(catalog,[],[]))).not.toContain('join_requirements');
+  });
 });
