@@ -40,7 +40,12 @@ test('lineage_systems_map_shows_each_connection_type_icon_without_overlap', asyn
   for (const [system, type] of Object.entries(expected)) {
     const node = map.locator(`[data-system="${system}"]`);
     await expect(node.locator('svg.ui-connector-icon')).toHaveAttribute('data-connector-type', type);
-    await noOverlap(node.locator('svg.ui-connector-icon'), node.locator('.lineage-map-name'), (await box(node.locator('rect').first())).x + (await box(node.locator('rect').first())).width - 8);
+    // A 28 px logo centred on the left; the name and the type line both start after it and stay inside the box.
+    const frame = await box(node.locator('rect').first()); const logoBox = await box(node.locator('svg.ui-connector-icon'));
+    expect(logoBox).toMatchObject({ width: 28, height: 28 });
+    expect(logoBox.y).toBeGreaterThanOrEqual(frame.y); expect(logoBox.y + logoBox.height).toBeLessThanOrEqual(frame.y + frame.height);
+    await noOverlap(node.locator('svg.ui-connector-icon'), node.locator('.lineage-map-name'), frame.x + frame.width - 8);
+    await noOverlap(node.locator('svg.ui-connector-icon'), node.locator('.lineage-map-type'), frame.x + frame.width - 8);
   }
   // PostgreSQL to Snowflake: two distinct icons.
   const pg = await map.locator('[data-system="s-keystone"] svg.ui-connector-icon').innerHTML();
@@ -70,6 +75,7 @@ test('lineage_detailed_graph_headers_and_nodes_show_the_type_icon_without_overla
   for (const [title, type] of [[`${LONG} · PostgreSQL`, 'postgres'], ['Aurora Cloud · Snowflake', 'snowflake'], ['Hospital dbt · dbt', 'dbt'], ['Ward reports · Tableau', 'tableau']] as const) {
     const header = page.locator('g.lineage-group-head').filter({ has: page.locator('text.gh', { hasText: title.slice(0, 20) }) });
     await expect(header.locator('svg.ui-connector-icon')).toHaveAttribute('data-connector-type', type);
+    expect(await box(header.locator('svg.ui-connector-icon'))).toMatchObject({ width: 18, height: 18 });
     const i = await box(header.locator('svg.ui-connector-icon')); const t = await box(header.locator('text.gh'));
     expect(i.x + i.width).toBeLessThanOrEqual(t.x + 0.5);
     // Only a cut header carries a tooltip with the full name (an uncut one reads exactly as before).

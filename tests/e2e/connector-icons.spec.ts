@@ -5,8 +5,8 @@ import { hashPassword } from '@scaleinsyght/api/server';
 import { activateConnection } from '@scaleinsyght/registry';
 import { collectionsTestPool } from '../support/collections-fixture.js';
 
-// Decision 82: connector identity from the canonical connector type (never the connection's name), neutral icons until
-// written permission for vendor logos. A controlled fixture: these tests prove rendering, not live connector behaviour.
+// Decision 82: connector identity from the canonical connector type (never the connection's name): the vendor's logo,
+// bundled with the app. A controlled fixture: these tests prove rendering, not live connector behaviour.
 test.use({ viewport: { width: 1440, height: 900 } });
 const password = 'connector-icons-test-only';
 const fixture = [
@@ -41,25 +41,38 @@ function sameOriginOnly(page: Page) {
 }
 // Captures for the UI report (scripts/compose-ui-screens.ts pairs them with the prototype).
 const capture = (page: Page, name: string) => page.screenshot({ path: `docs/acceptance/connector-icons/${name}.png`, animations: 'disabled' });
+const LOGO: Record<string, RegExp> = { postgres: /postgresql\.svg$|Simple Icons.*postgresql/, snowflake: /snowflake\.svg$|Simple Icons.*snowflake/, sql_server: /sql-server\.svg$|SQL Server/, excel: /excel\.svg$|Excel/, dbt: /dbt\.svg$|dbt Labs/ };
+/** The logo an icon shows (a local file URL in development, inline data in a production build), decoded. */
+const logo = async (icon: ReturnType<Page['locator']>) => decodeURIComponent((await icon.locator('image').getAttribute('href')) ?? '');
+/** Every logo the page loads comes back from the app's own server. */
+function logoResponses(page: Page) {
+  const seen: Array<{ url: string; status: number }> = [];
+  page.on('response', (response) => { if (/\/logos\/[a-z-]+\.svg/.test(response.url())) seen.push({ url: response.url(), status: response.status() }); });
+  page.on('requestfailed', (request) => { if (/\/logos\//.test(request.url())) seen.push({ url: request.url(), status: 0 }); });
+  return seen;
+}
 const card = (page: Page, name: string) => page.locator('.connector-card').filter({ has: page.getByRole('heading', { name, exact: true }) });
 
-test('connector_cards_show_the_type_icon_with_their_own_names', async ({ page }) => {
-  const outside = sameOriginOnly(page);
+test('connector_cards_show_the_type_logo_with_their_own_names', async ({ page }) => {
+  const outside = sameOriginOnly(page); const logos = logoResponses(page);
   await signIn(page);
   await page.goto('/connectors');
   for (const { type, name } of fixture) {
     const icon = card(page, name).locator('svg.ui-connector-icon');
     await expect(icon).toHaveAttribute('data-connector-type', type);
-    // The type label is shown under the name, so the icon is decorative.
+    // The type label is shown under the name, so the logo is decorative; 28 px, no short code beside it.
     await expect(icon).toHaveAttribute('aria-hidden', 'true');
+    expect(await logo(icon)).toMatch(LOGO[type]!);
+    expect(await icon.boundingBox()).toMatchObject({ width: 28, height: 28 });
+    await expect(icon.locator('.ui-connector-icon__label')).toHaveCount(0);
   }
   // Two PostgreSQL connections: the same icon, each with its own name.
   const first = await card(page, 'Clinic intake').locator('svg.ui-connector-icon').innerHTML();
   expect(await card(page, 'Billing replica').locator('svg.ui-connector-icon').innerHTML()).toBe(first);
   expect(await card(page, 'Analytics warehouse').locator('svg.ui-connector-icon').innerHTML()).not.toBe(first);
-  await expect(card(page, 'Clinic intake').locator('.ui-connector-icon__label')).toHaveText('PG');
-  await expect(card(page, 'Analytics warehouse').locator('.ui-connector-icon__label')).toHaveText('SNOW');
   expect(outside).toEqual([]);
+  expect(logos.length).toBeGreaterThan(0);
+  expect(logos.filter((item) => item.status !== 200 && item.status !== 304)).toEqual([]);
   await capture(page, 'connectors');
 });
 
@@ -70,8 +83,11 @@ test('the_add_connector_picker_shows_the_chosen_type', async ({ page }) => {
   const picker = page.getByLabel('Source type');
   const icon = page.locator('.source-type-icon');
   await expect(icon).toHaveAttribute('data-connector-type', 'postgres');
+  expect(await logo(icon)).toMatch(LOGO.postgres!);
   await picker.selectOption('snowflake');
   await expect(icon).toHaveAttribute('data-connector-type', 'snowflake');
+  expect(await logo(icon)).toMatch(LOGO.snowflake!);
+  expect(await icon.boundingBox()).toMatchObject({ width: 28, height: 28 });
   await picker.selectOption('dbt');
   await expect(icon).toHaveAttribute('data-connector-type', 'dbt');
   await picker.selectOption('snowflake');
@@ -88,7 +104,10 @@ test('the_chat_source_selector_shows_each_sources_type', async ({ page }) => {
     await expect(checkbox).toBeVisible();
     // The name stays the label; the type is its description (and the decorative icon beside it).
     await expect(checkbox).toHaveAccessibleDescription({ postgres: 'PostgreSQL', snowflake: 'Snowflake', sql_server: 'SQL Server', excel: 'Excel' }[type]);
-    await expect(page.locator('.source-picker .source-option').filter({ hasText: name }).locator('svg.ui-connector-icon')).toHaveAttribute('data-connector-type', type);
+    const icon = page.locator('.source-picker .source-option').filter({ hasText: name }).locator('svg.ui-connector-icon');
+    await expect(icon).toHaveAttribute('data-connector-type', type);
+    expect(await logo(icon)).toMatch(LOGO[type]!);
+    expect(await icon.boundingBox()).toMatchObject({ width: 18, height: 18 });
   }
   expect(outside).toEqual([]);
   await capture(page, 'chat-sources');

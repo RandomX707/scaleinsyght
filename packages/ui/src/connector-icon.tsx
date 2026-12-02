@@ -1,24 +1,33 @@
 import React from 'react';
+// Vendor logos, bundled (no runtime fetch). Sources and dates: decision 82 and the comment at the top of each file.
+import databricksLogo from './logos/databricks.svg';
+import dbtLogo from './logos/dbt.svg';
+import excelLogo from './logos/excel.svg';
+import postgresLogo from './logos/postgresql.svg';
+import powerBiLogo from './logos/power-bi.svg';
+import snowflakeLogo from './logos/snowflake.svg';
+import sqlServerLogo from './logos/sql-server.svg';
+import tableauLogo from './logos/tableau.svg';
 
 /**
  * Connector identity (decision 82). One central mapping from the canonical connector type (never the connection's
- * own name) to its label, short label, category and, later, a logo file. Until written permission for vendor logos
- * is in place, each type is shown as a neutral icon: one shape per category plus a short type label, in neutral ink,
- * so it is never confused with the fixed lineage evidence colours and colour is never the only signal.
- * To use a real logo later, set `asset` for that type to a bundled file URL: no other code changes.
+ * own name) to its label, short label, category and logo file. Supported types show the vendor's logo; types without
+ * one (lake, crm, unknown) keep a neutral icon: one shape per category plus a short type label, in neutral ink, so it
+ * is never confused with the fixed lineage evidence colours. The type's name is always shown next to the logo or is
+ * its accessible name, so colour is never the only signal.
  */
 export type ConnectorCategory = 'database' | 'warehouse' | 'spreadsheet' | 'transformation' | 'bi' | 'application' | 'unknown';
 export type ConnectorIdentity = { label: string; short: string; category: ConnectorCategory; asset?: string };
 
 export const CONNECTOR_TYPES: Readonly<Record<string, ConnectorIdentity>> = {
-  postgres: { label: 'PostgreSQL', short: 'PG', category: 'database' },
-  sql_server: { label: 'SQL Server', short: 'SQL', category: 'database' },
-  snowflake: { label: 'Snowflake', short: 'SNOW', category: 'warehouse' },
-  databricks: { label: 'Databricks', short: 'DBX', category: 'warehouse' },
-  excel: { label: 'Excel', short: 'XLS', category: 'spreadsheet' },
-  dbt: { label: 'dbt', short: 'dbt', category: 'transformation' },
-  tableau: { label: 'Tableau', short: 'TBL', category: 'bi' },
-  power_bi: { label: 'Power BI', short: 'BI', category: 'bi' },
+  postgres: { label: 'PostgreSQL', short: 'PG', category: 'database', asset: postgresLogo },
+  sql_server: { label: 'SQL Server', short: 'SQL', category: 'database', asset: sqlServerLogo },
+  snowflake: { label: 'Snowflake', short: 'SNOW', category: 'warehouse', asset: snowflakeLogo },
+  databricks: { label: 'Databricks', short: 'DBX', category: 'warehouse', asset: databricksLogo },
+  excel: { label: 'Excel', short: 'XLS', category: 'spreadsheet', asset: excelLogo },
+  dbt: { label: 'dbt', short: 'dbt', category: 'transformation', asset: dbtLogo },
+  tableau: { label: 'Tableau', short: 'TBL', category: 'bi', asset: tableauLogo },
+  power_bi: { label: 'Power BI', short: 'BI', category: 'bi', asset: powerBiLogo },
   lake: { label: 'Data lake', short: 'LAKE', category: 'warehouse' },
   crm: { label: 'CRM', short: 'CRM', category: 'application' },
 };
@@ -33,7 +42,7 @@ export function connectorIdentity(type: string | null | undefined): ConnectorIde
 }
 export const connectorLabel = (type: string | null | undefined) => connectorIdentity(type).label;
 
-const SIZES = { sm: { height: 18, glyph: 12, font: 9, pad: 3, gap: 3 }, md: { height: 24, glyph: 16, font: 11, pad: 4, gap: 4 } } as const;
+const SIZES = { sm: { height: 18, glyph: 12, font: 9, pad: 3, gap: 3 }, md: { height: 28, glyph: 16, font: 11, pad: 5, gap: 4 } } as const;
 export type ConnectorIconSize = keyof typeof SIZES;
 /** Monospace label, so the width is predictable (lineage layouts offset their text by it). */
 export function connectorIconWidth(type: string | null | undefined, size: ConnectorIconSize = 'md'): number {

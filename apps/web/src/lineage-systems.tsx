@@ -208,10 +208,11 @@ export function SystemsMap(props: { systems: SystemNode[]; pairs: SystemPair[]; 
           aria-label={`${system.name}, ${typeLabel(system.connectorType)}: ${system.tables.toLocaleString('en-US')} tables and views${inside ? `, ${inside} inside` : ''}${system.missing ? `, ${system.missing} missing ${system.missing === 1 ? 'link' : 'links'}` : ''}${partial ? ', partial path continues outside this collection' : ''}`}
           onClick={choose} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); choose(); } }}>
           <rect x={at.x} y={at.y} width={NODE_W} height={NODE_H} rx={10} fill={focused(system.id) ? '#EEF0FC' : '#FFFFFF'} stroke={focused(system.id) ? '#5A67D8' : '#CBD5E1'} strokeWidth={focused(system.id) ? 2.5 : 1} />
-          {/* The connector type's icon starts the name line; the name moves right and is cut sooner, never under it. */}
-          <ConnectorIcon type={system.connectorType} size="sm" decorative x={at.x + 12} y={at.y + 9} />
-          <text className="lineage-map-name" x={at.x + 12 + connectorIconWidth(system.connectorType, 'sm') + 6} y={at.y + 22}>{fitName(system.name, NODE_W - 24 - connectorIconWidth(system.connectorType, 'sm') - 6)}<title>{system.name}</title></text>
-          <text className="lineage-map-type" x={at.x + 12} y={at.y + 41}>{typeLabel(system.connectorType)} · {system.tables.toLocaleString('en-US')} {system.tables === 1 ? 'table' : 'tables'}</text>
+          {/* The connector's logo (28 px) is centred on the left of the box; both lines start after it, and the name is cut
+              to the width left, never under it. The box's size and position are unchanged. */}
+          <ConnectorIcon type={system.connectorType} size="md" decorative x={at.x + 12} y={at.y + (NODE_H - 28) / 2} />
+          <text className="lineage-map-name" x={at.x + 12 + connectorIconWidth(system.connectorType, 'md') + 8} y={at.y + 24}>{fitName(system.name, NODE_W - 24 - connectorIconWidth(system.connectorType, 'md') - 8)}<title>{system.name}</title></text>
+          <text className="lineage-map-type" x={at.x + 12 + connectorIconWidth(system.connectorType, 'md') + 8} y={at.y + 41}>{typeLabel(system.connectorType)} · {system.tables.toLocaleString('en-US')} {system.tables === 1 ? 'table' : 'tables'}</text>
           {/* Gaps: a dotted red stub into the box's left edge, its count beside it (never hidden). */}
           {partial && <text x={at.x + NODE_W - 12} y={at.y + 42} textAnchor="end" fill="#5A67D8" fontSize={12}>↗ Partial<title>Path continues outside this collection</title></text>}
           {system.missing > 0 && <g><path d={`M${at.x - 30} ${at.y + NODE_H - 12} H${at.x - 2}`} stroke={EVIDENCE_STYLE.gap.color} strokeDasharray={EVIDENCE_STYLE.gap.dash} strokeWidth={2} markerEnd="url(#map-arrow-gap)" />

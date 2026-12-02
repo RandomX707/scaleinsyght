@@ -148,7 +148,7 @@ h3 { font-size: 14px; line-height: 1.3; }
 .source-picker { position: relative; }
 .source-picker summary { padding: 4px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--muted); cursor: pointer; }
 .source-picker label { display: inline-flex; flex-direction: row; align-items: center; gap: 8px; padding: 4px 8px; }
-.source-picker .source-option { display: grid; grid-template-columns: 46px auto; align-items: center; padding-left: 8px; }
+.source-picker .source-option { display: grid; grid-template-columns: 24px auto; align-items: center; padding-left: 8px; }
 .source-picker .source-option label { padding-left: 4px; }
 .source-type-icon { display: block; margin-top: 6px; }
 .login-brand { display: flex; align-items: center; gap: 7px; color: #16416B; font-size: 18px; font-weight: 600; }
