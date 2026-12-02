@@ -139,6 +139,7 @@ test('s3_empty_tenant_uploads_workbook_profiles_and_answers_with_evidence', asyn
     for (const item of answer.evidence) expect(item.locator).toMatch(sql);
     await expect(page.locator('.answer-claim').last()).toHaveText(answer.claims[0]!.statement);
     await expect(page.locator('.answer-sources').last()).toContainText('Operations workbook');
+    await expect(page.locator('.answer-sources').last().locator('svg.ui-connector-icon[data-connector-type="excel"]')).toHaveCount(1);
     // Answers use the workbook's own header text, never the SQL identifiers.
     expect(answer.claims[0]!.statement).not.toMatch(/\b[a-z]+_[a-z_]+\b/);
     return { question, answer, provenance: run!.modelProvenance };

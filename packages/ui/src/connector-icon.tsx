@@ -85,3 +85,9 @@ export function ConnectorIcon({ type, size = 'md', decorative = false, x, y, cla
       </>}
   </svg>;
 }
+
+/** A connection or source name with its connector's logo in front (decision 82). The logo is decorative: the name, and
+ *  the type where the page shows it, carry the meaning. */
+export function ConnectorName({ type, size = 'sm', children, className = '' }: { type: string | null | undefined; size?: ConnectorIconSize; children: React.ReactNode; className?: string }) {
+  return <span className={`ui-connector-name ui-connector-name--${size} ${className}`.trim()}><ConnectorIcon type={type} size={size} decorative /><span>{children}</span></span>;
+}

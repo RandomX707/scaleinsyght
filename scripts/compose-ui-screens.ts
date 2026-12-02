@@ -54,6 +54,15 @@ const pairs: Pair[] = [
   { out: 'lineage-icons-map', app: 'docs/acceptance/connector-icons/lineage-map.png', prototype: 'docs/ui/screens/lineage-table.png' },
   { out: 'lineage-icons-graph', app: 'docs/acceptance/connector-icons/lineage-graph.png', prototype: 'docs/ui/screens/lineage-table.png' },
   { out: 'profile-warehouse-skipped', app: 'docs/acceptance/connector-icons/profile-skipped.png', prototype: 'docs/ui/screens/profile.png' },
+  // Logos on every other screen that shows a connection (decision 82, part (c)), from tests/e2e/connector-icons.spec.ts.
+  { out: 'agents-logos', app: 'docs/acceptance/connector-icons/agents.png', prototype: 'docs/ui/screens/agents.png' },
+  { out: 'controls-logos', app: 'docs/acceptance/connector-icons/controls.png', prototype: 'docs/ui/screens/controls.png' },
+  { out: 'profile-logos', app: 'docs/acceptance/connector-icons/profile.png', prototype: 'docs/ui/screens/profile.png' },
+  { out: 'dictionary-logos', app: 'docs/acceptance/connector-icons/dictionary.png', prototype: 'docs/ui/screens/dictionary.png' },
+  { out: 'er-explorer-logos', app: 'docs/acceptance/connector-icons/er-explorer.png', prototype: 'docs/ui/screens/er-explorer.png' },
+  { out: 'bi-reports-logos', app: 'docs/acceptance/connector-icons/bi-reports.png', prototype: 'docs/ui/screens/bi-reports.png' },
+  { out: 'id-trace-logos', app: 'docs/acceptance/connector-icons/id-trace.png', prototype: 'docs/ui/screens/id-trace.png' },
+  { out: 'my-agent-logos', app: 'docs/acceptance/connector-icons/my-agent.png', prototype: 'docs/ui/screens/my-agent.png' },
 ];
 const only = process.argv.slice(2);
 const dataUrl = (path: string) => `data:image/png;base64,${readFileSync(resolve(path)).toString('base64')}`;

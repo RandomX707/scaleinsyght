@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Badge, Button, FileInput, Input, Modal, PillTabs, SegmentedControl, Select, Tabs, Textarea } from '@scaleinsyght/ui';
+import { Badge, Button, ConnectorIcon, ConnectorName, FileInput, Input, Modal, PillTabs, SegmentedControl, Select, Tabs, Textarea, connectorLabel } from '@scaleinsyght/ui';
 // One stylesheet for the page and the offline HTML export (item 5).
 import '@scaleinsyght/ui/dictionary.css';
 import type { Navigate } from './back.js';
@@ -54,7 +54,6 @@ const KIND_LABEL: Record<string, string> = { table: 'Table', view: 'View', mater
 const PROCEDURE_KIND: Record<string, string> = { fact_loader: 'Fact loaders', report: 'Report procedures', data_check: 'Data checks', archive: 'Archive', utility: 'Utilities' };
 const HOW: Record<string, string> = { 'truncate-insert': 'TRUNCATE + INSERT', merge: 'MERGE', insert: 'INSERT', update: 'UPDATE', delete: 'DELETE' };
 const DEFAULT_SCHEMAS = new Set(['dbo', 'public', 'PUBLIC']);
-const TYPE_LABEL: Record<string, string> = { postgres: 'PostgreSQL', sql_server: 'SQL Server', snowflake: 'Snowflake', databricks: 'Databricks', excel: 'Excel', dbt: 'dbt', tableau: 'Tableau', power_bi: 'Power BI' };
 const number = (value: number) => value.toLocaleString('en-US');
 
 async function get<T>(url: string): Promise<T> {
@@ -209,10 +208,10 @@ export function DictionaryPage(props: { connectionId: string; navigate: Navigate
   return <section className="dictionary-page">
     <div className="page-heading dict-heading">
       <div><h1>Dictionary</h1><p>Every table, procedure, view and package in a source, described in plain language, with what the last profile found.</p></div>
-      <label className="dict-source">Source<Select aria-label="Source" value={props.connectionId} onChange={(event) => props.navigate(`/dictionary?connection=${event.target.value}`)}>
-        {sources.map((item) => <option key={item.connectionId} value={item.connectionId}>{item.name} · {TYPE_LABEL[item.type] ?? item.type}</option>)}
+      <div className="dict-source-pick">{(source?.type ?? sources.find((item) => item.connectionId === props.connectionId)?.type) && <ConnectorIcon type={source?.type ?? sources.find((item) => item.connectionId === props.connectionId)?.type} decorative className="dict-source-logo" />}<label className="dict-source">Source<Select aria-label="Source" value={props.connectionId} onChange={(event) => props.navigate(`/dictionary?connection=${event.target.value}`)}>
+        {sources.map((item) => <option key={item.connectionId} value={item.connectionId}>{item.name} · {connectorLabel(item.type)}</option>)}
         {!sources.some((item) => item.connectionId === props.connectionId) && <option value={props.connectionId}>{source?.name ?? 'Loading…'}</option>}
-      </Select></label>
+      </Select></label></div>
     </div>
     {error && <p className="error" role="alert">{error}</p>}
     {message && <p role="status" className="dict-message">{message}</p>}
@@ -220,7 +219,7 @@ export function DictionaryPage(props: { connectionId: string; navigate: Navigate
       <nav className="dict-side" aria-label="Objects">
         {summary && <div className="dict-source-card">
           {summary.importedDictionary ? <><strong>Vendor dictionary imported</strong><p>{summary.importedDictionary.fileName} · {number(summary.importedDictionary.tables)} tables · {new Date(summary.importedDictionary.importedAt).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</p></>
-            : <><strong>{summary.source.name}</strong><p>{TYPE_LABEL[summary.source.type] ?? summary.source.type} · {number(summary.counts.standard + summary.counts.custom)} objects</p></>}
+            : <><strong><ConnectorName type={summary.source.type} size="md">{summary.source.name}</ConnectorName></strong><p>{connectorLabel(summary.source.type)} · {number(summary.counts.standard + summary.counts.custom)} objects</p></>}
           <Button size="small" onClick={() => setActive('')}>Details</Button>
         </div>}
         <SegmentedControl label="Standard or custom" selected={shownTab ?? 'standard'} onSelect={(id) => setTab(id as Tab)}
