@@ -1,5 +1,5 @@
 import { columnScope, ID_SAMPLE_MINIMUM_DISTINCT, ID_SAMPLE_MODULUS, inIdSample, type ConnectorScope } from '@scaleinsyght/connectors';
-import type { Pool } from 'pg';
+import type { Pool, PoolClient } from 'pg';
 import type { ReadOnlyConnector } from '@scaleinsyght/connectors';
 import { withTenant } from '@scaleinsyght/db';
 import { recordAgentRun, tenantAgent } from '@scaleinsyght/registry';
@@ -44,6 +44,31 @@ export const ID_AGENT_FIELDS_SQL = `SELECT f.asset_id,f.qualified_name,d.qualifi
        CROSS JOIN LATERAL(SELECT d.qualified_name FROM graph.assets d WHERE d.tenant_id=f.tenant_id AND d.asset_id=c.from_asset_id AND d.active OFFSET 0) d
        LEFT JOIN LATERAL(SELECT sensitivity_tags,sensitivity_evidence FROM profiler.field_profiles WHERE tenant_id=f.tenant_id AND asset_id=f.asset_id ORDER BY profile_version DESC LIMIT 1)p ON true
        WHERE f.tenant_id=$1 AND f.source_id=$2 AND f.asset_type='field' AND f.active`;
+
+/**
+ * Sets a field's fingerprints to its current value set. Decision 84 (3), 2 Dec 2026: the nightly profile deleted and
+ * re-inserted every fingerprint of every field (500,696 dead rows on 4284 after one night), though most values had not
+ * changed. Now the new set is staged in a transaction-scoped temporary table, and only rows no longer in it are deleted
+ * and only new ones inserted. The field ends with exactly the rows the delete-and-insert left (same fingerprint, sample
+ * flag and key version), so every ID match and ID trace reads the same data. Fingerprints keep no history: they were
+ * always the current set.
+ */
+export async function replaceFieldFingerprints(client: PoolClient, tenantId: string, assetId: string, fieldName: string, fingerprints: Buffer[] | null, inSample: boolean[] | null): Promise<void> {
+  if (!fingerprints?.length) {
+    await client.query('DELETE FROM graph.id_fingerprints WHERE tenant_id=$1 AND asset_id=$2 AND field_name=$3', [tenantId, assetId, fieldName]);
+    return;
+  }
+  await client.query('CREATE TEMPORARY TABLE IF NOT EXISTS id_fingerprints_current(fingerprint bytea NOT NULL, in_sample boolean NOT NULL, PRIMARY KEY (fingerprint, in_sample)) ON COMMIT DROP');
+  await client.query('TRUNCATE pg_temp.id_fingerprints_current');
+  for (let start = 0; start < fingerprints.length; start += 5_000) {
+    await client.query('INSERT INTO pg_temp.id_fingerprints_current(fingerprint,in_sample) SELECT f,s FROM unnest($1::bytea[],$2::boolean[]) AS u(f,s) ON CONFLICT DO NOTHING',
+      [fingerprints.slice(start, start + 5_000), inSample!.slice(start, start + 5_000)]);
+  }
+  await client.query(`DELETE FROM graph.id_fingerprints g WHERE g.tenant_id=$1 AND g.asset_id=$2 AND g.field_name=$3
+      AND NOT (g.key_version=1 AND EXISTS (SELECT 1 FROM pg_temp.id_fingerprints_current c WHERE c.fingerprint=g.fingerprint AND c.in_sample=g.in_sample))`, [tenantId, assetId, fieldName]);
+  await client.query(`INSERT INTO graph.id_fingerprints(tenant_id,asset_id,field_name,fingerprint,in_sample,key_version)
+      SELECT $1,$2,$3,c.fingerprint,c.in_sample,1 FROM pg_temp.id_fingerprints_current c ON CONFLICT DO NOTHING`, [tenantId, assetId, fieldName]);
+}
 
 export async function runIdAgent(pool: Pool, input: { tenantId: string; connectionId: string; connector: ReadOnlyConnector; masterKey?: Uint8Array; scope?:ConnectorScope;
   /** K13: called after each step (a field fingerprinted, then a field matched), so a long run shows progress. */
@@ -124,15 +149,9 @@ export async function runIdAgent(pool: Pool, input: { tenantId: string; connecti
         `INSERT INTO graph.id_fields(tenant_id,asset_id,field_name,entity_hint,format_pattern,detection,confidence,active,sampled,unbroken_run) VALUES($1,$2,$3,$4,$5,$6,$7,true,$8,$9)
          ON CONFLICT(tenant_id,asset_id,field_name) DO UPDATE SET entity_hint=EXCLUDED.entity_hint,format_pattern=EXCLUDED.format_pattern,detection=EXCLUDED.detection,confidence=EXCLUDED.confidence,active=true,sampled=EXCLUDED.sampled,unbroken_run=EXCLUDED.unbroken_run,detected_at=clock_timestamp()`,
         [input.tenantId, candidate.assetId, candidate.name, candidate.home ?? candidate.table, format, candidate.declared ? 'declared' : 'inferred', candidate.tagged ? 1 : 0.9, sampled, run]);
-      // Fingerprints are the field's current value set: replaced on every profile, never mixed across runs.
-      await client.query('DELETE FROM graph.id_fingerprints WHERE tenant_id=$1 AND asset_id=$2 AND field_name=$3', [input.tenantId, candidate.assetId, candidate.name]);
-      if (fingerprints?.length) {
-        for (let start = 0; start < fingerprints.length; start += 5_000) {
-          await client.query(`INSERT INTO graph.id_fingerprints(tenant_id,asset_id,field_name,fingerprint,in_sample,key_version) SELECT $1,$2,$3,f,s,1 FROM unnest($4::bytea[],$5::boolean[]) AS u(f,s) ON CONFLICT DO NOTHING`,
-            [input.tenantId, candidate.assetId, candidate.name, fingerprints.slice(start, start + 5_000), inSample!.slice(start, start + 5_000)]);
-        }
-        fingerprinted++;
-      }
+      // Fingerprints are the field's current value set, never mixed across runs (decision 84 (3): only changed ones are replaced).
+      await replaceFieldFingerprints(client, input.tenantId, candidate.assetId, candidate.name, fingerprints, inSample);
+      if (fingerprints?.length) fingerprinted++;
     });
     await step();
   }
