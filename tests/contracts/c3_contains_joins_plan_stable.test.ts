@@ -62,7 +62,7 @@ const sorted = (rows: object[]) => rows.map((row) => JSON.stringify(row)).sort()
 // The four statements before K39 (tests/support/contains-joins-before-k39.ts) beside the fixed ones the code runs.
 const QUERIES = [
   { name: 'planner catalogue', stalls: false, ordered: false, before: PLANNER_CATALOG_BEFORE_K39, after: PLANNER_CATALOG_SQL, params: () => [tenantId, selected] },
-  { name: 'planner profile facts', stalls: true, ordered: false, before: PLANNER_PROFILED_BEFORE_K39, after: PLANNER_PROFILED_SQL, params: () => [tenantId, selected] },
+  { name: 'planner profile facts', stalls: false, ordered: false, before: PLANNER_PROFILED_BEFORE_K39, after: PLANNER_PROFILED_SQL, params: () => [tenantId, selected] },
   { name: 'ID agent fields', stalls: true, ordered: false, before: ID_AGENT_FIELDS_BEFORE_K39, after: ID_AGENT_FIELDS_SQL, params: () => [tenantId, selected[3]] },
   { name: 'unchanged fields', stalls: false, ordered: false, before: UNCHANGED_FIELDS_BEFORE_K39, after: UNCHANGED_FIELDS_SQL, params: () => [tenantId, selected[3], tables] },
 ];
@@ -107,9 +107,10 @@ describe('contract 3 CONTAINS joins of the planner and profiler do not depend on
   });
 
   it('c3_contains_joins_stay_fast_with_statistics_that_have_not_seen_the_tenant', async () => {
-    // Measured here on 2 Dec 2026: profile facts and ID agent fields over 5 s before the fix (the stall), the catalogue
-    // 2.3 s and unchanged fields 1.4 s; after it 17-135 ms. The two that stall must still stall before the fix (the
-    // condition is reproduced) and every fixed statement must finish within the limit.
+    // Measured on 2 Dec 2026, locally: ID agent fields and profile facts over 5 s before the fix, the catalogue 2.3 s and
+    // unchanged fields 1.4 s; after it 17-135 ms. On CI's runner the old profile facts finished under 5 s, so only the
+    // ID agent's statement (a cross product of the tenant's assets; 8.3 s in CI and over 10 minutes locally) is required
+    // to stall before the fix: the condition is reproduced. Every fixed statement must finish within the limit.
     for (const query of QUERIES) {
       if (query.stalls) expect(await timed(query.before, query.params()), `${query.name} before the fix`).toBe('too_slow');
       const rows = await timed(query.after, query.params());
