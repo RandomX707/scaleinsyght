@@ -75,3 +75,8 @@ label:has(.ui-input[type=checkbox]),label:has(.ui-input[type=radio]) { display: 
 .ui-choice-segments--good { background: var(--good-tint) !important; color: var(--good) !important; }
 .ui-choice-segments--primary { background: var(--primary-tint) !important; color: var(--primary-ink) !important; }
 .ui-choice-segments--bad { background: var(--bad-tint) !important; color: var(--bad) !important; }
+
+/* Connector identity (decision 82): neutral ink only, never an evidence colour. */
+.ui-connector-icon { flex: none; overflow: visible; color: var(--muted); vertical-align: middle; }
+.ui-connector-icon__tile { fill: var(--surface); stroke: var(--line); stroke-width: 1; }
+.ui-connector-icon__label { font-family: var(--mono); font-weight: 700; fill: currentColor; letter-spacing: 0; }
