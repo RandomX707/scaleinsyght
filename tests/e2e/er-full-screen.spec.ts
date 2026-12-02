@@ -52,16 +52,20 @@ test('er_full_screen_opens_a_273_table_source_fitted_with_connected_tables_toget
   await expect(page.locator('.er-full-table')).toHaveCount(273);
   const canvas = (await page.locator('.er-full-canvas').boundingBox())!;
   const all = await boxes(page);
+  // Computed once and asserted once each (tens of thousands of separate expect steps took 12 s locally, over 30 s on CI).
   // Fitted: every table is inside the visible canvas.
-  for (const box of all) { expect(box.x).toBeGreaterThanOrEqual(canvas.x - 0.5); expect(box.right).toBeLessThanOrEqual(canvas.x + canvas.width + 0.5); expect(box.y).toBeGreaterThanOrEqual(canvas.y - 0.5); expect(box.bottom).toBeLessThanOrEqual(canvas.y + canvas.height + 0.5); }
+  const outside = all.filter((box) => box.x < canvas.x - 0.5 || box.right > canvas.x + canvas.width + 0.5 || box.y < canvas.y - 0.5 || box.bottom > canvas.y + canvas.height + 0.5).map((box) => box.name);
+  expect(outside).toEqual([]);
   // No two boxes overlap.
+  const overlapping: string[] = [];
   for (let a = 0; a < all.length; a++) for (let b = a + 1; b < all.length; b++) {
-    const one = all[a]!; const two = all[b]!; expect(one.x < two.right - 0.5 && two.x < one.right - 0.5 && one.y < two.bottom - 0.5 && two.y < one.bottom - 0.5, `${one.name} overlaps ${two.name}`).toBe(false);
+    const one = all[a]!; const two = all[b]!; if (one.x < two.right - 0.5 && two.x < one.right - 0.5 && one.y < two.bottom - 0.5 && two.y < one.bottom - 0.5) overlapping.push(`${one.name} / ${two.name}`);
   }
+  expect(overlapping).toEqual([]);
   // Tables with no relationships sit in their own block, apart from every connected table.
   const none = all.filter((box) => box.none); const linked = all.filter((box) => !box.none); expect(none).toHaveLength(79);
   const block = { x: Math.min(...none.map((box) => box.x)), y: Math.min(...none.map((box) => box.y)), right: Math.max(...none.map((box) => box.right)), bottom: Math.max(...none.map((box) => box.bottom)) };
-  for (const box of linked) expect(box.x < block.right && block.x < box.right && box.y < block.bottom && block.y < box.bottom, `${box.name} is inside the block of unlinked tables`).toBe(false);
+  expect(linked.filter((box) => box.x < block.right && block.x < box.right && box.y < block.bottom && block.y < box.bottom).map((box) => box.name)).toEqual([]);
   await expect(page.locator('.er-full-block', { hasText: 'No relationships · 79 tables' })).toHaveCount(1);
   await expect(page.locator('.er-full-links .er-link--inferred')).toHaveCount(349);
   await page.screenshot({ path: 'docs/acceptance/er-full/large-fitted.png', animations: 'disabled' });
