@@ -68,11 +68,11 @@ test('lineage_detailed_graph_headers_and_nodes_show_the_type_icon_without_overla
   const headers = page.locator('text.gh');
   await expect(headers).toHaveCount(4);
   for (const [title, type] of [[`${LONG} · PostgreSQL`, 'postgres'], ['Aurora Cloud · Snowflake', 'snowflake'], ['Hospital dbt · dbt', 'dbt'], ['Ward reports · Tableau', 'tableau']] as const) {
-    const header = page.locator('g').filter({ has: page.locator('text.gh', { hasText: title }) }).last();
+    const header = page.locator('g.lineage-group-head').filter({ has: page.locator('title', { hasText: title }) });
     await expect(header.locator('svg.ui-connector-icon')).toHaveAttribute('data-connector-type', type);
     const i = await box(header.locator('svg.ui-connector-icon')); const t = await box(header.locator('text.gh'));
     expect(i.x + i.width).toBeLessThanOrEqual(t.x + 0.5);
-    await expect(header.locator('text.gh title')).toHaveText(title);
+    await expect(header.locator(':scope > title')).toHaveText(title);
   }
   // Headers in neighbouring lanes never overlap (a long connection name is cut to its lane).
   const placed = await Promise.all((await headers.all()).map(async (header) => box(header)));
@@ -89,12 +89,4 @@ test('lineage_detailed_graph_headers_and_nodes_show_the_type_icon_without_overla
   // Interactions unchanged: a table is still a button that shows its columns.
   const table = page.getByRole('button', { name: /RAW\.PATIENTS, show columns/ });
   await expect(table).toBeVisible();
-});
-
-test('capture_lineage_with_icons', async ({ page }) => {
-  await stubbedLineage(page);
-  await expect(page.getByRole('figure', { name: 'Connections map' }).locator('[data-system]')).toHaveCount(4);
-  await page.screenshot({ path: 'test-results/lineage-icons-top.png' });
-  await page.locator('text.gh').first().scrollIntoViewIfNeeded();
-  await page.screenshot({ path: 'test-results/lineage-icons-graph.png' });
 });

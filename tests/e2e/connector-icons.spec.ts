@@ -87,13 +87,3 @@ test('the_chat_source_selector_shows_each_sources_type', async ({ page }) => {
   }
   expect(outside).toEqual([]);
 });
-
-test('visual_check_part_a', async ({ page }) => {
-  await signIn(page);
-  await page.goto('/connectors'); await expect(page.locator('.connector-card').first()).toBeVisible();
-  await page.screenshot({ path: 'test-results/icons-connectors.png' });
-  await page.locator('.page-heading').getByRole('button', { name: /Add connector/ }).click(); await page.getByLabel('Source type').selectOption('snowflake');
-  await page.screenshot({ path: 'test-results/icons-picker.png' });
-  await page.goto('/'); await page.locator('.source-picker summary').click(); await expect(page.locator('.source-option').first()).toBeVisible();
-  await page.screenshot({ path: 'test-results/icons-chat.png' });
-});
