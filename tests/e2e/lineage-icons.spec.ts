@@ -89,4 +89,7 @@ test('lineage_detailed_graph_headers_and_nodes_show_the_type_icon_without_overla
   // Interactions unchanged: a table is still a button that shows its columns.
   const table = page.getByRole('button', { name: /RAW\.PATIENTS, show columns/ });
   await expect(table).toBeVisible();
+  await page.screenshot({ path: 'docs/acceptance/connector-icons/lineage-map.png', animations: 'disabled' });
+  await page.locator('text.gh').first().scrollIntoViewIfNeeded();
+  await page.screenshot({ path: 'docs/acceptance/connector-icons/lineage-graph.png', animations: 'disabled' });
 });

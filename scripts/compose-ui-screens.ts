@@ -43,6 +43,17 @@ const pairs: Pair[] = [
   { out: 'lineage-collections', app: 'docs/acceptance/collections/lineage.png', prototype: 'docs/ui/screens/lineage-table.png' },
   { out: 'connectors-collections', app: 'docs/acceptance/collections/connectors.png', prototype: 'docs/ui/screens/connectors.png' },
   { out: 'agents-collections', app: 'docs/acceptance/collections/agents.png', prototype: 'docs/ui/screens/agents.png' },
+  // The Collection dropdown (it replaced the tabs), open, from tests/e2e/collections.spec.ts.
+  { out: 'lineage-collection-dropdown', app: 'docs/acceptance/collections/lineage-dropdown.png', prototype: 'docs/ui/screens/lineage-table.png' },
+  { out: 'connectors-collection-dropdown', app: 'docs/acceptance/collections/connectors-dropdown.png', prototype: 'docs/ui/screens/connectors.png' },
+  // Connector icons (decision 82) and the full warehouse-suspended reason, from tests/e2e/connector-icons.spec.ts,
+  // lineage-icons.spec.ts and profile-skip-reason.spec.ts. Prototype halves are the right halves of existing pairs.
+  { out: 'connectors-icons', app: 'docs/acceptance/connector-icons/connectors.png', prototype: 'docs/ui/screens/connectors.png' },
+  { out: 'connector-add-flow-icon', app: 'docs/acceptance/connector-icons/add-connector.png', prototype: 'docs/ui/screens/connector-add-flow.png' },
+  { out: 'home-source-icons', app: 'docs/acceptance/connector-icons/chat-sources.png', prototype: 'docs/ui/screens/home.png' },
+  { out: 'lineage-icons-map', app: 'docs/acceptance/connector-icons/lineage-map.png', prototype: 'docs/ui/screens/lineage-table.png' },
+  { out: 'lineage-icons-graph', app: 'docs/acceptance/connector-icons/lineage-graph.png', prototype: 'docs/ui/screens/lineage-table.png' },
+  { out: 'profile-warehouse-skipped', app: 'docs/acceptance/connector-icons/profile-skipped.png', prototype: 'docs/ui/screens/profile.png' },
 ];
 const only = process.argv.slice(2);
 const dataUrl = (path: string) => `data:image/png;base64,${readFileSync(resolve(path)).toString('base64')}`;

@@ -39,6 +39,8 @@ function sameOriginOnly(page: Page) {
   page.on('request', (request) => { const url = new URL(request.url()); if (!['127.0.0.1', 'localhost'].includes(url.hostname) && url.protocol !== 'data:') outside.push(request.url()); });
   return outside;
 }
+// Captures for the UI report (scripts/compose-ui-screens.ts pairs them with the prototype).
+const capture = (page: Page, name: string) => page.screenshot({ path: `docs/acceptance/connector-icons/${name}.png`, animations: 'disabled' });
 const card = (page: Page, name: string) => page.locator('.connector-card').filter({ has: page.getByRole('heading', { name, exact: true }) });
 
 test('connector_cards_show_the_type_icon_with_their_own_names', async ({ page }) => {
@@ -58,6 +60,7 @@ test('connector_cards_show_the_type_icon_with_their_own_names', async ({ page })
   await expect(card(page, 'Clinic intake').locator('.ui-connector-icon__label')).toHaveText('PG');
   await expect(card(page, 'Analytics warehouse').locator('.ui-connector-icon__label')).toHaveText('SNOW');
   expect(outside).toEqual([]);
+  await capture(page, 'connectors');
 });
 
 test('the_add_connector_picker_shows_the_chosen_type', async ({ page }) => {
@@ -71,6 +74,8 @@ test('the_add_connector_picker_shows_the_chosen_type', async ({ page }) => {
   await expect(icon).toHaveAttribute('data-connector-type', 'snowflake');
   await picker.selectOption('dbt');
   await expect(icon).toHaveAttribute('data-connector-type', 'dbt');
+  await picker.selectOption('snowflake');
+  await capture(page, 'add-connector');
 });
 
 test('the_chat_source_selector_shows_each_sources_type', async ({ page }) => {
@@ -86,4 +91,5 @@ test('the_chat_source_selector_shows_each_sources_type', async ({ page }) => {
     await expect(page.locator('.source-picker .source-option').filter({ hasText: name }).locator('svg.ui-connector-icon')).toHaveAttribute('data-connector-type', type);
   }
   expect(outside).toEqual([]);
+  await capture(page, 'chat-sources');
 });
