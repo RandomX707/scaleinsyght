@@ -22,12 +22,10 @@ async function setUp(page: Page, jobs: Array<{ type: string; state: string; fail
   await page.goto(`/login?tenant=${tenantId}`); await page.getByLabel('Email').fill(email); await page.getByLabel('Password').fill(password);
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await expect(page.getByRole('heading', { name: /Reviewer/ })).toBeVisible();
-  // A connection that is never reached: nothing in this test reads a source.
-  const draft = await page.request.post('/api/connections', { data: { connectorType: 'postgres', displayName: 'Keystone copy', credential: { host: '127.0.0.1', port: 1, database: 'none', username: 'none', password: 'none', sslMode: 'disable' } } });
-  expect(draft.status()).toBe(201);
-  const connectionId = (await draft.json() as { connectionId: string }).connectionId;
+  // A connection with no credential (nothing in this test reads a source), created as the contract tests do.
   const userId = await withTenant(pool, tenantId, async (db) => (await db.query<{ user_id: string }>('SELECT user_id FROM core.users WHERE tenant_id=$1', [tenantId])).rows[0]!.user_id);
-  await activateConnection(appPool, { tenantId, principalId: userId, connectorType: 'postgres', connectionId });
+  const { connectionId } = await activateConnection(appPool, { tenantId, principalId: userId, connectorType: 'postgres' });
+  await withTenant(pool, tenantId, (db) => db.query("UPDATE registry.connections SET display_name='Keystone copy' WHERE tenant_id=$1 AND connection_id=$2", [tenantId, connectionId]));
   for (const job of jobs) await withTenant(pool, tenantId, (db) => db.query(
     `INSERT INTO profiler.jobs(tenant_id,connection_id,job_type,state,phase,failure_code,listed_count,planned_count,profiled_count,created_at,updated_at)
      VALUES($1,$2,$3,$4,$5,$6,12,12,12,now()-make_interval(hours=>$7),now()-make_interval(hours=>$7)+interval '20 minutes')`,
