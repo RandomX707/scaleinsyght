@@ -125,12 +125,12 @@ test('er_full_screen_opens_a_table_highlights_its_relationships_and_finds_tables
   await expect(page.locator('.er-full-links .er-link--possible')).toHaveCount(shape.links.filter((link) => link[4]).length);
   await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog', { name: 'ER diagram' })).toHaveCount(0);
-  await expect(page.getByRole('heading', { name: 'Entity relationships' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Entity relationships', exact: true })).toBeVisible();
 });
 
 test('er_small_source_keeps_the_neighbourhood_view_with_the_full_screen_view_one_click_away', async ({ page }) => {
   await open(page, SMALL);
-  await expect(page.getByRole('heading', { name: 'Entity relationships' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Entity relationships', exact: true })).toBeVisible();
   await expect(page.getByRole('dialog', { name: 'ER diagram' })).toHaveCount(0);
   await page.getByRole('button', { name: 'Full-screen diagram' }).click();
   const dialog = page.getByRole('dialog', { name: 'ER diagram' });
