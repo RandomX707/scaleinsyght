@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Badge, Button, Input, Select, Table } from '@scaleinsyght/ui';
+import { Badge, Button, ConnectorIcon, Input, Select, Table, connectorLabel } from '@scaleinsyght/ui';
 import './agents.css';
 
 /**
@@ -14,7 +14,6 @@ type AgentData = {
   governed: Array<{ governedId: string; name: string; version: number; approvedBy: string | null; lastRunAt: string | null }>;
   idAgent?: { fields: number; matches: number; paths: number };
 };
-const TYPE: Record<string, string> = { postgres: 'PostgreSQL', sql_server: 'SQL Server', snowflake: 'Snowflake', databricks: 'Databricks', excel: 'Excel', dbt: 'dbt', tableau: 'Tableau', power_bi: 'Power BI' };
 const name = (connection: Connection | undefined) => connection?.displayName || 'Connected source';
 const list = (items: string[]) => items.length <= 2 ? items.join(' and ') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`;
 const when = (iso: string | null) => iso ? new Date(iso).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'Never';
@@ -65,7 +64,8 @@ export function AgentsScreen(props: { connections: Connection[]; request: Reques
     try { await props.request(`/api/governed-agents/${governedId}/runs`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ version }) }); setMessage(`Governed run of version ${version} started.`); await reload(); }
     catch (reason) { setError(reason instanceof Error ? reason.message : 'The governed run could not be started.'); }
   }
-  const agent = (title: string, detail: string, className = '') => <div className={`agent-node ${className}`.trim()}><b>{title}</b><span>{detail}</span></div>;
+  // A connector agent shows its connector's logo (decision 82); the other tiers have none.
+  const agent = (title: string, detail: string, className = '', type?: string) => <div className={`agent-node ${type ? 'has-logo ' : ''}${className}`.trim()}>{type && <ConnectorIcon type={type} decorative />}<b>{title}</b><span>{detail}</span></div>;
   return <section className="agents-page">
     <div className="page-heading"><div><h1>Agents</h1><p>One agent per connector, collating agents per group of related sources, one orchestrator, and your own agent in front.</p><p>Each connection belongs to one collating source group for joins. Collections organise the Lineage and Connectors pages.</p></div>
       {groups.length > 1 && <Button aria-pressed={adjusting} onClick={() => setAdjusting(!adjusting)}>{adjusting ? 'Done adjusting' : 'Adjust groups'}</Button>}</div>
@@ -77,7 +77,7 @@ export function AgentsScreen(props: { connections: Connection[]; request: Reques
       <span className="agent-down" aria-hidden="true">↓</span>
       {groups.length ? <div className="agent-groups" role="group" aria-label="Collating source groups"><h2>Collating source groups</h2>{groups.map((group) => <section className="agent-group" key={group.groupId} aria-label={`Collating agent for ${list(group.members.map(name))}`}>
         <div className="agent-group-head"><b>Collating agent · {list(group.members.map(name))}</b><Badge tone="muted">Proposed by profiler</Badge></div>
-        <div className="agent-row">{group.members.map((member) => <div key={member.connectionId} className="agent-member">{agent(name(member), `${TYPE[member.connectorType] ?? member.connectorType} agent`)}
+        <div className="agent-row">{group.members.map((member) => <div key={member.connectionId} className="agent-member">{agent(name(member), `${connectorLabel(member.connectorType)} agent`, '', member.connectorType)}
           {adjusting && <Select aria-label={`Move ${name(member)} to`} value="" onChange={(event) => { if (event.target.value) void move(member.connectionId, event.target.value); }}>
             <option value="">Move to…</option>{groups.filter((other) => other.groupId !== group.groupId).map((other) => <option key={other.groupId} value={other.groupId}>{list(other.members.map(name))}</option>)}</Select>}</div>)}</div>
       </section>)}</div> : <p className="agent-empty">No connector agents yet. Add a connector and its agent is created when the connection test passes.</p>}

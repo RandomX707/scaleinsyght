@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Badge, Button, EmptyState, Input, Table } from '@scaleinsyght/ui';
+import { Badge, Button, ConnectorName, EmptyState, Input, Table } from '@scaleinsyght/ui';
 
 export type IdEntity = {
   entityId: string; label: string; home: string;
@@ -42,7 +42,7 @@ export function IdTrace(props: { entities: IdEntity[]; lookup: (value: string) =
     <div className="lineage-tiles id-tiles"><div><b>{count(entity.fields.length)}</b><span>fields hold this ID</span></div><div><b>{count(systems)}</b><span>systems</span></div><div><b>{count(home.distinct)}</b><span>distinct values in comparison field</span></div><div><b>{lowest.length ? `${Math.round(Math.min(...lowest) * 100)}%` : '—'}</b><span>lowest share matching the comparison field</span></div></div>
     <article className="lineage-detail"><h2>Where {home.field.slice(home.field.lastIndexOf('.') + 1)} appears</h2>
       <p title="Matching values show that sources share an ID. They do not show where it was first created. The field with the largest measured set is used for comparison.">Origin unclear</p>
-      <ol className="id-path">{ordered.map((field) => <li key={field.assetId}><div className="faint">{field.sourceName}</div><FieldName field={field.field} />
+      <ol className="id-path">{ordered.map((field) => <li key={field.assetId}><div className="faint"><ConnectorName type={field.connectorType}>{field.sourceName}</ConnectorName></div><FieldName field={field.field} />
         <p className="muted" aria-label="Field coverage">{field.role === 'created'
           ? `${count(field.distinct)} distinct values in the comparison field.`
           : field.sharedWithHome === null ? 'Too many values to fingerprint.'
@@ -51,7 +51,7 @@ export function IdTrace(props: { entities: IdEntity[]; lookup: (value: string) =
           <p className="muted" key={sentence}>{sentence}.</p>)}
         <span className="id-badges"><Badge tone={field.role === 'key changed' ? 'warn' : field.role === 'created' ? 'primary' : 'good'}>{roleText[field.role]}</Badge>{field.probable && <Badge tone="warn">Probable, unverified</Badge>}</span></li>)}</ol></article>
     <article className="lineage-detail"><h2>Every place it appears</h2>
-      <Table caption={`Every field holding ${entity.label}`} headers={['System', 'Field', 'What happens to the ID', 'Distinct values', 'Matching values']} rows={ordered.map((field) => [field.sourceName, <FieldName key="f" field={field.field} />,
+      <Table caption={`Every field holding ${entity.label}`} headers={['System', 'Field', 'What happens to the ID', 'Distinct values', 'Matching values']} rows={ordered.map((field) => [<ConnectorName key="s" type={field.connectorType}>{field.sourceName}</ConnectorName>, <FieldName key="f" field={field.field} />,
         <span key="r">{roleText[field.role]}{field.probable ? ' · probable match, unverified' : ''}</span>, count(field.distinct),
         field.role === 'created' ? '—' : field.sharedWithHome === null ? 'Too many values to fingerprint' : `${count(field.sharedWithHome)} of ${count(field.distinct)} (${field.distinct ? Math.round((field.sharedWithHome / field.distinct) * 100) : 0}%)`])} />
       <p className="faint">Kept by the ID agent from keyed fingerprints. A match between systems is probable until someone approves it; approving never marks it verified.</p></article>

@@ -6,7 +6,7 @@ import poweredByUrl from './assets/scalehealthtech-logo-wordmark.png';
 export { prototypeTokens } from './tokens.js';
 export { answerTitle, listNames, plural, runProgressLabel, runStatusLabel } from './run-status.js';
 export { MenuSelect, type MenuSelectItem } from './menu-select.js';
-export { CONNECTOR_TYPES, ConnectorIcon, connectorIconWidth, connectorIdentity, connectorLabel, type ConnectorCategory, type ConnectorIconSize, type ConnectorIdentity } from './connector-icon.js';
+export { CONNECTOR_TYPES, ConnectorIcon, ConnectorName, connectorIconWidth, connectorIdentity, connectorLabel, type ConnectorCategory, type ConnectorIconSize, type ConnectorIdentity } from './connector-icon.js';
 
 export function Logo({ className = '' }: { className?: string }) { return <img className={`ui-logo ${className}`.trim()} src={logoUrl} alt="INSYGHT" />; }
 export function PoweredBy() { return <div className="ui-powered-by"><span>Powered by</span><img src={poweredByUrl} alt="ScaleHealthTech" /></div>; }

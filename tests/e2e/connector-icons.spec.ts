@@ -14,7 +14,8 @@ const fixture = [
   { type: 'sql_server', name: 'Finance ledger' }, { type: 'excel', name: 'Bed plan' },
 ] as const;
 
-async function signIn(page: Page) {
+async function signIn(page: Page): Promise<Record<string, string>> {
+  const ids: Record<string, string> = {};
   const pool = collectionsTestPool('DATABASE_URL_MIGRATE');
   try {
     const tenantId = `icons-${randomUUID()}`; const email = 'icons@synthetic.example';
@@ -27,11 +28,13 @@ async function signIn(page: Page) {
     });
     for (const { type, name } of fixture) {
       const { connectionId } = await activateConnection(pool, { tenantId, principalId: userId, connectorType: type });
+      ids[name] = connectionId;
       await withTenant(pool, tenantId, (db) => db.query('UPDATE registry.connections SET display_name=$3 WHERE tenant_id=$1 AND connection_id=$2', [tenantId, connectionId, name]));
     }
     const login = await page.request.post('/api/auth/login', { data: { tenantId, email, password } });
     expect(login.ok(), await login.text()).toBeTruthy();
   } finally { await pool.end(); }
+  return ids;
 }
 /** Every request the page makes stays on the app's own origin (no logo or font fetched from a website). */
 function sameOriginOnly(page: Page) {
@@ -111,4 +114,77 @@ test('the_chat_source_selector_shows_each_sources_type', async ({ page }) => {
   }
   expect(outside).toEqual([]);
   await capture(page, 'chat-sources');
+});
+
+// Part (c): every other surface that shows a connection shows its connector's logo.
+test('agents_controls_profile_dictionary_er_and_my_agent_show_the_connection_logo', async ({ page }) => {
+  const outside = sameOriginOnly(page); const logos = logoResponses(page);
+  const ids = await signIn(page);
+  // Agents: each connector agent carries its logo, beside "<type> agent".
+  await page.goto('/agents');
+  for (const { type, name } of fixture) {
+    const node = page.locator('.agent-node.has-logo').filter({ has: page.locator('b', { hasText: new RegExp(`^${name}$`) }) });
+    await expect(node.locator('svg.ui-connector-icon')).toHaveAttribute('data-connector-type', type);
+    expect(await logo(node.locator('svg.ui-connector-icon'))).toMatch(LOGO[type]!);
+  }
+  await expect(page.locator('.agent-node:not(.has-logo) svg.ui-connector-icon')).toHaveCount(0);
+  await capture(page, 'agents');
+  // Controls: the chosen connector's logo replaces the old letter badge.
+  await page.goto(`/controls?connection=${ids['Analytics warehouse']}`);
+  await expect(page.locator('.controls-title svg.ui-connector-icon')).toHaveAttribute('data-connector-type', 'snowflake');
+  await expect(page.getByRole('heading', { name: 'Controls · Analytics warehouse' })).toBeVisible();
+  await capture(page, 'controls');
+  // Profile: the connection's logo, name and type under the heading.
+  await page.goto(`/profile/${ids['Finance ledger']}`);
+  await expect(page.locator('.page-source')).toHaveText('Finance ledger · SQL Server');
+  await expect(page.locator('.page-source svg.ui-connector-icon')).toHaveAttribute('data-connector-type', 'sql_server');
+  await capture(page, 'profile');
+  // Dictionary: the chosen source's logo beside the Source picker; options name the type.
+  await page.goto(`/dictionary?connection=${ids['Clinic intake']}`);
+  await expect(page.locator('.dict-source-logo')).toHaveAttribute('data-connector-type', 'postgres');
+  await expect(page.getByRole('combobox', { name: 'Source' }).locator('option', { hasText: 'Bed plan · Excel' })).toHaveCount(1);
+  await capture(page, 'dictionary');
+  // ER explorer: the connection's logo, name and type.
+  await page.goto(`/er?connection=${ids['Billing replica']}`);
+  await expect(page.locator('.er-explorer .page-source')).toHaveText('Billing replica · PostgreSQL');
+  await expect(page.locator('.er-explorer .page-source svg.ui-connector-icon')).toHaveAttribute('data-connector-type', 'postgres');
+  await capture(page, 'er-explorer');
+  // My agent: default sources carry their logo.
+  const saved = await page.request.put('/api/me/agent', { data: { defaultSources: [ids['Bed plan']] } });
+  expect(saved.ok(), await saved.text()).toBe(true);
+  await page.goto('/my-agent');
+  const source = page.locator('.memory-list li').filter({ hasText: 'Bed plan' });
+  await expect(source.locator('svg.ui-connector-icon')).toHaveAttribute('data-connector-type', 'excel');
+  await capture(page, 'my-agent');
+  expect(outside).toEqual([]);
+  expect(logos.filter((item) => item.status !== 200 && item.status !== 304)).toEqual([]);
+});
+
+test('bi_reports_and_id_trace_show_each_systems_logo', async ({ page }) => {
+  await signIn(page);
+  const id = (n: number) => `00000000-0000-4000-9200-${String(n).padStart(12, '0')}`;
+  await page.route('**/api/reports', (route) => route.fulfill({ json: { reports: [
+    { asset_id: id(1), name: 'Census by ward', tool: 'tableau', safe_path: null, lineage_assertions: 1, built_on: ['RAW.PATIENTS'], lineage: { status: 'complete', gaps: 0, probable: 0 } },
+    { asset_id: id(2), name: 'Readmissions', tool: 'power_bi', safe_path: 'https://reports.example/readmissions', lineage_assertions: 1, built_on: [], lineage: { status: 'gap', gaps: 1, probable: 0 } }] } }));
+  await page.goto('/bi-reports');
+  const table = page.getByRole('table', { name: 'BI reports' });
+  for (const [report, type, label] of [['Census by ward', 'tableau', 'Tableau'], ['Readmissions', 'power_bi', 'Power BI']] as const) {
+    const row = table.getByRole('row').filter({ hasText: report });
+    await expect(row.locator('svg.ui-connector-icon')).toHaveAttribute('data-connector-type', type);
+    await expect(row.getByRole('cell').nth(1)).toContainText(label);
+  }
+  // The Open link still names the tool in words.
+  await expect(page.getByRole('link', { name: 'Open Readmissions in Power BI' })).toBeVisible();
+  await capture(page, 'bi-reports');
+
+  const field = (n: number, sourceName: string, connectorType: string, name: string, role: string) => ({ assetId: id(n), field: name, sourceId: `s-${connectorType}`, sourceName, connectorType, distinct: 100, tagged: true, format: 'text', role, probable: role === 'key changed', sharedWithHome: role === 'created' ? null : 90, evidence: [] });
+  await page.route('**/api/ids/entities', (route) => route.fulfill({ json: { entities: [{ entityId: id(9), label: 'Patient ID', home: 'Keystone', fields: [
+    field(10, 'Keystone', 'postgres', 'public.patients.patient_id', 'created'), field(11, 'Aurora Cloud', 'snowflake', 'RAW.PATIENTS.PATIENT_ID', 'kept'), field(12, 'Lumen', 'sql_server', 'dbo.encounters.pat_id', 'key changed')] }] } }));
+  await page.goto('/lineage/ids');
+  const places = page.getByRole('table', { name: /Every field holding Patient ID/ });
+  for (const [system, type] of [['Keystone', 'postgres'], ['Aurora Cloud', 'snowflake'], ['Lumen', 'sql_server']] as const) {
+    await expect(places.getByRole('row').filter({ hasText: system }).locator('svg.ui-connector-icon')).toHaveAttribute('data-connector-type', type);
+    await expect(page.locator('.id-path li').filter({ hasText: system }).locator('svg.ui-connector-icon')).toHaveAttribute('data-connector-type', type);
+  }
+  await capture(page, 'id-trace');
 });

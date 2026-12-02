@@ -153,6 +153,8 @@ test('s2_empty_tenant_adds_real_sql_server_profiles_and_relationships', async ({
     await page.locator('.evidence-drawer').last().locator(':scope > summary').click();
     const sourceLine=page.locator('.answer-sources').last();await expect(sourceLine).toContainText(expectedSources>1?'Sources used:':'Source used:');
     for(const name of answer.bySource.map(result=>result.connectorType==='sql_server'?'SQL Server hospital':'PostgreSQL testbed'))await expect(sourceLine).toContainText(name);
+    // Decision 82: each source used carries its connector's logo.
+    for(const type of new Set(answer.bySource.map(result=>result.connectorType)))await expect(sourceLine.locator(`svg.ui-connector-icon[data-connector-type="${type}"]`)).toHaveCount(1);
     const evidenceRows=page.locator('.evidence-list').last().locator(':scope > div');await expect(evidenceRows).toHaveCount(expectedSources);
     for(let index=0;index<expectedSources;index++){await expect(evidenceRows.nth(index)).toContainText('SELECT');expect((await evidenceRows.nth(index).innerText()).match(/· SELECT/g)).toHaveLength(1);}
     expect(await page.locator('.evidence-list').last().innerText()).not.toContain('<br');
