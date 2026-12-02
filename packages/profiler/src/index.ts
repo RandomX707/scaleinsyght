@@ -131,6 +131,12 @@ type TimeSkip = (
   | ({ kind: 'relationship' } & SkippedReference)
 ) & { reason: 'source_query_timeout' };
 
+/** Field assets of the tables a profile left unchanged. K39 (2 Dec 2026): planned from statistics that have not seen the tenant, the plain joins became a cross product of the tenant's assets (a single statement ran for minutes). Each step is now a per-row index lookup (LATERAL ... OFFSET 0, as in K4 and K31), so no estimate can reorder it; CONTAINS joins also name family='structural' so the structural indexes apply. */
+export const UNCHANGED_FIELDS_SQL = `SELECT f.qualified_name,f.asset_id FROM graph.assets d
+         CROSS JOIN LATERAL(SELECT r.to_asset_id FROM graph.relationships r WHERE r.tenant_id=d.tenant_id AND r.family='structural' AND r.from_asset_id=d.asset_id AND r.relationship_type='CONTAINS' OFFSET 0) r
+         CROSS JOIN LATERAL(SELECT f.qualified_name,f.asset_id FROM graph.assets f WHERE f.tenant_id=d.tenant_id AND f.asset_id=r.to_asset_id AND f.active OFFSET 0) f
+         WHERE d.tenant_id=$1 AND d.source_id=$2 AND d.active AND d.qualified_name=ANY($3::text[])`;
+
 export async function runProfile(
   pool: Pool,
   input: { tenantId: string; connectionId: string; connector: ReadOnlyConnector; jobType: 'discovery' | 'profile' | 'nightly'; scheduled?: boolean;
@@ -305,10 +311,7 @@ export async function runProfile(
     const unchanged = discovery.unchangedObjects.map(object => object.qualifiedName);
     if (unchanged.length) {
       const fields = await client.query<{ qualified_name: string; asset_id: string }>(
-        `SELECT f.qualified_name,f.asset_id FROM graph.assets d
-         JOIN graph.relationships r ON r.tenant_id=d.tenant_id AND r.from_asset_id=d.asset_id AND r.relationship_type='CONTAINS'
-         JOIN graph.assets f ON f.tenant_id=r.tenant_id AND f.asset_id=r.to_asset_id AND f.active
-         WHERE d.tenant_id=$1 AND d.source_id=$2 AND d.active AND d.qualified_name=ANY($3::text[])`,
+        UNCHANGED_FIELDS_SQL,
         [input.tenantId,input.connectionId,unchanged]);
       for (const field of fields.rows) fieldAssets.set(field.qualified_name, field.asset_id);
     }
@@ -702,7 +705,7 @@ export async function retireConnection(
   if (store) await Promise.all(artifactIds.map((artifactId) => store.remove(input.tenantId, artifactId)));
 }
 
-export { runIdAgent, matchTenantIdentifiers, whenProfilesFinished, formatPattern, unbrokenRun, ID_FINGERPRINT_LIMIT } from './id-agent.js';
+export { runIdAgent, matchTenantIdentifiers, whenProfilesFinished, formatPattern, unbrokenRun, ID_FINGERPRINT_LIMIT, ID_AGENT_FIELDS_SQL } from './id-agent.js';
 export { DESCRIPTION_LIMITS, descriptionBatches, descriptionSubjects, describeInput, describeRequest, draftModelDescriptions, inputHash, validDraft, type DescribeCall, type DescribeRequest, type DescriptionSubject } from './descriptions.js';
 export { isObjectError, sourceErrorCode } from './source-errors.js';
 export { COPY_SIMILARITY, detectCopies, normaliseRoutine, routineSimilarity } from './copies.js';

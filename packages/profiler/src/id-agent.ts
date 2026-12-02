@@ -38,6 +38,13 @@ export function formatPattern(values: string[]): string {
  * key columns joined to them), stores each distinct value only as a keyed fingerprint (HMAC with a per-tenant key,
  * non-negotiable 6), and proposes probable SAME_AS matches with other connections' identifier fields from fingerprint
  * overlap. Raw values are read, fingerprinted and dropped in this process; none is stored, logged or sent to a model. */
+/** The ID agent's candidate fields of one connection, with their table and latest sensitivity tags. K39 (2 Dec 2026): planned from statistics that have not seen the tenant, the plain joins became a cross product of the tenant's assets (a single statement ran for minutes). Each step is now a per-row index lookup (LATERAL ... OFFSET 0, as in K4 and K31), so no estimate can reorder it; CONTAINS joins also name family='structural' so the structural indexes apply. */
+export const ID_AGENT_FIELDS_SQL = `SELECT f.asset_id,f.qualified_name,d.qualified_name AS table_name,p.sensitivity_tags AS tags,p.sensitivity_evidence AS evidence FROM graph.assets f
+       CROSS JOIN LATERAL(SELECT c.from_asset_id FROM graph.relationships c WHERE c.tenant_id=f.tenant_id AND c.family='structural' AND c.to_asset_id=f.asset_id AND c.relationship_type='CONTAINS' OFFSET 0) c
+       CROSS JOIN LATERAL(SELECT d.qualified_name FROM graph.assets d WHERE d.tenant_id=f.tenant_id AND d.asset_id=c.from_asset_id AND d.active OFFSET 0) d
+       LEFT JOIN LATERAL(SELECT sensitivity_tags,sensitivity_evidence FROM profiler.field_profiles WHERE tenant_id=f.tenant_id AND asset_id=f.asset_id ORDER BY profile_version DESC LIMIT 1)p ON true
+       WHERE f.tenant_id=$1 AND f.source_id=$2 AND f.asset_type='field' AND f.active`;
+
 export async function runIdAgent(pool: Pool, input: { tenantId: string; connectionId: string; connector: ReadOnlyConnector; masterKey?: Uint8Array; scope?:ConnectorScope;
   /** K13: called after each step (a field fingerprinted, then a field matched), so a long run shows progress. */
   onTimeout?: (field: string) => Promise<void>;
@@ -47,11 +54,7 @@ export async function runIdAgent(pool: Pool, input: { tenantId: string; connecti
   if (!input.masterKey || input.masterKey.byteLength < 32 || !input.connector.distinctValues) return undefined;
   const candidates = await withTenant(pool, input.tenantId, async (client) => {
     const fields = await client.query<{ asset_id: string; qualified_name: string; table_name: string; tags: string[] | null; evidence: Array<{ tag: string; detection: string }> | null}>(
-      `SELECT f.asset_id,f.qualified_name,d.qualified_name AS table_name,p.sensitivity_tags AS tags,p.sensitivity_evidence AS evidence FROM graph.assets f
-       JOIN graph.relationships c ON c.tenant_id=f.tenant_id AND c.to_asset_id=f.asset_id AND c.relationship_type='CONTAINS'
-       JOIN graph.assets d ON d.tenant_id=c.tenant_id AND d.asset_id=c.from_asset_id AND d.active
-       LEFT JOIN LATERAL(SELECT sensitivity_tags,sensitivity_evidence FROM profiler.field_profiles WHERE tenant_id=f.tenant_id AND asset_id=f.asset_id ORDER BY profile_version DESC LIMIT 1)p ON true
-       WHERE f.tenant_id=$1 AND f.source_id=$2 AND f.asset_type='field' AND f.active`, [input.tenantId, input.connectionId]);
+      ID_AGENT_FIELDS_SQL, [input.tenantId, input.connectionId]);
     const references = await client.query<{ from_id: string; to_id: string }>(
       `SELECT r.from_asset_id AS from_id,r.to_asset_id AS to_id FROM graph.relationships r JOIN graph.assets f ON f.tenant_id=r.tenant_id AND f.asset_id=r.from_asset_id
        WHERE r.tenant_id=$1 AND f.source_id=$2 AND r.relationship_type='REFERENCES' AND EXISTS(SELECT 1 FROM graph.assertions a WHERE a.tenant_id=r.tenant_id AND a.relationship_id=r.relationship_id
