@@ -250,9 +250,9 @@ export function LineageGraph(props: { data: LineageGraphData; connections?: { id
   const graph = <svg className="lgraph" width={layout.width} height={layout.height} viewBox={`0 0 ${layout.width} ${layout.height}`} role="img" aria-label="Lineage graph of every table and view with evidence-backed links">
     <defs>{(Object.keys(EVIDENCE) as Filter[]).map((key) => <marker key={key} id={`lineage-arrow-${key}`} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10z" fill={EVIDENCE[key].color} /></marker>)}</defs>
     {layout.columns.map((column, index) => <text key={`lane-${index}`} className="lh" x={LANE_X + index * LANE_W} y={30}>{column.level === 0 ? 'Source tables' : `Built from level ${column.level}`}{column.twin ? ' · same data' : ''}</text>)}
-    {layout.groups.map((group) => <g key={`${group.x}-${group.y}`} className="lineage-group-head"><title>{group.title}</title><ConnectorIcon type={group.type} size="sm" decorative x={group.x} y={group.y + 1} />
-      {/* Cut to its lane after the icon (a long connection name never runs into the next lane's header); the group's title keeps the full name. */}
-      <text className="gh" x={group.x + connectorIconWidth(group.type, 'sm') + 6} y={group.y + 14} style={{ font: HEADER_FONT }}>{fitText(group.title, LANE_W - 24 - connectorIconWidth(group.type, 'sm') - 6, HEADER_FONT)}</text></g>)}
+    {layout.groups.map((group) => { const shown = fitText(group.title, LANE_W - 24 - connectorIconWidth(group.type, 'sm') - 6, HEADER_FONT); return <g key={`${group.x}-${group.y}`} className="lineage-group-head">{shown !== group.title && <title>{group.title}</title>}<ConnectorIcon type={group.type} size="sm" decorative x={group.x} y={group.y + 1} />
+      {/* Cut to its lane after the icon (a long connection name never runs into the next lane's header); the group's title keeps the full name when it is cut. */}
+      <text className="gh" x={group.x + connectorIconWidth(group.type, 'sm') + 6} y={group.y + 14} style={{ font: HEADER_FONT }}>{shown}</text></g>; })}
     {tableEdges.map((item) => {
       const a = layout.nodes.get(item.from); const b = layout.nodes.get(item.to); if (!a || !b) return null;
       const on = !tableClosure || tableClosure.edges.has(item); const style = EVIDENCE[item.method];
