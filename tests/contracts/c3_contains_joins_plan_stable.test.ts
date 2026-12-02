@@ -15,8 +15,8 @@ import { ID_AGENT_FIELDS_BEFORE_K39, PLANNER_CATALOG_BEFORE_K39, PLANNER_PROFILE
 // serve the join; planned from statistics that have not seen the tenant (one row estimated), each becomes a nested loop
 // over every relationship of the tenant for each outer row (the plan CI logged: relationships_pkey on tenant_id, Filter
 // CONTAINS). CONTAINS exists only in the structural family (relationships_check), so naming it changes no result. Here
-// the statistics are made stale on purpose, as in c3_same_as_candidates_plan_stable: each statement before the fix must
-// exceed a 5 s detection limit and each fixed one finish within it (statistics of the profile tables are frozen too, so
+// the statistics are made stale on purpose, as in c3_same_as_candidates_plan_stable: the statement that stalls must exceed a
+// 1 s limit before the fix and finish within it after, and every fixed statement must finish within 5 s (statistics of the profile tables are frozen too, so
 // autovacuum cannot re-plan mid-test); after a fresh ANALYZE both return the same rows in the
 // same order.
 config({ path: '.env' });
@@ -52,9 +52,14 @@ async function profile(id: string, userId: string, schema: string): Promise<stri
   await runProfile(appPool, { tenantId: id, connectionId, connector: only(schema), jobType: 'discovery' });
   return connectionId;
 }
-/** Runs one statement for the tenant with a 5 s detection limit; the rows, or 'too_slow'. */
-const timed = (sql: string, params: unknown[]) => withTenant(appPool, tenantId, async (db) => {
-  await db.query("SET LOCAL statement_timeout = '5s'");
+/**
+ * Runs one statement for the tenant within a time limit; the rows, or 'too_slow'. Measured 2 Dec 2026 on this fixture:
+ * the ID agent's statement before the fix took 4.8-5.3 s and after it about 17 ms, so it is checked at 1 s (the old one
+ * about 5 times over, a reverted fix caught); the other fixed statements took 0.1-1 s with a cold cache (the catalogue
+ * builds JSON for about 5,600 columns), so they are checked at 5 s.
+ */
+const timed = (sql: string, params: unknown[], limit = '5s') => withTenant(appPool, tenantId, async (db) => {
+  await db.query(`SET LOCAL statement_timeout = '${limit}'`);
   try { return (await db.query(sql, params)).rows; } catch (error) { if ((error as { code?: string }).code === '57014') return 'too_slow' as const; throw error; }
 });
 
@@ -113,8 +118,8 @@ describe('contract 3 CONTAINS joins of the planner and profiler do not depend on
     // ID agent's statement (a cross product of the tenant's assets; 8.3 s in CI and over 10 minutes locally) is required
     // to stall before the fix: the condition is reproduced. Every fixed statement must finish within the limit.
     for (const query of QUERIES) {
-      if (query.stalls) expect(await timed(query.before, query.params()), `${query.name} before the fix`).toBe('too_slow');
-      const rows = await timed(query.after, query.params());
+      if (query.stalls) expect(await timed(query.before, query.params(), '1s'), `${query.name} before the fix`).toBe('too_slow');
+      const rows = await timed(query.after, query.params(), query.stalls ? '1s' : '5s');
       expect(rows, `${query.name} with the fix`).not.toBe('too_slow');
       expect((rows as unknown[]).length, query.name).toBeGreaterThan(0);
     }
