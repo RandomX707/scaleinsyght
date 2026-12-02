@@ -5,7 +5,7 @@
  */
 export type ProfileJob = {
   state: string; phase?: string | null; listed_count?: number | null; planned_count?: number | null; profiled_count?: number | null;
-  time_skipped_count?: number; time_skipped_tables?: number;
+  time_skipped_count?: number; time_skipped_tables?: number; created_at?: string | null; updated_at?: string | null; last_completed_at?: string | null;
   failure_code?: string | null; limited_count?: number | null; failed_count?: number | null; id_steps_planned?: number | null; id_steps_done?: number | null; id_fields_skipped?: number | null;
 };
 export type StepState = 'done' | 'now' | 'todo' | 'failed';
@@ -113,4 +113,15 @@ export function profileStatus(last: { state: string | null; at?: string | null; 
       return { badge: 'Profile stopped', tone: 'warn' as const, line: `Last profile: stopped ${when}. ${completed}`.replace(/ \./, '.'), canRun: true };
     default: return { badge: 'Profile needed', tone: 'warn' as const, line: last.completedAt ? completed : 'Last profile: not run yet', canRun: true };
   }
+}
+
+/**
+ * The Profile page's one-line status (2 Dec 2026): live wording only while a job is queued or running; otherwise when
+ * the last profile ended and how, in the same words as the connector card, with the last completed profile.
+ */
+export function profileHeadline(job: ProfileJob): string {
+  const format = (at: string | null | undefined) => (at ? new Date(at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '');
+  if (job.state === 'QUEUED') return `Profile waiting to start, queued ${format(job.created_at)}`.trim().replace(/,? queued$/, '');
+  if (job.state === 'RUNNING') return `Profiling now, started ${format(job.created_at)}`.trim().replace(/,? started$/, '');
+  return profileStatus({ state: job.state, at: job.updated_at ?? null, failure: job.failure_code ?? null, failed: job.failed_count ?? null, limited: job.limited_count ?? null, completedAt: job.last_completed_at ?? null }).line;
 }

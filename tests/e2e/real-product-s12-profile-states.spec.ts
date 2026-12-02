@@ -8,7 +8,7 @@ import { createTenant } from '../../scripts/tenant-create.js';
 import { activateAndWait, expectProfilePageCompletes } from '../support/e2e-profile.js';
 
 // Bug 6 (test_emr on 4284): an active connection with no profile, a failed profile, and a duplicate connection.
-// The Profile page shows the job's real state with a reason and Retry; the card offers Run profile now and Remove.
+// The Profile page shows the job's real state with a reason and Run profile now; the card offers Run profile now and Remove.
 const platformUrl = new URL(process.env.DATABASE_URL_MIGRATE ?? ''); platformUrl.pathname = `/${process.env.SI_TEST_DATABASE ?? 'si_test'}`;
 const appUrl = new URL(process.env.DATABASE_URL ?? ''); appUrl.pathname = platformUrl.pathname;
 const pool = new Pool({ connectionString: platformUrl.toString() }); const appPool = new Pool({ connectionString: appUrl.toString() });
@@ -44,13 +44,14 @@ test('s12_profile_page_shows_real_job_states_retry_run_now_and_remove', async ({
   await page.getByRole('button', { name: 'Run profile now' }).click();
   await expectProfilePageCompletes(page);
 
-  // 2. A failed profile shows the reason, what to do, and Retry; Retry runs it again to completion.
+  // 2. A failed profile shows the reason, what to do, and Run profile now, which runs it again to completion.
   await withTenant(pool, tenantId, (db) => db.query("UPDATE profiler.jobs SET state='FAILED',phase='listing',failure_code='source_ssl_not_supported' WHERE tenant_id=$1 AND connection_id=$2", [tenantId, neverProfiled]));
   await page.reload();
   await expect(page.getByRole('img', { name: 'Profiling stopped' })).toBeVisible();
   await expect(page.getByRole('alert')).toHaveText('The server doesn’t accept encrypted connections. Remove this connection and add it again with SSL mode set to Disable, if your network allows it.');
   await page.screenshot({ path: 'docs/acceptance/s12/failed.png', fullPage: true });
-  await page.getByRole('button', { name: 'Retry' }).click();
+  // Run profile now is the only button that starts a profile (2 Dec 2026); it replaced Retry on the Profile page.
+  await page.getByRole('button', { name: 'Run profile now' }).click();
   await expectProfilePageCompletes(page);
   await page.screenshot({ path: 'docs/acceptance/s12/completed.png', fullPage: true });
 

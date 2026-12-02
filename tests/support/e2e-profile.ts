@@ -19,7 +19,8 @@ export async function activateAndWait(page: Page, connectionId: string): Promise
 export async function expectProfilePageCompletes(page: Page, timeout = 300_000): Promise<string> {
   await expect(page).toHaveURL(/\/profile\/[0-9a-f-]{36}$/, { timeout: 15_000 });
   await expect(page.getByRole('img', { name: 'Profiling complete' })).toBeVisible({ timeout });
-  await expect(page.getByRole('list', { name: 'Profiling steps' }).getByRole('listitem')).toHaveCount(4);
-  for (const item of await page.getByRole('list', { name: 'Profiling steps' }).getByRole('listitem').all()) await expect(item).toHaveClass(/is-done/);
+  // A finished profile says when it completed; the live step list shows only while a job runs (2 Dec 2026).
+  await expect(page.locator('.profile-last')).toHaveText(/^Last profile: completed \d{1,2} \w{3}, \d{2}:\d{2}/);
+  await expect(page.getByRole('list', { name: 'Profiling steps' })).toHaveCount(0);
   return new URL(page.url()).pathname.split('/')[2]!;
 }

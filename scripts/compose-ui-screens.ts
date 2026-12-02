@@ -58,6 +58,8 @@ const pairs: Pair[] = [
   { out: 'agents-logos', app: 'docs/acceptance/connector-icons/agents.png', prototype: 'docs/ui/screens/agents.png' },
   { out: 'controls-logos', app: 'docs/acceptance/connector-icons/controls.png', prototype: 'docs/ui/screens/controls.png' },
   { out: 'profile-logos', app: 'docs/acceptance/connector-icons/profile.png', prototype: 'docs/ui/screens/profile.png' },
+  { out: 'profile-last-completed', app: 'docs/acceptance/profile-open/last-completed.png', prototype: 'docs/ui/screens/profile.png' },
+  { out: 'profile-last-failed', app: 'docs/acceptance/profile-open/last-failed-nightly.png', prototype: 'docs/ui/screens/profile.png' },
   { out: 'dictionary-logos', app: 'docs/acceptance/connector-icons/dictionary.png', prototype: 'docs/ui/screens/dictionary.png' },
   { out: 'er-explorer-logos', app: 'docs/acceptance/connector-icons/er-explorer.png', prototype: 'docs/ui/screens/er-explorer.png' },
   { out: 'bi-reports-logos', app: 'docs/acceptance/connector-icons/bi-reports.png', prototype: 'docs/ui/screens/bi-reports.png' },

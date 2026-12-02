@@ -19,7 +19,7 @@ for (const width of [1440, 1024]) test(`profile_page_shows_the_full_warehouse_su
   expect(box.width).toBeGreaterThan(400);
   expect(box.height).toBeLessThanOrEqual(3 * 24);
   expect(await page.locator('.profile-overview').evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
-  await expect(page.getByRole('button', { name: 'Retry' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Run profile now' })).toBeVisible(); // the only starter (2 Dec 2026)
   if (width === 1440) await page.screenshot({ path: 'docs/acceptance/connector-icons/profile-skipped.png', animations: 'disabled' });
 });
 
