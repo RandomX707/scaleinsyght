@@ -488,6 +488,12 @@ export function registerDictionaryRoutes(app: FastifyInstance, deps: DictionaryD
     return reply.send({ tables: rows.rows.map((row) => ({ name: row.qualified_name, links: row.links })) });
   });
 
+  app.get<{ Params: { connectionId: string }; Querystring: { possible?: string } }>('/api/connections/:connectionId/er/overview', async (request, reply) => {
+    const current = await authed(request, reply); if (!current) return;
+    if (!/^[0-9a-f-]{36}$/i.test(request.params.connectionId)) return reply.code(404).send({ error: 'connection_not_found' });
+    return reply.send(await withTenant(deps.pool, current.tenantId, (client) => erOverview(client, { tenantId: current.tenantId, connectionId: request.params.connectionId, possible: request.query.possible === 'true' })));
+  });
+
   app.get<{ Params: { connectionId: string }; Querystring: { focus?: string; depth?: string; possible?: string } }>('/api/connections/:connectionId/er/neighbourhood', async (request, reply) => {
     const current = await authed(request, reply); if (!current) return;
     const depth = Math.max(1, Math.min(2, Number.parseInt(request.query.depth ?? '1', 10) || 1));
@@ -496,6 +502,44 @@ export function registerDictionaryRoutes(app: FastifyInstance, deps: DictionaryD
     if (!body) return reply.code(404).send({ error: 'table_not_found' });
     return reply.send(body);
   });
+}
+
+/** REFERENCES links of the source that touch any of the given tables, with the assertion an answer would use. */
+async function erLinkRows(client: PoolClient, input: { tenantId: string; connectionId: string; possible: boolean }, tables: string[]) {
+  return (await client.query<{ relationship_id: string; from_table: string; to_table: string; from_name: string; to_name: string; evidence_method: string; review_status: string; verification: string | null; confidence_score: string | null; explanation: string | null; low_confidence: boolean }>(
+    `WITH focus AS (SELECT c.to_asset_id AS field_id,d.qualified_name AS table_name FROM graph.assets d
+        JOIN graph.relationships c ON c.tenant_id=d.tenant_id AND c.family='structural' AND c.relationship_type='CONTAINS' AND c.from_asset_id=d.asset_id
+        WHERE d.tenant_id=$1 AND d.source_id=$2 AND d.active AND d.qualified_name=ANY($3::text[]))
+     SELECT DISTINCT ON (r.relationship_id) r.relationship_id,fd.qualified_name AS from_table,td.qualified_name AS to_table,f.qualified_name AS from_name,t.qualified_name AS to_name,
+        a.evidence_method,a.review_status,a.verification,a.confidence_score::text,a.explanation,(a.evidence_method='inferred' AND a.confidence_score<=0.90) AS low_confidence
+     FROM focus JOIN graph.relationships r ON r.tenant_id=$1 AND r.family='structural' AND r.relationship_type='REFERENCES' AND (r.from_asset_id=focus.field_id OR r.to_asset_id=focus.field_id)
+       JOIN graph.assets f ON f.tenant_id=r.tenant_id AND f.asset_id=r.from_asset_id AND f.active AND f.source_id=$2
+       JOIN graph.assets t ON t.tenant_id=r.tenant_id AND t.asset_id=r.to_asset_id AND t.active AND t.source_id=$2
+       JOIN graph.relationships fc ON fc.tenant_id=r.tenant_id AND fc.family='structural' AND fc.relationship_type='CONTAINS' AND fc.to_asset_id=f.asset_id JOIN graph.assets fd ON fd.tenant_id=fc.tenant_id AND fd.asset_id=fc.from_asset_id
+       JOIN graph.relationships tc ON tc.tenant_id=r.tenant_id AND tc.family='structural' AND tc.relationship_type='CONTAINS' AND tc.to_asset_id=t.asset_id JOIN graph.assets td ON td.tenant_id=tc.tenant_id AND td.asset_id=tc.from_asset_id
+       JOIN LATERAL(SELECT evidence_method,review_status,verification,confidence_score,explanation FROM graph.assertions s WHERE s.tenant_id=r.tenant_id AND s.relationship_id=r.relationship_id AND s.valid_to IS NULL
+         AND s.review_status NOT IN ('rejected','stale','disputed') AND (s.evidence_method='declared' OR (s.evidence_method='inferred' AND (s.confidence_score>0.90 OR $4::boolean)))
+         ORDER BY CASE WHEN s.evidence_method='declared' THEN 0 ELSE 1 END,s.confidence_score DESC,s.captured_at DESC LIMIT 1)a ON true
+     ORDER BY r.relationship_id`, [input.tenantId, input.connectionId, tables, input.possible])).rows;
+}
+
+/**
+ * The whole source at a glance for the full-screen ER view (2 Dec 2026): every table by name and type with its column
+ * count, and every table-to-table link with its evidence. Columns are fetched per table when one is expanded.
+ */
+export async function erOverview(client: PoolClient, input: { tenantId: string; connectionId: string; possible: boolean }) {
+  const tables = (await client.query<{ name: string; object_type: string | null; columns: number }>(
+    `SELECT d.qualified_name AS name,v.structural_attributes->>'object_type' AS object_type,
+       (SELECT count(*)::int FROM graph.relationships c JOIN graph.assets f ON f.tenant_id=c.tenant_id AND f.asset_id=c.to_asset_id AND f.active
+         WHERE c.tenant_id=d.tenant_id AND c.family='structural' AND c.relationship_type='CONTAINS' AND c.from_asset_id=d.asset_id) AS columns
+     FROM graph.assets d LEFT JOIN LATERAL(SELECT structural_attributes FROM graph.asset_versions WHERE tenant_id=d.tenant_id AND asset_id=d.asset_id ORDER BY version DESC LIMIT 1)v ON true
+     WHERE d.tenant_id=$1 AND d.source_id=$2 AND d.active AND d.asset_type='dataset' ORDER BY d.qualified_name`, [input.tenantId, input.connectionId])).rows;
+  const links = tables.length ? await erLinkRows(client, input, tables.map((table) => table.name)) : [];
+  return {
+    tables: tables.map((table) => ({ name: table.name, objectType: table.object_type === 'view' ? 'view' : 'table', columns: table.columns })),
+    links: links.map((link) => ({ id: link.relationship_id, fromTable: link.from_table, toTable: link.to_table, fromColumn: link.from_name, toColumn: link.to_name,
+      evidence: link.evidence_method, confidence: link.confidence_score === null ? null : Number(link.confidence_score), lowConfidence: link.low_confidence, explanation: link.explanation })),
+  };
 }
 
 /** At most this many tables are drawn around the focus table; the rest are counted and reachable by "Expand neighbours". */
@@ -511,21 +555,7 @@ export async function erNeighbourhood(client: PoolClient, input: { tenantId: str
   if (!focus) return null;
   const exists = await client.query(`SELECT 1 FROM graph.assets WHERE tenant_id=$1 AND source_id=$2 AND active AND asset_type='dataset' AND qualified_name=$3`, [input.tenantId, input.connectionId, focus]);
   if (!exists.rowCount) return null;
-  const links = async (tables: string[]) => (await client.query<{ relationship_id: string; from_table: string; to_table: string; from_name: string; to_name: string; evidence_method: string; review_status: string; verification: string | null; confidence_score: string | null; explanation: string | null; low_confidence: boolean }>(
-    `WITH focus AS (SELECT c.to_asset_id AS field_id,d.qualified_name AS table_name FROM graph.assets d
-        JOIN graph.relationships c ON c.tenant_id=d.tenant_id AND c.family='structural' AND c.relationship_type='CONTAINS' AND c.from_asset_id=d.asset_id
-        WHERE d.tenant_id=$1 AND d.source_id=$2 AND d.active AND d.qualified_name=ANY($3::text[]))
-     SELECT DISTINCT ON (r.relationship_id) r.relationship_id,fd.qualified_name AS from_table,td.qualified_name AS to_table,f.qualified_name AS from_name,t.qualified_name AS to_name,
-        a.evidence_method,a.review_status,a.verification,a.confidence_score::text,a.explanation,(a.evidence_method='inferred' AND a.confidence_score<=0.90) AS low_confidence
-     FROM focus JOIN graph.relationships r ON r.tenant_id=$1 AND r.family='structural' AND r.relationship_type='REFERENCES' AND (r.from_asset_id=focus.field_id OR r.to_asset_id=focus.field_id)
-       JOIN graph.assets f ON f.tenant_id=r.tenant_id AND f.asset_id=r.from_asset_id AND f.active AND f.source_id=$2
-       JOIN graph.assets t ON t.tenant_id=r.tenant_id AND t.asset_id=r.to_asset_id AND t.active AND t.source_id=$2
-       JOIN graph.relationships fc ON fc.tenant_id=r.tenant_id AND fc.family='structural' AND fc.relationship_type='CONTAINS' AND fc.to_asset_id=f.asset_id JOIN graph.assets fd ON fd.tenant_id=fc.tenant_id AND fd.asset_id=fc.from_asset_id
-       JOIN graph.relationships tc ON tc.tenant_id=r.tenant_id AND tc.family='structural' AND tc.relationship_type='CONTAINS' AND tc.to_asset_id=t.asset_id JOIN graph.assets td ON td.tenant_id=tc.tenant_id AND td.asset_id=tc.from_asset_id
-       JOIN LATERAL(SELECT evidence_method,review_status,verification,confidence_score,explanation FROM graph.assertions s WHERE s.tenant_id=r.tenant_id AND s.relationship_id=r.relationship_id AND s.valid_to IS NULL
-         AND s.review_status NOT IN ('rejected','stale','disputed') AND (s.evidence_method='declared' OR (s.evidence_method='inferred' AND (s.confidence_score>0.90 OR $4::boolean)))
-         ORDER BY CASE WHEN s.evidence_method='declared' THEN 0 ELSE 1 END,s.confidence_score DESC,s.captured_at DESC LIMIT 1)a ON true
-     ORDER BY r.relationship_id`, [input.tenantId, input.connectionId, tables, input.possible])).rows;
+  const links = (tables: string[]) => erLinkRows(client, input, tables);
   const tables = new Set([focus]); let frontier = [focus]; const relationships = new Map<string, Awaited<ReturnType<typeof links>>[number]>();
   let hidden = 0;
   for (let level = 0; input.depth > level && frontier.length; level++) {
