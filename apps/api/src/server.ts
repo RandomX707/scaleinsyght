@@ -1481,7 +1481,9 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
        WHERE j.tenant_id=$1 AND j.connection_id=$2 GROUP BY j.tenant_id,j.job_id ORDER BY j.created_at DESC LIMIT 1`,
       [current.tenantId,request.params.connectionId]));
     const classifications=await withTenant(options.pool,current.tenantId,client=>client.query<{qualified_name:string;display_name:string;sensitivity_tags:string[];sensitivity_evidence:unknown}>(`SELECT a.qualified_name,left(a.qualified_name,length(a.qualified_name)-length(p.field_name))||coalesce(p.display_name,p.field_name) AS display_name,p.sensitivity_tags,p.sensitivity_evidence FROM graph.assets a JOIN LATERAL(SELECT sensitivity_tags,sensitivity_evidence,display_name,field_name FROM profiler.field_profiles WHERE tenant_id=a.tenant_id AND asset_id=a.asset_id ORDER BY profile_version DESC LIMIT 1) p ON true WHERE a.tenant_id=$1 AND a.source_id=$2 AND a.asset_type='field' AND a.active AND cardinality(p.sensitivity_tags)>0 ORDER BY a.qualified_name`,[current.tenantId,request.params.connectionId]));
-    return reply.send({profile:result.rows[0]??null,classifications:classifications.rows});
+    // The page says when the last profile completed, even when a later nightly run failed or was skipped.
+    const completed=result.rows[0]?await withTenant(options.pool,current.tenantId,client=>client.query<{at:Date|null}>("SELECT max(updated_at) AS at FROM profiler.jobs WHERE tenant_id=$1 AND connection_id=$2 AND state IN ('COMPLETED','PARTIAL')",[current.tenantId,request.params.connectionId])):null;
+    return reply.send({profile:result.rows[0]?{...result.rows[0],last_completed_at:completed?.rows[0]?.at??null}:null,classifications:classifications.rows});
   });
   registerDictionaryRoutes(app,{pool:options.pool,session:authenticatedSession,connector:connectorForConnection});
   app.get<{Params:{connectionId:string}}>('/api/connections/:connectionId/dictionary',async(request,reply)=>{

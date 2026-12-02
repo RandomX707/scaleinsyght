@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { profileProgress, profileStatus } from '../../apps/web/src/profile-progress.js';
+import { profileHeadline, profileProgress, profileStatus } from '../../apps/web/src/profile-progress.js';
 import { isObjectError, sourceErrorCode } from '@scaleinsyght/profiler';
 import { errorCopy } from '../../apps/web/src/error-copy.js';
 
@@ -105,5 +105,22 @@ describe('profile failures and notes', () => {
     expect(progress.steps).toHaveLength(4);
     expect(progress.steps.at(-1)).toEqual({ label: 'Mapping relationships, lineage and IDs: matching IDs and writing descriptions', state: 'now' });
     expect(progress.steps.slice(0, -1).every((step) => step.state === 'done')).toBe(true);
+  });
+});
+
+describe('profileHeadline (the Profile page never looks like it is running when it is not, 2 Dec 2026)', () => {
+  const at = (iso: string) => new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  it('says when the last profile completed', () => {
+    expect(profileHeadline({ state: 'COMPLETED', updated_at: '2026-12-02T08:42:00Z', last_completed_at: '2026-12-02T08:42:00Z' })).toBe(`Last profile: completed ${at('2026-12-02T08:42:00Z')}`);
+  });
+  it('gives the last completed profile when a later nightly run failed or was skipped', () => {
+    expect(profileHeadline({ state: 'FAILED', failure_code: 'source_unreachable', updated_at: '2026-12-02T01:30:00Z', last_completed_at: '2026-12-01T08:42:00Z' }))
+      .toBe(`Last profile: failed ${at('2026-12-02T01:30:00Z')}. Last completed profile: ${at('2026-12-01T08:42:00Z')}`);
+    expect(profileHeadline({ state: 'CANCELLED', failure_code: 'source_warehouse_suspended', updated_at: '2026-12-02T01:30:00Z', last_completed_at: null })).toMatch(/^Nightly run skipped .*No completed profile yet$/);
+  });
+  it('uses live wording only while a job is queued or running', () => {
+    expect(profileHeadline({ state: 'RUNNING', created_at: '2026-12-02T08:16:00Z' })).toBe(`Profiling now, started ${at('2026-12-02T08:16:00Z')}`);
+    expect(profileHeadline({ state: 'QUEUED', created_at: '2026-12-02T08:16:00Z' })).toBe(`Profile waiting to start, queued ${at('2026-12-02T08:16:00Z')}`);
+    for (const state of ['COMPLETED', 'FAILED', 'PARTIAL', 'CANCELLED']) expect(profileHeadline({ state, updated_at: '2026-12-02T08:16:00Z' })).not.toMatch(/now|waiting/i);
   });
 });
