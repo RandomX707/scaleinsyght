@@ -33,6 +33,14 @@ describe('ConnectorIcon', () => {
       postgres: 'PG', sql_server: 'SQL', snowflake: 'SNOW', databricks: 'DBX', excel: 'XLS', dbt: 'dbt', tableau: 'TBL', power_bi: 'BI', lake: 'LAKE', crm: 'CRM' });
   });
 
+  it('gives every connector type in the registry a logo, except the generic ones (CLAUDE.md section 11, decision 82)', () => {
+    // A new connector type cannot merge without its real logo file in the central mapping.
+    const GENERIC = ['crm', 'lake'];
+    const missing = registryTypes.filter((type) => !GENERIC.includes(type) && !logoOf(CONNECTOR_TYPES[type]?.asset));
+    expect(missing, `connector types with no logo in packages/ui/src/logos: ${missing.join(', ')}`).toEqual([]);
+    for (const type of GENERIC) expect(CONNECTOR_TYPES[type]?.asset, type).toBeUndefined();
+  });
+
   it('resolves by connector type, with aliases, and falls back for unknown types', () => {
     expect(connectorIdentity('mssql')).toMatchObject({ type: 'sql_server', label: 'SQL Server', known: true });
     expect(connectorIdentity('oracle')).toMatchObject({ short: '?', category: 'unknown', known: false, label: 'oracle' });

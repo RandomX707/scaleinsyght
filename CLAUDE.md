@@ -454,7 +454,7 @@ Open `docs/prototype/index.html` and click through every screen before building 
   - observed: solid violet;
   - inferred: dashed amber;
   - missing: dotted red.
-- **Components** (build each once in `packages/ui`): card, chip, button (primary, default, small), segmented control, tabs, collapsible card, pill tabs, stat tile, table, notification card, toast, modal, side panel, plan-step row, trust badge, evidence chip, code block with highlighting and copy, connector icon (`ConnectorIcon`: one central mapping from the canonical connector type to its label, short label, category and bundled logo file; vendor logos for supported types, a neutral fallback for the rest, decision 82).
+- **Components** (build each once in `packages/ui`): card, chip, button (primary, default, small), segmented control, tabs, collapsible card, pill tabs, stat tile, table, notification card, toast, modal, side panel, plan-step row, trust badge, evidence chip, code block with highlighting and copy, connector icon (`ConnectorIcon`: one central mapping from the canonical connector type to its label, short label, category and bundled logo file; vendor logos for supported types, a neutral fallback for the rest, decision 82). Every new connector type ships with its real full-colour logo in packages/ui/src/logos, added to the central mapping, with its source and date recorded in decision 82. The neutral fallback is only for generic types (lake, crm) and unknown types.
 - **Logos:** copy `insyght-logo-transparent.png` and `insyght-logo-white.png` from INSYGHT `frontend/public/`, with provenance.
 - **Accessibility:**
   - Every interactive element is keyboard reachable with a visible focus ring.
