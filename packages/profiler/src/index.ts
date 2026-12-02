@@ -146,7 +146,9 @@ export async function runProfile(
     beat?: { stop: () => void; lost: () => boolean };
     /** Steps that belong to the profile (ID matching, drafted descriptions): run before the job reports complete, so no
      * one can act on a completed profile (Retry, Remove) while they are still running. Failures are logged, not fatal. */
-    followUps?: (jobId: string | undefined) => Promise<void> },
+    followUps?: (jobId: string | undefined) => Promise<void>;
+    /** Decision 84 (2): refreshes planner statistics after the bulk writes (the worker passes analyzeGraphTables). */
+    refreshStatistics?: () => Promise<void> },
 ): Promise<ProfileSummary> {
   const started = performance.now();
   const scope = await readEffectiveScope(pool, input.tenantId, input.connectionId);
@@ -408,6 +410,8 @@ export async function runProfile(
     if (input.jobType !== 'nightly') await notifyUsers(client, input.tenantId, input.connectionId, jobId, 'discovery', summary);
   });
 
+  // Decision 84 (2): the rows just written are visible to the planner before lineage, definitions and the ID agent read them.
+  if (input.refreshStatistics) await input.refreshStatistics();
   const lineage = await collectViewLineage(pool, input);
   const definitions = await captureDefinitions(pool, input);
   const origins = await recordObjectOrigins(pool, input);
@@ -420,6 +424,8 @@ export async function runProfile(
     ...(job ? { onProgress: (done: number, planned: number) => reportDiscovery(pool, job, { idDone: done, idPlanned: planned }) } : {}) });
   // Matching across connections waits for the tenant's other profiles (K21); runNextDiscovery runs it again once this
   // job is finished, so the last profile to finish always matches.
+  // Again after the ID agent rewrote this connection's fingerprints, before matching across connections reads them.
+  if (ids && input.refreshStatistics) await input.refreshStatistics();
   if (ids) ids.matches = (await whenProfilesFinished(pool, input.tenantId, job?.jobId))?.matches ?? 0;
   const findings: number = await recordFindings(pool, { tenantId: input.tenantId, connectionId: input.connectionId, jobId, before, inventory:new Set([...discovery.objects,...discovery.unchangedObjects,...discovery.excludedObjects,...discovery.listOnlyObjects,...discovery.inaccessibleObjects].map(object=>object.qualifiedName)), checked: discovery.objects.length + discovery.unchangedObjects.length, scannedObjects: new Set(profiles.map(({ object }) => object.qualifiedName)) });
   if (input.jobType === 'nightly' && findings > 0) {
@@ -736,7 +742,7 @@ export async function runNextDiscovery(pool: Pool, connectorFor: (tenantId: stri
     connector = await connectorFor(job.tenantId, job.connectionId);
     // ID matching and drafted descriptions run inside the job, before it reports complete (s12 on #124: a connection
     // removed right after its profile completed had its descriptions drafted from a half-retired catalog).
-    await runProfile(pool, { tenantId: job.tenantId, connectionId: job.connectionId, connector, jobType: job.jobType ?? 'discovery', job, beat,
+    await runProfile(pool, { tenantId: job.tenantId, connectionId: job.connectionId, connector, jobType: job.jobType ?? 'discovery', job, beat, refreshStatistics: () => analyzeGraphTables(pool),
       followUps: async (jobId) => { await matchWhenLast(pool, job.tenantId, jobId); if (afterProfile) await afterProfile(job.tenantId, job.connectionId); } });
   } catch (error) {
     if (error instanceof StaleDiscoveryJobError) return true;
@@ -750,6 +756,17 @@ export async function runNextDiscovery(pool: Pool, connectorFor: (tenantId: stri
     console.error(`Profile (${job.jobType ?? 'discovery'}) failed for connection ${job.connectionId} (tenant ${job.tenantId}): ${code}`);
   } finally { beat.stop(); await connector?.close?.(); }
   return true;
+}
+
+/**
+ * Decision 84 (2): ANALYZE of the graph and profile tables through graph.analyze_graph_tables() (migration 064), a
+ * SECURITY DEFINER function owned by the migration role with a fixed table list; the worker role may only execute it, so
+ * the runtime never holds the migration role's credentials. It refreshes statistics and nothing else; a failure is
+ * logged and never fails the profile.
+ */
+export async function analyzeGraphTables(pool: Pool): Promise<void> {
+  try { await pool.query('SELECT graph.analyze_graph_tables()'); }
+  catch (error) { console.error(`Statistics refresh failed: ${(error as { code?: string }).code ?? 'unknown'}`); }
 }
 
 /** After a job is finished: if it was the tenant's last open profile, match identifiers across connections. Never fails the job. */
