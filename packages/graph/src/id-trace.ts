@@ -13,9 +13,8 @@ export type IdEntity = {
  * is computed from keyed fingerprints; no identifier value is read or returned. */
 export async function listIdEntities(pool: Pool, tenantId: string): Promise<IdEntity[]> {
   return withTenant(pool, tenantId, async (client) => {
-    const fields = await client.query<{ asset_id: string; field_name: string; source_id: string; source_name: string; connector_type: string; format_pattern: string; confidence: string; distinct: string }>(
-      `SELECT i.asset_id,i.field_name,a.source_id,coalesce(nullif(c.display_name,''),c.connector_type) AS source_name,c.connector_type,i.format_pattern,i.confidence::text,
-         (SELECT count(*) FROM graph.id_fingerprints f WHERE f.tenant_id=i.tenant_id AND f.asset_id=i.asset_id)::text AS distinct
+    const fields = await client.query<{ asset_id: string; field_name: string; source_id: string; source_name: string; connector_type: string; format_pattern: string; confidence: string; distinct?: string }>(
+      `SELECT i.asset_id,i.field_name,a.source_id,coalesce(nullif(c.display_name,''),c.connector_type) AS source_name,c.connector_type,i.format_pattern,i.confidence::text
        FROM graph.id_fields i JOIN graph.assets a ON a.tenant_id=i.tenant_id AND a.asset_id=i.asset_id AND a.active
        JOIN registry.connections c ON c.tenant_id=a.tenant_id AND c.connection_id=a.source_id AND c.status='active'
        WHERE i.tenant_id=$1 AND i.active ORDER BY i.field_name`, [tenantId]);
@@ -31,9 +30,16 @@ export async function listIdEntities(pool: Pool, tenantId: string): Promise<IdEn
     for (const link of links.rows) parent.set(find(link.from_id), find(link.to_id));
     const groups = new Map<string, typeof fields.rows>();
     for (const row of fields.rows) groups.set(find(row.asset_id), [...(groups.get(find(row.asset_id)) ?? []), row]);
+    // Slow-load fix (2 Dec 2026, 4284): fingerprints are counted only for fields in groups that become entities. Counting
+    // every ID field's fingerprints (2.69 million on 4284, 418 of 499 fields in no entity) took 28 s of a 30 s load.
+    const shown = [...groups.values()].filter((members) => members.some((row) => Number(row.confidence) === 1));
+    const counted = await client.query<{ asset_id: string; distinct: string }>(
+      'SELECT asset_id,count(*)::text AS distinct FROM graph.id_fingerprints WHERE tenant_id=$1 AND asset_id=ANY($2::uuid[]) GROUP BY asset_id',
+      [tenantId, shown.flat().map((row) => row.asset_id)]);
+    const distinctOf = new Map(counted.rows.map((row) => [row.asset_id, row.distinct]));
+    for (const row of shown.flat()) row.distinct = distinctOf.get(row.asset_id) ?? '0';
     const entities: IdEntity[] = [];
-    for (const members of groups.values()) {
-      if (!members.some((row) => Number(row.confidence) === 1)) continue; // only groups that hold a tagged identifier
+    for (const members of shown) {
       const inbound = (id: string) => links.rows.filter((link) => link.relationship_type === 'REFERENCES' && link.to_id === id).length;
       // The origin is the field holding the most values (the system of record); ties go to the key most fields
       // reference, then the name.

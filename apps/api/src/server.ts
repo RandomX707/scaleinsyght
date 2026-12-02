@@ -25,6 +25,7 @@ import { createOidcAuthorizationRequest, verifyOidcIdToken } from '@scaleinsyght
 import { createEnrollment, hashGatewaySecret, validateGatewayPlan, validateGatewayResult } from '@scaleinsyght/customer-gateway';
 import { readTableauWorkbook } from '@scaleinsyght/tableau';
 import { parseDictionaryFile } from './dictionary-file.js';
+import { PROFILE_JOB_SQL } from './profile-sql.js';
 import { registerDictionaryRoutes, sourceDescriptions } from './dictionary.js';
 
 export interface TestSource { id: string; type: SourceConnectorType | 'dbt' | 'tableau' | 'power_bi'; name: string; }
@@ -1472,14 +1473,7 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
   });
   app.get<{Params:{connectionId:string}}>('/api/connections/:connectionId/profile',async(request,reply)=>{
     const current=await authenticatedSession(request);if(!current)return reply.code(401).send({error:'unauthorized'});
-    const result=await withTenant(options.pool,current.tenantId,async(client)=>client.query(
-      `SELECT j.job_id,j.job_type,j.state,j.phase,j.planned_count,j.failure_code,j.limited_count,j.failed_count,j.id_steps_planned,j.id_steps_done,j.id_fields_skipped,coalesce(jsonb_array_length(j.time_skips),0) AS time_skipped_count,
-        jsonb_array_length(jsonb_path_query_array(coalesce(j.time_skips,'[]'::jsonb),'$[*] ? (@.kind == "table")')) AS time_skipped_tables,j.listed_count,j.profiled_count,j.inaccessible_count,j.created_at,j.updated_at,
-        count(DISTINCT a.asset_id)::int AS dataset_count,count(DISTINCT f.asset_id)::int AS field_count
-       FROM profiler.jobs j LEFT JOIN graph.assets a ON a.tenant_id=j.tenant_id AND a.source_id=j.connection_id AND a.asset_type='dataset'
-       LEFT JOIN graph.assets f ON f.tenant_id=j.tenant_id AND f.source_id=j.connection_id AND f.asset_type='field'
-       WHERE j.tenant_id=$1 AND j.connection_id=$2 GROUP BY j.tenant_id,j.job_id ORDER BY j.created_at DESC LIMIT 1`,
-      [current.tenantId,request.params.connectionId]));
+    const result=await withTenant(options.pool,current.tenantId,async(client)=>client.query(PROFILE_JOB_SQL,[current.tenantId,request.params.connectionId]));
     const classifications=await withTenant(options.pool,current.tenantId,client=>client.query<{qualified_name:string;display_name:string;sensitivity_tags:string[];sensitivity_evidence:unknown}>(`SELECT a.qualified_name,left(a.qualified_name,length(a.qualified_name)-length(p.field_name))||coalesce(p.display_name,p.field_name) AS display_name,p.sensitivity_tags,p.sensitivity_evidence FROM graph.assets a JOIN LATERAL(SELECT sensitivity_tags,sensitivity_evidence,display_name,field_name FROM profiler.field_profiles WHERE tenant_id=a.tenant_id AND asset_id=a.asset_id ORDER BY profile_version DESC LIMIT 1) p ON true WHERE a.tenant_id=$1 AND a.source_id=$2 AND a.asset_type='field' AND a.active AND cardinality(p.sensitivity_tags)>0 ORDER BY a.qualified_name`,[current.tenantId,request.params.connectionId]));
     // The page says when the last profile completed, even when a later nightly run failed or was skipped.
     const completed=result.rows[0]?await withTenant(options.pool,current.tenantId,client=>client.query<{at:Date|null}>("SELECT max(updated_at) AS at FROM profiler.jobs WHERE tenant_id=$1 AND connection_id=$2 AND state IN ('COMPLETED','PARTIAL')",[current.tenantId,request.params.connectionId])):null;
