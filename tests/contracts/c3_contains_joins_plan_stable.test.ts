@@ -16,7 +16,8 @@ import { ID_AGENT_FIELDS_BEFORE_K39, PLANNER_CATALOG_BEFORE_K39, PLANNER_PROFILE
 // over every relationship of the tenant for each outer row (the plan CI logged: relationships_pkey on tenant_id, Filter
 // CONTAINS). CONTAINS exists only in the structural family (relationships_check), so naming it changes no result. Here
 // the statistics are made stale on purpose, as in c3_same_as_candidates_plan_stable: each statement before the fix must
-// exceed a 5 s detection limit and each fixed one finish within it; after a fresh ANALYZE both return the same rows in the
+// exceed a 5 s detection limit and each fixed one finish within it (statistics of the profile tables are frozen too, so
+// autovacuum cannot re-plan mid-test); after a fresh ANALYZE both return the same rows in the
 // same order.
 config({ path: '.env' });
 const url = (key: 'DATABASE_URL' | 'DATABASE_URL_MIGRATE') => { const value = process.env[key]; if (!value) throw new Error(`${key} is required; contract tests are never skipped`); const parsed = new URL(value); parsed.pathname = `/${process.env.SI_TEST_DATABASE ?? 'si_test'}`; return parsed.toString(); };
@@ -24,8 +25,8 @@ const appPool = new Pool({ connectionString: url('DATABASE_URL') });
 const migratePool = new Pool({ connectionString: url('DATABASE_URL_MIGRATE') });
 const tag = randomUUID().replaceAll('-', '').slice(0, 8); const tenantId = `k39plan-${tag}`; const fillerTenant = `k39fill-${tag}`;
 const small = [`k39ppg_${tag}`, `k39pms_${tag}`]; const large = [`k39psf_${tag}`, `k39pem_${tag}`]; const filler = `k39pfl_${tag}`;
-const FORCED = [['graph.assets', 'tenant_id'], ['graph.assets', 'source_id'], ['graph.relationships', 'tenant_id'], ['graph.assertions', 'tenant_id'], ['graph.id_fields', 'tenant_id']] as const;
-const GRAPH = ['graph.assets', 'graph.relationships', 'graph.assertions', 'graph.id_fields', 'graph.evidence', 'graph.id_fingerprints'];
+const FORCED = [['graph.assets', 'tenant_id'], ['graph.assets', 'source_id'], ['graph.relationships', 'tenant_id'], ['graph.assertions', 'tenant_id'], ['graph.id_fields', 'tenant_id'], ['profiler.field_profiles', 'tenant_id']] as const;
+const GRAPH = ['graph.assets', 'graph.relationships', 'graph.assertions', 'graph.id_fields', 'graph.evidence', 'graph.id_fingerprints', 'graph.asset_versions', 'profiler.field_profiles'];
 let selected: string[] = []; let tables: string[] = [];
 const only = (name: string): ReadOnlyConnector => {
   const real = createPostgresConnector({ connectionString: url('DATABASE_URL_MIGRATE'), statementTimeoutMs: 20_000 });
