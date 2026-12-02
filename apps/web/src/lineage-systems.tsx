@@ -1,5 +1,5 @@
 import React from 'react';
-import { Button } from '@scaleinsyght/ui';
+import { Button, ConnectorIcon, connectorIconWidth, connectorLabel } from '@scaleinsyght/ui';
 
 /**
  * The Lineage tab's systems map: one node per connection and one arrow per pair of connections with lineage between
@@ -16,13 +16,16 @@ export type EvidenceCounts = { declared: number; parsed: number; observed: numbe
 export type SystemNode = { id: string; name: string; connectorType: string; tables: number; inside: EvidenceCounts; missing: number };
 export type SystemPair = { key: string; from: string; to: string; sameData: boolean; counts: EvidenceCounts; edges: string[] };
 
+/** A system name cut with an ellipsis to the width left beside its icon (13 px semibold, about 7.4 px a character). */
+const fitName = (name: string, width: number) => { const most = Math.max(4, Math.floor(width / 7.4)); return name.length > most ? `${name.slice(0, most - 1)}…` : name; };
+
 export const EVIDENCE_STYLE: Record<Method | 'gap' | 'copy', { label: string; color: string; dash: string }> = {
   declared: { label: 'declared', color: '#15803D', dash: '' }, parsed: { label: 'parsed', color: '#0369A1', dash: '' },
   observed: { label: 'observed', color: '#6D28D9', dash: '' }, inferred: { label: 'inferred', color: '#CA8A04', dash: '7 5' },
   copy: { label: 'probable copy', color: '#CA8A04', dash: '7 5' }, gap: { label: 'missing', color: '#B91C1C', dash: '2 5' },
 };
-const TYPE_LABEL: Record<string, string> = { postgres: 'PostgreSQL', sql_server: 'SQL Server', excel: 'Excel', dbt: 'dbt', snowflake: 'Snowflake', databricks: 'Databricks', tableau: 'Tableau', power_bi: 'Power BI' };
-export const typeLabel = (type: string) => TYPE_LABEL[type] ?? type;
+/** The connector type's label from the central mapping (decision 82). */
+export const typeLabel = (type: string) => connectorLabel(type);
 const empty = (): EvidenceCounts => ({ declared: 0, parsed: 0, observed: 0, inferred: 0, copy: 0 });
 const isCopy = (edge: MapEdge) => Boolean(edge.probableCopy);
 const isSameData = (edge: MapEdge) => edge.probableCopy?.direction === 'unknown';
@@ -205,7 +208,9 @@ export function SystemsMap(props: { systems: SystemNode[]; pairs: SystemPair[]; 
           aria-label={`${system.name}, ${typeLabel(system.connectorType)}: ${system.tables.toLocaleString('en-US')} tables and views${inside ? `, ${inside} inside` : ''}${system.missing ? `, ${system.missing} missing ${system.missing === 1 ? 'link' : 'links'}` : ''}${partial ? ', partial path continues outside this collection' : ''}`}
           onClick={choose} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); choose(); } }}>
           <rect x={at.x} y={at.y} width={NODE_W} height={NODE_H} rx={10} fill={focused(system.id) ? '#EEF0FC' : '#FFFFFF'} stroke={focused(system.id) ? '#5A67D8' : '#CBD5E1'} strokeWidth={focused(system.id) ? 2.5 : 1} />
-          <text className="lineage-map-name" x={at.x + 12} y={at.y + 22}>{system.name.length > 26 ? `${system.name.slice(0, 25)}…` : system.name}<title>{system.name}</title></text>
+          {/* The connector type's icon starts the name line; the name moves right and is cut sooner, never under it. */}
+          <ConnectorIcon type={system.connectorType} size="sm" decorative x={at.x + 12} y={at.y + 9} />
+          <text className="lineage-map-name" x={at.x + 12 + connectorIconWidth(system.connectorType, 'sm') + 6} y={at.y + 22}>{fitName(system.name, NODE_W - 24 - connectorIconWidth(system.connectorType, 'sm') - 6)}<title>{system.name}</title></text>
           <text className="lineage-map-type" x={at.x + 12} y={at.y + 41}>{typeLabel(system.connectorType)} · {system.tables.toLocaleString('en-US')} {system.tables === 1 ? 'table' : 'tables'}</text>
           {/* Gaps: a dotted red stub into the box's left edge, its count beside it (never hidden). */}
           {partial && <text x={at.x + NODE_W - 12} y={at.y + 42} textAnchor="end" fill="#5A67D8" fontSize={12}>↗ Partial<title>Path continues outside this collection</title></text>}

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Button, Input, Modal, Select } from '@scaleinsyght/ui';
+import { Button, Input, MenuSelect, Modal, Select, plural } from '@scaleinsyght/ui';
 import type { LineageGraphData } from './lineage-graph.js';
 import './collections.css';
 
@@ -33,6 +33,27 @@ export function collectionViews(collections: Collection[], connectionIds: string
   const assigned = new Set(collections.flatMap(collection => collection.connectionIds));
   const ungrouped = connectionIds.filter(id => !assigned.has(id));
   return [...collections, ...(ungrouped.length ? [{ id: 'ungrouped', name: 'Ungrouped', connectionIds: ungrouped }] : [])];
+}
+
+/** The chosen collection, kept valid: if it is deleted (or no longer listed) the view falls back to All. A rename keeps it. */
+export function useCollectionSelection(state: ReturnType<typeof useCollections>, views: Collection[]) {
+  const [chosen, setChosen] = useState('all');
+  const collection = views.find(item => item.id === chosen);
+  useEffect(() => { if (state.data && !collection && chosen !== 'all') setChosen('all'); }, [state.data, collection, chosen]);
+  return { selected: collection?.id ?? 'all', collection, select: setChosen };
+}
+
+/** The Collection dropdown (All, each collection, Ungrouped) and Manage collections, as on Lineage and Connectors. */
+export function CollectionToolbar({ state, views, connections, selected, onSelect }: {
+  state: ReturnType<typeof useCollections>; views: Collection[]; connections: number; selected: string; onSelect: (id: string) => void;
+}) {
+  const items = [{ id: 'all', label: 'All', detail: plural(connections, 'connection') },
+    ...views.map(view => ({ id: view.id, label: view.name, detail: plural(view.connectionIds.length, 'connection') }))];
+  return <div className="collection-toolbar">
+    <MenuSelect label="Collection" items={items} selected={selected} onSelect={onSelect}
+      search={(state.data?.collections.length ?? 0) > 8} searchLabel="Search collections" disabled={!state.data} />
+    <ManageCollections state={state} />
+  </div>;
 }
 
 export function ManageCollections({ state }: { state: ReturnType<typeof useCollections> }) {

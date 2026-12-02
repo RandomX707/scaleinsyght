@@ -1,5 +1,8 @@
-.collection-toolbar { display: flex; flex-wrap: wrap; align-items: start; gap: .75rem; margin-bottom: 1rem; }
-.collection-tabs { display: flex; flex: 1; flex-wrap: wrap; gap: .5rem; }
+.collection-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; margin-bottom: 1rem; }
+/* Manage collections is the default button everywhere. On Lineage the legacy page-wide `.phase3-workspace button` rule
+   painted it dark teal; two classes outrank that rule. */
+.collection-toolbar .ui-button { min-height: 36px; padding: 7px 13px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); color: var(--ink); font-weight: 500; }
+.collection-toolbar .ui-button:hover:not(:disabled) { border-color: var(--primary); color: var(--primary-ink); }
 .collection-group { margin: 0 0 1.25rem; }
 .collection-group > h2 { margin-bottom: .75rem; }
 .collection-editor { display: grid; gap: 1rem; }
