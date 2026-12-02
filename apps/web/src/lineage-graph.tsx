@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Badge, Button, EmptyState, Input, Table } from '@scaleinsyght/ui';
+import { Badge, Button, EmptyState, Input, Table, ConnectorIcon, connectorIconWidth, connectorLabel } from '@scaleinsyght/ui';
 import { SystemsMap, buildSystemsMap, countsLabel, pairKey, weakest, EVIDENCE_STYLE, type EvidenceCounts, type MapScope } from './lineage-systems.js';
 
 type Method = 'declared' | 'parsed' | 'observed' | 'inferred';
@@ -23,7 +23,7 @@ const EVIDENCE: Record<Filter, { label: string; color: string; dash: string }> =
   gap: { label: 'Missing', color: '#B91C1C', dash: '2 5' },
 };
 const LANE_X = 24; const LANE_W = 300; const NODE_W = 270; const HEAD = 30; const ROW = 22; const TOP = 48;
-const NAME_FONT = '600 13px Inter, system-ui, sans-serif'; const META_FONT = '500 11px Inter, system-ui, sans-serif';
+const NAME_FONT = '600 13px Inter, system-ui, sans-serif'; const HEADER_FONT = '500 13px Inter, system-ui, sans-serif'; const META_FONT = '500 11px Inter, system-ui, sans-serif';
 let measurer: CanvasRenderingContext2D | null | undefined;
 /** Text width in pixels at `font` (a canvas measure; about 0.6 em per character where no canvas exists). */
 export function textWidth(text: string, font: string): number {
@@ -38,7 +38,6 @@ export function fitText(text: string, width: number, font: string): string {
   while (low < high) { const mid = Math.ceil((low + high) / 2); if (textWidth(`${text.slice(0, mid)}…`, font) <= width) low = mid; else high = mid - 1; }
   return `${text.slice(0, low)}…`;
 }
-const connectorLabel: Record<string, string> = { postgres: 'PostgreSQL', sql_server: 'SQL Server', excel: 'Excel', dbt: 'dbt', snowflake: 'Snowflake', databricks: 'Databricks', tableau: 'Tableau', power_bi: 'Power BI' };
 
 const shortType = (type: string | null) => !type ? '' : type.length > 14 ? `${type.slice(0, 13)}…` : type;
 function curve(x1: number, y1: number, x2: number, y2: number) {
@@ -170,7 +169,7 @@ export function LineageGraph(props: { data: LineageGraphData; connections?: { id
     for (const field of data.fields) fieldsOf.set(field.datasetId, [...(fieldsOf.get(field.datasetId) ?? []), field]);
     for (const list of fieldsOf.values()) list.sort((a, b) => a.name.localeCompare(b.name));
     const nodes = new Map<string, { x: number; y: number; h: number; lane: number; group: string }>();
-    const groups: Array<{ x: number; y: number; title: string }> = [];
+    const groups: Array<{ x: number; y: number; title: string; type: string }> = [];
     // "Same data in both" partners at one level are drawn side by side: the later system's tables get their own column
     // at that level, each level with its partner, joined by a straight undirected line (never "built from" each other).
     const byId = new Map(shownDatasets.map((dataset) => [dataset.assetId, dataset]));
@@ -189,8 +188,8 @@ export function LineageGraph(props: { data: LineageGraphData; connections?: { id
       const inLane = shownDatasets.filter((dataset) => lane.get(dataset.assetId) === index && !partnerOf.has(dataset.assetId)).sort((a, b) => a.sourceName.localeCompare(b.sourceName) || a.name.localeCompare(b.name));
       let group = '';
       for (const dataset of inLane) {
-        const title = `${dataset.sourceName} · ${connectorLabel[dataset.connectorType] ?? dataset.connectorType}`;
-        if (title !== group) { group = title; groups.push({ x: LANE_X + column * LANE_W, y, title }); y += 22; }
+        const title = `${dataset.sourceName} · ${connectorLabel(dataset.connectorType)}`;
+        if (title !== group) { group = title; groups.push({ x: LANE_X + column * LANE_W, y, title, type: dataset.connectorType }); y += 22; }
         const h = HEAD + (open[dataset.assetId] ? (fieldsOf.get(dataset.assetId)?.length ?? 0) * ROW + 8 : 0);
         nodes.set(dataset.assetId, { x: LANE_X + column * LANE_W, y, h, lane: index, group: title }); y += h + 14;
       }
@@ -201,10 +200,10 @@ export function LineageGraph(props: { data: LineageGraphData; connections?: { id
         const twinColumn = columns.length; columns.push({ level: index, twin: true });
         let floor = TOP + 8; const titled = new Set<string>();
         for (const dataset of twins) {
-          const title = `${dataset.sourceName} · ${connectorLabel[dataset.connectorType] ?? dataset.connectorType}`;
+          const title = `${dataset.sourceName} · ${connectorLabel(dataset.connectorType)}`;
           const partner = nodes.get(partnerOf.get(dataset.assetId)!);
           let y = Math.max(floor, partner?.y ?? floor);
-          if (!titled.has(title)) { titled.add(title); if (y - 22 < floor) y = floor + 22; groups.push({ x: LANE_X + twinColumn * LANE_W, y: y - 22, title }); }
+          if (!titled.has(title)) { titled.add(title); if (y - 22 < floor) y = floor + 22; groups.push({ x: LANE_X + twinColumn * LANE_W, y: y - 22, title, type: dataset.connectorType }); }
           const h = HEAD + (open[dataset.assetId] ? (fieldsOf.get(dataset.assetId)?.length ?? 0) * ROW + 8 : 0);
           nodes.set(dataset.assetId, { x: LANE_X + twinColumn * LANE_W, y, h, lane: index, group: title }); floor = y + h + 14;
         }
@@ -251,7 +250,9 @@ export function LineageGraph(props: { data: LineageGraphData; connections?: { id
   const graph = <svg className="lgraph" width={layout.width} height={layout.height} viewBox={`0 0 ${layout.width} ${layout.height}`} role="img" aria-label="Lineage graph of every table and view with evidence-backed links">
     <defs>{(Object.keys(EVIDENCE) as Filter[]).map((key) => <marker key={key} id={`lineage-arrow-${key}`} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10z" fill={EVIDENCE[key].color} /></marker>)}</defs>
     {layout.columns.map((column, index) => <text key={`lane-${index}`} className="lh" x={LANE_X + index * LANE_W} y={30}>{column.level === 0 ? 'Source tables' : `Built from level ${column.level}`}{column.twin ? ' · same data' : ''}</text>)}
-    {layout.groups.map((group) => <text key={`${group.x}-${group.y}`} className="gh" x={group.x} y={group.y + 14}>{group.title}</text>)}
+    {layout.groups.map((group) => <g key={`${group.x}-${group.y}`}><ConnectorIcon type={group.type} size="sm" decorative x={group.x} y={group.y + 1} />
+      {/* Cut to its lane after the icon (a long connection name never runs into the next lane's header). */}
+      <text className="gh" x={group.x + connectorIconWidth(group.type, 'sm') + 6} y={group.y + 14} style={{ font: HEADER_FONT }}>{fitText(group.title, LANE_W - 24 - connectorIconWidth(group.type, 'sm') - 6, HEADER_FONT)}<title>{group.title}</title></text></g>)}
     {tableEdges.map((item) => {
       const a = layout.nodes.get(item.from); const b = layout.nodes.get(item.to); if (!a || !b) return null;
       const on = !tableClosure || tableClosure.edges.has(item); const style = EVIDENCE[item.method];
@@ -285,7 +286,9 @@ export function LineageGraph(props: { data: LineageGraphData; connections?: { id
           <rect x={node.x} y={node.y} width={NODE_W} height={node.h} rx={7} fill={dataset.objectType === 'view' ? '#EEF0FC' : dataset.connectorType === 'dbt' ? '#FEFCE8' : '#FFFFFF'} stroke={selected === dataset.assetId ? '#5A67D8' : match ? '#EA580C' : '#CBD5E1'} strokeWidth={selected === dataset.assetId || match ? 2.5 : 1} />
           {columns.length > 0 && <path d={open[dataset.assetId] ? `M${node.x + 9} ${node.y + 12} l4 5 l4 -5` : `M${node.x + 10} ${node.y + 10} l5 4 l-5 4`} fill="none" stroke="#64748B" strokeWidth={1.6} strokeLinecap="round" />}
           {/* The name is cut with an ellipsis before the type label ("dbt model", "view", "nothing reads this yet"), never under it. */}
-          <text className="nl" x={node.x + 24} y={node.y + 19} style={{ font: NAME_FONT }}>{fitText(dataset.name, NODE_W - 24 - 8 - (meta ? textWidth(meta, META_FONT) + 10 : 0), NAME_FONT)}<title>{dataset.name}</title></text>
+          {/* The connector type's icon after the chevron; the name starts after it and is cut before the type label. */}
+          <ConnectorIcon type={dataset.connectorType} size="sm" decorative x={node.x + 22} y={node.y + 6} />
+          <text className="nl" x={node.x + 22 + connectorIconWidth(dataset.connectorType, 'sm') + 6} y={node.y + 19} style={{ font: NAME_FONT }}>{fitText(dataset.name, NODE_W - 22 - connectorIconWidth(dataset.connectorType, 'sm') - 6 - 8 - (meta ? textWidth(meta, META_FONT) + 10 : 0), NAME_FONT)}<title>{dataset.name}</title></text>
           {meta && <text className="nm" x={node.x + NODE_W - 8} y={node.y + 19} textAnchor="end" style={{ font: META_FONT, fill: '#64748B' }}>{meta}</text>}
         </g>
         {open[dataset.assetId] && columns.map((field, index) => {
@@ -457,7 +460,7 @@ export function ImpactSummary(props: { name: string; assetId: string; impact: Im
     <h3>If {props.name} changes</h3>
     <p>{summary.headline}</p>
     {summary.groups.map((group) => <div key={group.kind}><p className="faint">{group.label} ({group.assets.length})</p><ul>{group.assets.map((asset) => <li key={asset.asset_id}><code>{asset.qualified_name}</code>{!asset.active && <Badge tone="muted">No longer active</Badge>}</li>)}</ul></div>)}
-    {summary.reports.length > 0 && <div><p className="faint">Reports ({summary.reports.length})</p><ul>{summary.reports.map((report) => <li key={report.asset_id}><b>{report.name}</b>{report.tool && <span className="faint"> · {connectorLabel[report.tool] ?? report.tool}</span>}{report.safe_path && /^https?:\/\//i.test(report.safe_path) && <> <a href={report.safe_path} target="_blank" rel="noreferrer" aria-label={`Open ${report.name}`}>Open ↗</a></>}</li>)}</ul></div>}
+    {summary.reports.length > 0 && <div><p className="faint">Reports ({summary.reports.length})</p><ul>{summary.reports.map((report) => <li key={report.asset_id}><b>{report.name}</b>{report.tool && <span className="faint"> · {connectorLabel(report.tool)}</span>}{report.safe_path && /^https?:\/\//i.test(report.safe_path) && <> <a href={report.safe_path} target="_blank" rel="noreferrer" aria-label={`Open ${report.name}`}>Open ↗</a></>}</li>)}</ul></div>}
     {summary.gapNote && <p className="graph-gap">{summary.gapNote}{summary.gapReasons.map((reason, index) => <span key={index} className="faint"> {reason}</span>)}</p>}
   </section>;
 }
