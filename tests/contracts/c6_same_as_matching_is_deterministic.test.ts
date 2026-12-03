@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import { withTenant } from '@scaleinsyght/db';
 import { activateConnection } from '@scaleinsyght/registry';
-import { matchTenantIdentifiers, runProfile, whenProfilesFinished } from '@scaleinsyght/profiler';
+import { matchTenantIdentifiers, queueDiscovery, runNextDiscovery, runProfile, whenProfilesFinished } from '@scaleinsyght/profiler';
 import { hashPassword } from '@scaleinsyght/api/server';
 import { createPostgresConnector, type ReadOnlyConnector } from '@scaleinsyght/connectors';
 
@@ -14,9 +14,10 @@ import { createPostgresConnector, type ReadOnlyConnector } from '@scaleinsyght/c
 // by name, and stores each pair in one direction. The same sources profiled twice, in opposite orders, give an
 // identical SAME_AS list.
 config({ path: '.env' });
-const url = (key: 'DATABASE_URL' | 'DATABASE_URL_MIGRATE') => { const value = process.env[key]; if (!value) throw new Error(`${key} is required; contract tests are never skipped`); const parsed = new URL(value); parsed.pathname = `/${process.env.SI_TEST_DATABASE ?? 'si_test'}`; return parsed.toString(); };
+const url = (key: 'DATABASE_URL' | 'DATABASE_URL_MIGRATE' | 'DATABASE_URL_WORKER') => { const value = process.env[key]; if (!value) throw new Error(`${key} is required; contract tests are never skipped`); const parsed = new URL(value); parsed.pathname = `/${process.env.SI_TEST_DATABASE ?? 'si_test'}`; return parsed.toString(); };
 const appPool = new Pool({ connectionString: url('DATABASE_URL') });
 const migratePool = new Pool({ connectionString: url('DATABASE_URL_MIGRATE') });
+const workerPool = new Pool({ connectionString: url('DATABASE_URL_WORKER') });
 const tag = randomUUID().replaceAll('-', '').slice(0, 8);
 // Two systems holding the same identifiers in two tables each: orders.encounter_id is a subset of encounters.encounter_id,
 // so every field has two cross-source fields it fully overlaps, and which one is "best" depends on whose side is asked
@@ -55,7 +56,7 @@ const sameAsList = (tenantId: string) => withTenant(migratePool, tenantId, async
    WHERE r.tenant_id=$1 AND r.relationship_type='SAME_AS' ORDER BY 1`, [tenantId])).rows.map((row) => row.pair));
 
 describe('contract 6 deterministic SAME_AS matching (K21)', () => {
-  afterAll(async () => { for (const schema of systems) await migratePool.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`); await appPool.end(); await migratePool.end(); });
+  afterAll(async () => { for (const schema of systems) await migratePool.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`); await appPool.end(); await migratePool.end(); await workerPool.end(); });
 
   it('c6_profiling_the_same_sources_twice_gives_an_identical_same_as_list', async () => {
     process.env.ARTIFACT_MASTER_KEY ??= Buffer.alloc(32, 9).toString('base64');
@@ -81,6 +82,41 @@ describe('contract 6 deterministic SAME_AS matching (K21)', () => {
     await matchTenantIdentifiers(appPool, forward.tenantId);
     expect(await sameAsList(forward.tenantId)).toEqual(forward.list);
     expect(await count(forward.tenantId)).toBe(before);
+  }, 180_000);
+
+  it('c6_id_matching_runs_once_per_profile_job_with_the_same_matches', async () => {
+    // Since K37 the worker matched twice in the last profile job (once after the ID agent, once in the follow-ups),
+    // with the same inputs: about 4-6 minutes each on a large source. It now matches once, at the end of the job.
+    process.env.ARTIFACT_MASTER_KEY ??= Buffer.alloc(32, 9).toString('base64');
+    const tenantId = `same-as-once-${randomUUID()}`;
+    const userId = await withTenant(migratePool, tenantId, async (db) => {
+      await db.query('INSERT INTO core.tenants(tenant_id,name) VALUES($1,$1)', [tenantId]);
+      return (await db.query<{ user_id: string }>('INSERT INTO core.users(tenant_id,email,password_hash) VALUES($1,$2,$3) RETURNING user_id', [tenantId, `${tenantId}@synthetic.example`, hashPassword('synthetic-password')])).rows[0]!.user_id;
+    });
+    const schemaOf = new Map<string, string>();
+    for (const schema of systems) {
+      const { connectionId } = await activateConnection(appPool, { tenantId, principalId: userId, connectorType: 'postgres' });
+      schemaOf.set(connectionId, schema);
+      await withTenant(appPool, tenantId, (db) => queueDiscovery(db, tenantId, connectionId));
+    }
+    // Both profiles queued: the first sees the second still open and leaves matching to it (K21).
+    while (await runNextDiscovery(workerPool, async (_tenant, connectionId) => only(schemaOf.get(connectionId)!), tenantId)) { /* until none is queued */ }
+    const jobs = await withTenant(migratePool, tenantId, (db) => db.query<{ state: string }>('SELECT state FROM profiler.jobs WHERE tenant_id=$1', [tenantId]));
+    expect(jobs.rows.map((row) => row.state)).toEqual(['COMPLETED', 'COMPLETED']);
+    const matchRuns = async () => withTenant(migratePool, tenantId, async (db) => (await db.query<{ matches: number }>(
+      "SELECT (safe_payload->>'matches')::int AS matches FROM registry.events WHERE tenant_id=$1 AND event_type='agent_run' AND safe_payload->>'action'='match' ORDER BY created_at", [tenantId])).rows.map((row) => row.matches));
+    expect(await matchRuns()).toEqual([4]);
+    const [a, b] = systems as [string, string];
+    const list = await sameAsList(tenantId);
+    expect(list).toEqual([`${a}.encounters.encounter_id -> ${b}.encounters.encounter_id`, `${a}.encounters.encounter_id -> ${b}.orders.encounter_id`,
+      `${a}.orders.encounter_id -> ${b}.encounters.encounter_id`, `${a}.orders.encounter_id -> ${b}.orders.encounter_id`]);
+    // The removed second match, run as before: the same pairs and the same assertions, so dropping it changes no match.
+    const assertions = async () => withTenant(migratePool, tenantId, async (db) => (await db.query<{ assertion_id: string }>(
+      "SELECT a.assertion_id FROM graph.assertions a JOIN graph.relationships r USING(tenant_id,relationship_id) WHERE a.tenant_id=$1 AND r.relationship_type='SAME_AS' ORDER BY 1", [tenantId])).rows.map((row) => row.assertion_id));
+    const before = await assertions();
+    expect(await whenProfilesFinished(appPool, tenantId)).toEqual({ matches: 4 });
+    expect(await sameAsList(tenantId)).toEqual(list);
+    expect(await assertions()).toEqual(before);
   }, 180_000);
 
   it('c6_matching_waits_while_another_profile_of_the_tenant_is_open', async () => {
