@@ -101,6 +101,9 @@ export async function runIdAgent(pool: Pool, input: { tenantId: string; connecti
   const fields = candidates.filter((candidate) => !columnScope(input.scope, candidate.table, candidate.column));
   // One progress step per field fingerprinted; matching across connections is its own step (matchTenantIdentifiers).
   const planned = fields.length; let done = 0; let fingerprinted = 0; let skipped = 0; let reused = 0;
+  // Decision 86 (1): where the time goes, summed over fields (milliseconds only, never values).
+  const spent = { read: 0, hash: 0, store: 0 }; const started = performance.now();
+  const timed = async <T>(part: keyof typeof spent, work: () => Promise<T>): Promise<T> => { const at = performance.now(); try { return await work(); } finally { spent[part] += performance.now() - at; } };
   // K11: a field of an unchanged table that already has its value set stored is not read again; its fingerprints are
   // the same values' fingerprints (same tenant key), so reading them would only repeat the work.
   const stored = input.unchangedTables?.size ? new Set(await withTenant(pool, input.tenantId, async (client) => (await client.query<{ key: string }>(
@@ -126,9 +129,9 @@ export async function runIdAgent(pool: Pool, input: { tenantId: string; connecti
     // the rule's sample. Only a column too large to read whole (over ID_FINGERPRINT_LIMIT) is sampled in SQL.
     let values: string[] | null; let sampled = false;
     try {
-      values = await input.connector.distinctValues!(candidate.table, candidate.column, ID_FINGERPRINT_LIMIT);
+      values = await timed('read', () => input.connector.distinctValues!(candidate.table, candidate.column, ID_FINGERPRINT_LIMIT));
       if (values && values.length > ID_SAMPLE_MINIMUM_DISTINCT) { values = values.filter(inIdSample); sampled = true; }
-      else if (!values) { values = await input.connector.distinctValues!(candidate.table, candidate.column, ID_FINGERPRINT_LIMIT, { sample: true }); sampled = Boolean(values); }
+      else if (!values) { values = await timed('read', () => input.connector.distinctValues!(candidate.table, candidate.column, ID_FINGERPRINT_LIMIT, { sample: true })); sampled = Boolean(values); }
     }
     catch (error) {
       const reason = sourceErrorCode(error);
@@ -138,13 +141,15 @@ export async function runIdAgent(pool: Pool, input: { tenantId: string; connecti
       await step();
       continue;
     }
+    const hashing = performance.now();
     const format = values ? formatPattern(values) : 'too_many_values';
     const fingerprints = values ? values.map((value) => Buffer.from(fingerprintIdentifier(input.masterKey!, input.tenantId, value), 'hex')) : null;
     // Whether each value passes the sampling rule, so a whole column can be compared with a sampled one on the same values.
     const inSample = values ? values.map((value) => inIdSample(value)) : null;
     // Decision 80: only whether the whole value set is an unbroken run of whole numbers; never a value or range.
     const run = values && !sampled ? unbrokenRun(values) : false;
-    await withTenant(pool, input.tenantId, async (client) => {
+    spent.hash += performance.now() - hashing;
+    await timed('store', () => withTenant(pool, input.tenantId, async (client) => {
       await client.query(
         `INSERT INTO graph.id_fields(tenant_id,asset_id,field_name,entity_hint,format_pattern,detection,confidence,active,sampled,unbroken_run) VALUES($1,$2,$3,$4,$5,$6,$7,true,$8,$9)
          ON CONFLICT(tenant_id,asset_id,field_name) DO UPDATE SET entity_hint=EXCLUDED.entity_hint,format_pattern=EXCLUDED.format_pattern,detection=EXCLUDED.detection,confidence=EXCLUDED.confidence,active=true,sampled=EXCLUDED.sampled,unbroken_run=EXCLUDED.unbroken_run,detected_at=clock_timestamp()`,
@@ -152,7 +157,7 @@ export async function runIdAgent(pool: Pool, input: { tenantId: string; connecti
       // Fingerprints are the field's current value set, never mixed across runs (decision 84 (3): only changed ones are replaced).
       await replaceFieldFingerprints(client, input.tenantId, candidate.assetId, candidate.name, fingerprints, inSample);
       if (fingerprints?.length) fingerprinted++;
-    });
+    }));
     await step();
   }
   return withTenant(pool, input.tenantId, async (client) => {
@@ -160,7 +165,8 @@ export async function runIdAgent(pool: Pool, input: { tenantId: string; connecti
       [input.tenantId, input.connectionId, candidates.map((candidate) => candidate.assetId)]);
     // Logged against the tenant's ID agent (decision 52): counts only, never identifier values. Matching across
     // connections runs separately, once no profile of the tenant is still running (matchTenantIdentifiers).
-    await recordAgentRun(client, { tenantId: input.tenantId, agentId: await tenantAgent(client, input.tenantId, 'id'), connectionId: input.connectionId, payload: { action: 'detect', fields: candidates.length, fingerprinted, reused, skipped } });
+    await recordAgentRun(client, { tenantId: input.tenantId, agentId: await tenantAgent(client, input.tenantId, 'id'), connectionId: input.connectionId, payload: { action: 'detect', fields: candidates.length, fingerprinted, reused, skipped,
+      read_ms: Math.round(spent.read), hash_ms: Math.round(spent.hash), store_ms: Math.round(spent.store), total_ms: Math.round(performance.now() - started) } });
     return { fields: candidates.length, fingerprinted, reused, skipped, matches: 0 };
   });
 }
