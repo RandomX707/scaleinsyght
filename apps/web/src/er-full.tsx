@@ -29,9 +29,11 @@ export function ErFullScreen(props: { connectionId: string; title: ReactNode; re
   const [query, setQuery] = useState(''); const [view, setView] = useState<View | null>(null);
   const viewport = useRef<HTMLDivElement>(null); const [size, setSize] = useState({ width: 0, height: 0 });
   const drag = useRef<{ x: number; y: number; moved: boolean; view: View } | null>(null);
+  // Whether the view is still the automatic fit: until the person moves or zooms it, a change in the canvas size refits it.
+  const autoFit = useRef(true);
   const { request, connectionId, possible } = props;
 
-  useEffect(() => { let live = true; setData(null); setError('');
+  useEffect(() => { let live = true; setData(null); setError(''); autoFit.current = true;
     void request<Overview>(`/api/connections/${encodeURIComponent(connectionId)}/er/overview${possible ? '?possible=true' : ''}`)
       .then((result) => { if (live) setData(result); }).catch((reason) => { if (live) setError(reason instanceof Error ? reason.message : 'The diagram could not be loaded.'); });
     return () => { live = false; }; }, [request, connectionId, possible]);
@@ -46,22 +48,23 @@ export function ErFullScreen(props: { connectionId: string; title: ReactNode; re
     const observer = new ResizeObserver(() => setSize({ width: element.clientWidth, height: element.clientHeight })); observer.observe(element);
     setSize({ width: element.clientWidth, height: element.clientHeight }); return () => observer.disconnect(); }, []);
   // Fit all never enlarges past 100%: a small source opens at its natural size, centred.
-  const fit = useCallback(() => { if (layout && size.width) setView(fitView(layout, size, 24, { min: ZOOM.min, max: 1 })); }, [layout, size]);
-  // Opens fitted so the whole diagram is visible; refits when the data changes (for example "Show possible").
-  const measured = size.width > 0;
-  useEffect(() => { if (layout && measured) fit(); }, [layout, measured]);
+  const fit = useCallback(() => { autoFit.current = true; if (layout && size.width) setView(fitView(layout, size, 24, { min: ZOOM.min, max: 1 })); }, [layout, size]);
+  // Opens fitted so the whole diagram is visible; refits when the data changes (for example "Show possible") and, until
+  // the person moves or zooms it, when the canvas changes size (CI on #141: the header wrapped after the fit, the canvas
+  // got shorter and the bottom tables sat outside it).
+  useEffect(() => { if (autoFit.current) fit(); }, [fit]);
 
   useEffect(() => { if (!selected) { setDetail(null); return; } let live = true; setDetail({ name: selected, detail: null });
     void request<Detail>(`/api/connections/${encodeURIComponent(connectionId)}/dictionary/object?name=${encodeURIComponent(selected)}`)
       .then((result) => { if (live) setDetail({ name: selected, detail: result }); }).catch(() => { if (live) setDetail({ name: selected, detail: { columns: [] } }); });
     return () => { live = false; }; }, [request, connectionId, selected]);
 
-  const zoomAt = useCallback((factor: number, cx?: number, cy?: number) => setView((current) => { if (!current) return current;
+  const zoomAt = useCallback((factor: number, cx?: number, cy?: number) => { autoFit.current = false; setView((current) => { if (!current) return current;
     const k = Math.min(ZOOM.max, Math.max(ZOOM.min, current.k * factor)); const px = cx ?? size.width / 2; const py = cy ?? size.height / 2;
-    return { k, x: px - (px - current.x) * (k / current.k), y: py - (py - current.y) * (k / current.k) }; }), [size]);
-  const pan = (dx: number, dy: number) => setView((current) => current && { ...current, x: current.x + dx, y: current.y + dy });
+    return { k, x: px - (px - current.x) * (k / current.k), y: py - (py - current.y) * (k / current.k) }; }); }, [size]);
+  const pan = (dx: number, dy: number) => { autoFit.current = false; setView((current) => current && { ...current, x: current.x + dx, y: current.y + dy }); };
   const centreOn = useCallback((name: string) => { const table = byName.get(name); if (!table) return;
-    setView((current) => { const k = Math.max(current?.k ?? 1, 1); return { k, x: size.width / 2 - (table.x + EXPANDED.width / 2) * k, y: size.height / 2 - (table.y + 120) * k }; }); }, [byName, size]);
+    autoFit.current = false; setView((current) => { const k = Math.max(current?.k ?? 1, 1); return { k, x: size.width / 2 - (table.x + EXPANDED.width / 2) * k, y: size.height / 2 - (table.y + 120) * k }; }); }, [byName, size]);
   const choose = (name: string) => setSelected((current) => current === name ? null : name);
 
   // Wheel zooms around the pointer; the listener is passive: false so the page itself never scrolls.
@@ -118,7 +121,7 @@ export function ErFullScreen(props: { connectionId: string; title: ReactNode; re
       onPointerDown={(event) => { if (event.button !== 0 || !view) return; drag.current = { x: event.clientX, y: event.clientY, moved: false, view }; }}
       onPointerMove={(event) => { const start = drag.current; if (!start) return; const dx = event.clientX - start.x; const dy = event.clientY - start.y;
         if (!start.moved && Math.hypot(dx, dy) < 4) return; if (!start.moved) { start.moved = true; event.currentTarget.setPointerCapture(event.pointerId); }
-        setView({ ...start.view, x: start.view.x + dx, y: start.view.y + dy }); }}
+        autoFit.current = false; setView({ ...start.view, x: start.view.x + dx, y: start.view.y + dy }); }}
       onPointerUp={(event) => { const start = drag.current; drag.current = null; if (start?.moved) { event.currentTarget.releasePointerCapture(event.pointerId); return; }
         // A click on empty canvas (not on a table) closes the open table.
         if (!(event.target as Element).closest('.er-full-table')) setSelected(null); }}>
