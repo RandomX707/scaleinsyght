@@ -70,6 +70,15 @@ test('er_full_screen_opens_a_273_table_source_fitted_with_connected_tables_toget
   await expect(page.locator('.er-full-links .er-link--inferred')).toHaveCount(349);
   await page.screenshot({ path: 'docs/acceptance/er-full/large-fitted.png', animations: 'disabled' });
 
+  // Still fitted when the canvas changes size after opening (CI on #141, 3 Dec 2026: the header wrapped after the fit,
+  // the canvas got shorter and six tables sat below it, because the view was fitted only when the data arrived).
+  const inside = async () => { const area = (await page.locator('.er-full-canvas').boundingBox())!;
+    return (await boxes(page)).filter((box) => box.x < area.x - 0.5 || box.right > area.x + area.width + 0.5 || box.y < area.y - 0.5 || box.bottom > area.y + area.height + 0.5).map((box) => box.name); };
+  await page.setViewportSize({ width: 1440, height: 640 });
+  await expect.poll(inside).toEqual([]);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect.poll(inside).toEqual([]);
+
   // Zoom: buttons, wheel and keys; Fit all returns to the fitted view.
   const fitted = await zoom(page); const fittedTransform = await transform(page);
   await page.getByRole('button', { name: 'Zoom in' }).click(); expect(await zoom(page)).toBeGreaterThan(fitted);
