@@ -106,6 +106,10 @@ describe('contract 2 agents at execution time', () => {
     expect(runs.rows).toHaveLength(1);
     // Detection and fingerprinting per connection; matching across connections is logged as its own run (K21).
     expect(runs.rows[0]).toMatchObject({ connection_id: connection.connectionId, safe_payload: { action: 'detect' } });
+    // Decision 86 (1): the run record says where the ID agent's time went, as whole milliseconds only.
+    const timing = runs.rows[0]!.safe_payload as Record<string, unknown>;
+    for (const part of ['read_ms', 'hash_ms', 'store_ms', 'total_ms']) expect(Number.isInteger(timing[part]) && (timing[part] as number) >= 0, part).toBe(true);
+    expect((timing.read_ms as number) + (timing.hash_ms as number) + (timing.store_ms as number)).toBeLessThanOrEqual(timing.total_ms as number + 3);
   });
 
   it('c2_id_trace_runs_are_logged_against_the_id_trace_agent_without_values', async () => {
