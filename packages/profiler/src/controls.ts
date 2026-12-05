@@ -19,6 +19,10 @@ async function latestCatalog(db:PoolClient, tenantId:string, connectionId:string
   return found.rows;
 }
 
+async function baselineOf(db:PoolClient, tenantId:string, connectionId:string):Promise<string[]|undefined> {
+  return (await db.query<{known_objects:string[]}>('SELECT known_objects FROM registry.connection_baselines WHERE tenant_id=$1 AND connection_id=$2',[tenantId,connectionId])).rows[0]?.known_objects;
+}
+
 async function lockConnection(db:PoolClient, tenantId:string, connectionId:string) {
   const result=await db.query(
     "SELECT 1 FROM registry.connections WHERE tenant_id=$1 AND connection_id=$2 AND status='active' FOR UPDATE",
@@ -51,7 +55,9 @@ export function getControls(pool:Pool,tenantId:string,connectionId:string) {
     const overrides=(await db.query<ScopeRule>(
       `SELECT qualified_name AS "qualifiedName",object_type AS "objectType",scope_mode AS "scopeMode"
        FROM registry.connection_scopes WHERE tenant_id=$1 AND connection_id=$2 ORDER BY qualified_name`,[tenantId,connectionId])).rows;
-    const scope=saved ? {...scopeForConnector(overrides),policy:saved.policy,knownObjects:new Set(saved.known_objects)} : scopeForConnector(overrides);
+    const baseline=saved ? undefined : await baselineOf(db,tenantId,connectionId);
+    const known=saved?.known_objects??baseline;
+    const scope={...scopeForConnector(overrides),...(saved?{policy:saved.policy}:{}),...(known?{knownObjects:new Set(known)}:{})};
     const estimate=(await db.query<{ms:number}>(
       `SELECT extract(epoch FROM updated_at-created_at)::float8*1000 AS ms FROM profiler.jobs
        WHERE tenant_id=$1 AND connection_id=$2 AND state='COMPLETED' AND job_type='nightly' ORDER BY created_at DESC LIMIT 1`,
@@ -85,7 +91,8 @@ export function saveControls(pool:Pool,input:{tenantId:string;userId:string;conn
     const catalog=await latestCatalog(db,tenantId,connectionId);
     const names=new Set(catalog.map(item=>item.name));
     if(overrides.some(item=>!names.has(item.qualifiedName)))throw new Error('invalid_scope');
-    const known=previous?.known_objects??[...names];
+    // Decision 88: the first save starts from the connection's baseline, so objects still held stay held.
+    const known=previous?.known_objects??await baselineOf(db,tenantId,connectionId)??[...names];
     if((previous?.policy.approval??true)||policy.approval){
       const result=await db.query<{change_id:string}>(
         `INSERT INTO registry.control_changes(tenant_id,connection_id,base_revision,proposed_by,policy,overrides,known_objects)
@@ -127,27 +134,3 @@ export function decideControlChange(pool:Pool,input:{tenantId:string;userId:stri
   });
 }
 
-/** New objects stay list only while the proposal is pending. Approval accepts their names into the policy baseline. */
-export function queueNewObjectReview(pool:Pool,tenantId:string,connectionId:string,names:string[]) {
-  if(!names.length)return;
-  return withTenant(pool,tenantId,async db=>{
-    await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",[`controls:${connectionId}`]);
-    const saved=await current(db,tenantId,connectionId);
-    if(saved?.policy.newObjects!=='approve')return;
-    const known=new Set(saved.known_objects);
-    const newNames=[...new Set(names)].filter(name=>!known.has(name)).sort();
-    if(!newNames.length)return;
-    const next=[...known,...newNames].sort();
-    const existing=await db.query(
-      `SELECT 1 FROM registry.control_changes WHERE tenant_id=$1 AND connection_id=$2 AND base_revision=$3
-       AND known_objects=$4 AND proposed_by IS NULL AND status IN ('pending','rejected')`,
-      [tenantId,connectionId,saved.revision,next]);
-    if(existing.rowCount)return;
-    await db.query(
-      `INSERT INTO registry.control_changes(tenant_id,connection_id,base_revision,policy,overrides,known_objects)
-       SELECT $1,$2,$3,$4,COALESCE(jsonb_agg(jsonb_build_object('qualifiedName',qualified_name,
-         'objectType',object_type,'scopeMode',scope_mode)),'[]'::jsonb),$5
-       FROM registry.connection_scopes WHERE tenant_id=$1 AND connection_id=$2`,
-      [tenantId,connectionId,saved.revision,JSON.stringify(saved.policy),next]);
-  });
-}
