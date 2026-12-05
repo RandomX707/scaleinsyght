@@ -56,14 +56,50 @@ jobs:
       - name: Install PostgreSQL 16 client tools for encrypted restore drill
         run: |
           sudo install -d /usr/share/postgresql-common/pgdg
-          curl --fail --silent --show-error --location https://www.postgresql.org/media/keys/ACCC4CF8.asc | sudo tee /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc >/dev/null
+          scripts/ci-retry.sh sudo curl --fail --silent --show-error --location --output /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
           . /etc/os-release
           echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
-          sudo apt-get update
-          sudo apt-get install -y postgresql-client-16
+          scripts/ci-retry.sh sudo apt-get update
+          scripts/ci-retry.sh sudo apt-get install -y postgresql-client-16
           echo "/usr/lib/postgresql/16/bin" >> "$GITHUB_PATH"
+      # Decision 85 (1): pnpm itself and its store come from the cache, so a warm run downloads neither.
+      - name: Read the pinned pnpm version
+        id: pnpm-version
+        run: echo "version=$(node -p "require('./package.json').packageManager")" >> "$GITHUB_OUTPUT"
+      - name: Restore corepack's pnpm download
+        id: corepack-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/node/corepack
+          key: corepack-${{ runner.os }}-${{ steps.pnpm-version.outputs.version }}
       - run: corepack enable
-      - run: pnpm install --frozen-lockfile
+      - name: Download pnpm through corepack
+        run: scripts/ci-retry.sh corepack install
+      # Saved straight away, so a later failing test does not stop the next run from using it.
+      - name: Save corepack's pnpm download
+        if: steps.corepack-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/node/corepack
+          key: ${{ steps.corepack-cache.outputs.cache-primary-key }}
+      - name: Find the pnpm store
+        id: pnpm-store
+        run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+      - name: Restore the pnpm store
+        id: pnpm-store-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: pnpm-store-${{ runner.os }}-
+      - name: Install dependencies
+        run: scripts/ci-retry.sh pnpm install --frozen-lockfile
+      - name: Save the pnpm store
+        if: steps.pnpm-store-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: ${{ steps.pnpm-store-cache.outputs.cache-primary-key }}
       - run: python -m venv .venv
       - run: .venv/bin/python -m pip install -r services/sqlparse/requirements.txt
       - run: .venv/bin/python -m pip install -r services/dbt/requirements.txt
@@ -85,7 +121,28 @@ jobs:
         run: |
           psql "$DATABASE_URL_SUPERUSER" -c "SELECT pid, usename, backend_type, now()-query_start AS running, state, wait_event_type, wait_event, left(query, 4000) AS query FROM pg_stat_activity WHERE datname LIKE 'si_test%' AND state IS DISTINCT FROM 'idle'"
           docker logs "${{ job.services.postgres.id }}" 2>&1 | grep -E -A120 "duration: [0-9]{4,}" | tail -600
-      - run: pnpm exec playwright install --with-deps chromium
+      # Decision 85 (2): Chromium comes from the cache; on a hit only its system packages are installed.
+      - name: Read the Playwright version
+        id: playwright-version
+        run: echo "version=$(pnpm exec playwright --version | awk '{print $2}')" >> "$GITHUB_OUTPUT"
+      - name: Restore Playwright's Chromium
+        id: playwright-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}
+      - name: Install Chromium and its system packages
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
+        run: scripts/ci-retry.sh pnpm exec playwright install --with-deps chromium
+      - name: Install Chromium's system packages (Chromium restored from the cache)
+        if: steps.playwright-cache.outputs.cache-hit == 'true'
+        run: scripts/ci-retry.sh pnpm exec playwright install-deps chromium
+      - name: Save Playwright's Chromium
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ steps.playwright-cache.outputs.cache-primary-key }}
       - run: pnpm test:e2e
       - name: Build deployment images and check Compose config
         run: |
