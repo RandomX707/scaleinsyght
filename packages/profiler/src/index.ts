@@ -144,7 +144,7 @@ export async function runProfile(
     job?: DiscoveryJob;
     /** The job's lease heartbeat, kept by the caller until the job is finished (relationships and findings included). */
     beat?: { stop: () => void; lost: () => boolean };
-    /** Steps that belong to the profile (ID matching, drafted descriptions): run before the job reports complete, so no
+    /** Steps that belong to the profile (drafted descriptions; ID matching runs just before them): run before the job reports complete, so no
      * one can act on a completed profile (Retry, Remove) while they are still running. Failures are logged, not fatal. */
     followUps?: (jobId: string | undefined) => Promise<void>;
     /** Decision 84 (2): refreshes planner statistics after the bulk writes (the worker passes analyzeGraphTables). */
@@ -422,11 +422,8 @@ export async function runProfile(
   const ids = await runIdAgent(pool, { ...input, unchangedTables: new Set(discovery.unchangedObjects.map((object) => object.qualifiedName)),
     onTimeout: object => recordSkips([{ kind: 'identifier', object, reason: 'source_query_timeout' }]), ...(scope?{scope}:{}), ...(masterKey ? { masterKey } : {}),
     ...(job ? { onProgress: (done: number, planned: number) => reportDiscovery(pool, job, { idDone: done, idPlanned: planned }) } : {}) });
-  // Matching across connections waits for the tenant's other profiles (K21); runNextDiscovery runs it again once this
-  // job is finished, so the last profile to finish always matches.
   // Again after the ID agent rewrote this connection's fingerprints, before matching across connections reads them.
   if (ids && input.refreshStatistics) await input.refreshStatistics();
-  if (ids) ids.matches = (await whenProfilesFinished(pool, input.tenantId, job?.jobId))?.matches ?? 0;
   const findings: number = await recordFindings(pool, { tenantId: input.tenantId, connectionId: input.connectionId, jobId, before, inventory:new Set([...discovery.objects,...discovery.unchangedObjects,...discovery.excludedObjects,...discovery.listOnlyObjects,...discovery.inaccessibleObjects].map(object=>object.qualifiedName)), checked: discovery.objects.length + discovery.unchangedObjects.length, scannedObjects: new Set(profiles.map(({ object }) => object.qualifiedName)) });
   if (input.jobType === 'nightly' && findings > 0) {
     const summary = { listed: discovery.coverage.listed, profiled: profiles.length, unchanged: discovery.unchanged, findings };
@@ -450,6 +447,13 @@ export async function runProfile(
     if (job) await holdDiscovery(client, job);
     await inferProbableCopies(client, { tenantId: input.tenantId, connectionId: input.connectionId, jobId });
   });
+  // Matching across connections, once per profile, waits for the tenant's other profiles (K21). It runs at the end of the
+  // job, after this connection's fingerprints, findings and copies are stored and before the follow-ups. Since K37 the
+  // worker's follow-ups had run it a second time in the same job with the same inputs (decision 84 follow-up, 3 Dec 2026).
+  if (ids || input.followUps) {
+    const matched = await whenProfilesFinished(pool, input.tenantId, job?.jobId);
+    if (ids) ids.matches = matched?.matches ?? 0;
+  }
   if (input.followUps) {
     // Shown on the Profile page as its own step ("Writing descriptions"); the job is still RUNNING.
     if (job) await reportDiscovery(pool, job, { phase: 'describing' });
@@ -743,7 +747,7 @@ export async function runNextDiscovery(pool: Pool, connectorFor: (tenantId: stri
     // ID matching and drafted descriptions run inside the job, before it reports complete (s12 on #124: a connection
     // removed right after its profile completed had its descriptions drafted from a half-retired catalog).
     await runProfile(pool, { tenantId: job.tenantId, connectionId: job.connectionId, connector, jobType: job.jobType ?? 'discovery', job, beat, refreshStatistics: () => analyzeGraphTables(pool),
-      followUps: async (jobId) => { await matchWhenLast(pool, job.tenantId, jobId); if (afterProfile) await afterProfile(job.tenantId, job.connectionId); } });
+      followUps: async () => { if (afterProfile) await afterProfile(job.tenantId, job.connectionId); } });
   } catch (error) {
     if (error instanceof StaleDiscoveryJobError) return true;
     const code = sourceErrorCode(error);
@@ -770,8 +774,8 @@ export async function analyzeGraphTables(pool: Pool): Promise<void> {
 }
 
 /** After a job is finished: if it was the tenant's last open profile, match identifiers across connections. Never fails the job. */
-async function matchWhenLast(pool: Pool, tenantId: string, exceptJob?: string): Promise<void> {
-  try { await whenProfilesFinished(pool, tenantId, exceptJob); }
+async function matchWhenLast(pool: Pool, tenantId: string): Promise<void> {
+  try { await whenProfilesFinished(pool, tenantId); }
   catch (error) { console.error(`ID matching failed for tenant ${tenantId}: ${error instanceof Error && /^[\w:-]{1,80}$/.test(error.message) ? error.message : 'id_matching_failed'}`); }
 }
 
