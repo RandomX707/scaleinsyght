@@ -1477,17 +1477,27 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
   app.get<{Params:{connectionId:string}}>('/api/connections/:connectionId/profile',async(request,reply)=>{
     const current=await authenticatedSession(request);if(!current)return reply.code(401).send({error:'unauthorized'});
     const result=await withTenant(options.pool,current.tenantId,async(client)=>client.query(PROFILE_JOB_SQL,[current.tenantId,request.params.connectionId]));
-    const classifications=await withTenant(options.pool,current.tenantId,client=>client.query<{qualified_name:string;display_name:string;sensitivity_tags:string[];sensitivity_evidence:unknown;object_name:string;object_type:'table'|'view'}>(
+    // Each object in one bucket (7 Dec 2026: 32 unreadable objects showed as both listed only and not accessible):
+    // listed only and excluded are what scope says for objects this login can read; not accessible stays its own count.
+    const job=result.rows[0] as {job_id?:string}|undefined;
+    const buckets=job?.job_id?(await withTenant(options.pool,current.tenantId,client=>client.query<{list_only_count:number;excluded_count:number}>(
+      `SELECT count(*) FILTER (WHERE scope_mode='list_only' AND state<>'INACCESSIBLE')::int AS list_only_count,count(*) FILTER (WHERE scope_mode='exclude' AND state<>'INACCESSIBLE')::int AS excluded_count
+       FROM profiler.job_objects WHERE tenant_id=$1 AND job_id=$2`,[current.tenantId,job.job_id]))).rows[0]:undefined;
+    const classifications=await withTenant(options.pool,current.tenantId,client=>client.query<{qualified_name:string;display_name:string;sensitivity_tags:string[];sensitivity_evidence:unknown;object_name:string;object_type:'table'|'view';built_on:string[]}>(
       // Each field with its object (a view if the source defines it as one) so the Profile page can group by object.
       `SELECT a.qualified_name,left(a.qualified_name,length(a.qualified_name)-length(p.field_name))||coalesce(p.display_name,p.field_name) AS display_name,p.sensitivity_tags,p.sensitivity_evidence,
-         d.qualified_name AS object_name,CASE WHEN EXISTS(SELECT 1 FROM graph.definitions v WHERE v.tenant_id=a.tenant_id AND v.source_id=a.source_id AND v.qualified_name=d.qualified_name AND v.kind IN ('view','materialized_view')) THEN 'view' ELSE 'table' END AS object_type
+         d.qualified_name AS object_name,CASE WHEN EXISTS(SELECT 1 FROM graph.definitions v WHERE v.tenant_id=a.tenant_id AND v.source_id=a.source_id AND v.qualified_name=d.qualified_name AND v.kind IN ('view','materialized_view')) THEN 'view' ELSE 'table' END AS object_type,
+         -- The tables a view is built on, from its parsed lineage (current table-level flow edges, either direction).
+         ARRAY(SELECT DISTINCT o.qualified_name FROM graph.relationships r JOIN graph.assets o ON o.tenant_id=r.tenant_id AND o.asset_id=CASE WHEN r.to_asset_id=d.asset_id THEN r.from_asset_id ELSE r.to_asset_id END
+           WHERE r.tenant_id=a.tenant_id AND r.relationship_type='DERIVES_FROM' AND r.granularity='dataset' AND (r.to_asset_id=d.asset_id OR r.from_asset_id=d.asset_id)
+             AND EXISTS(SELECT 1 FROM graph.assertions x WHERE x.tenant_id=r.tenant_id AND x.relationship_id=r.relationship_id AND x.valid_to IS NULL)) AS built_on
        FROM graph.assets a JOIN LATERAL(SELECT sensitivity_tags,sensitivity_evidence,display_name,field_name FROM profiler.field_profiles WHERE tenant_id=a.tenant_id AND asset_id=a.asset_id ORDER BY profile_version DESC LIMIT 1) p ON true
        CROSS JOIN LATERAL(SELECT c.from_asset_id FROM graph.relationships c WHERE c.tenant_id=a.tenant_id AND c.family='structural' AND c.relationship_type='CONTAINS' AND c.to_asset_id=a.asset_id LIMIT 1) c
        JOIN graph.assets d ON d.tenant_id=a.tenant_id AND d.asset_id=c.from_asset_id
        WHERE a.tenant_id=$1 AND a.source_id=$2 AND a.asset_type='field' AND a.active AND cardinality(p.sensitivity_tags)>0 ORDER BY d.qualified_name,a.qualified_name`,[current.tenantId,request.params.connectionId]));
     // The page says when the last profile completed, even when a later nightly run failed or was skipped.
     const completed=result.rows[0]?await withTenant(options.pool,current.tenantId,client=>client.query<{at:Date|null}>("SELECT max(updated_at) AS at FROM profiler.jobs WHERE tenant_id=$1 AND connection_id=$2 AND state IN ('COMPLETED','PARTIAL')",[current.tenantId,request.params.connectionId])):null;
-    return reply.send({profile:result.rows[0]?{...result.rows[0],last_completed_at:completed?.rows[0]?.at??null}:null,classifications:classifications.rows});
+    return reply.send({profile:result.rows[0]?{...result.rows[0],...buckets,last_completed_at:completed?.rows[0]?.at??null}:null,classifications:classifications.rows});
   });
   registerDictionaryRoutes(app,{pool:options.pool,session:authenticatedSession,connector:connectorForConnection});
   app.get<{Params:{connectionId:string}}>('/api/connections/:connectionId/dictionary',async(request,reply)=>{
