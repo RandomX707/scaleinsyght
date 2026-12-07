@@ -94,3 +94,14 @@
 /* A modal's secondary action (Cancel) stays a secondary button; `.actions button` above fills every other button. */
 .ui-modal .actions .ui-button--secondary { background: var(--surface); border-color: var(--line); color: var(--ink); font-weight: 500; }
 .ui-modal .actions .ui-button--secondary:hover:not(:disabled) { border-color: var(--primary); color: var(--primary-ink); }
+
+/* Decision 88: new objects a profile found and held, waiting for Profile, List only or Exclude. */
+.held-banner { display:grid; gap:8px; margin:10px 0; padding:10px 12px; border:1px solid var(--line); border-left:4px solid var(--warn); border-radius:var(--radius-md); background:var(--warn-tint); }
+.held-banner__item { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; }
+.held-banner__item p { margin:0; flex:1 1 280px; }
+.held-choices { display:inline-flex; flex-wrap:wrap; gap:6px; align-items:center; }
+/* The question reads in body ink on the card too (the card's paragraphs and buttons are styled muted and flat). */
+.held-banner p, .cards article .held-banner p { color:var(--ink); font-size:13px; }
+.held-banner .faint, .cards article .held-banner .faint { color:var(--muted); }
+.cards article .held-choices .ui-button--primary { background:var(--primary); border-color:var(--primary); color:#fff; }
+.cards article .held-choices button { margin-top:0; }

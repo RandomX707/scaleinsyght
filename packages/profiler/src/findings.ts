@@ -52,7 +52,8 @@ export async function recordFindings(pool: Pool, input: { tenantId: string; conn
     if (input.before.hadProfile) {
       for (const [name, table] of after.datasets) {
         const previous = input.before.datasets.get(name);
-        if (!previous) { changed.add(name); await add('new_tables', name, { columns: table.columns.length, rows: table.rowCount }, table.assetId); continue; }
+        // Decision 88: a new table is reported once, by the new-objects alert for its schema (alertNewObjects), not also here.
+        if (!previous) { changed.add(name); continue; }
         if (!input.scannedObjects.has(name)) continue; // unchanged objects are skipped by a nightly run
         const before = new Map(previous.columns.map((column) => [column.name, column.data_type]));
         const now = new Map(table.columns.map((column) => [column.name, column.data_type]));
@@ -144,7 +145,7 @@ export async function listFindings(pool: Pool, tenantId: string): Promise<{ find
 export async function decideFinding(pool: Pool, input: { tenantId: string; principalId: string; findingId: string; decision: 'approved' | 'rejected' }): Promise<{ status: string }> {
   return withTenant(pool, input.tenantId, async (client) => {
     const updated = await client.query<{ kind: string; asset_id: string | null; assertion_id: string | null; detail: { tag?: string } }>(
-      `UPDATE profiler.findings SET status=$3,decided_by=$4,decided_at=clock_timestamp() WHERE tenant_id=$1 AND finding_id=$2 AND status='open' RETURNING kind,asset_id,assertion_id,detail`,
+      `UPDATE profiler.findings SET status=$3,decided_by=$4,decided_at=clock_timestamp() WHERE tenant_id=$1 AND finding_id=$2 AND status='open' AND kind<>'new_objects' RETURNING kind,asset_id,assertion_id,detail`,
       [input.tenantId, input.findingId, input.decision, input.principalId]);
     const finding = updated.rows[0];
     if (!finding) throw new Error('finding_not_open');

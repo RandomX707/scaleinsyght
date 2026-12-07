@@ -1,7 +1,8 @@
+import { newObjectsText, type NewObjectsStatus } from './new-objects-text.js';
 /**
  * Notifications and the Home "While you were away" cards (bug 4): each names its source, says what changed with a time,
  * and links to the details. Repeated items (the same kind from the same source) are grouped into one card with their
- * counts added up. Everything here is counts by kind; no names or values.
+ * counts added up. Everything here is counts by kind, plus the schema name of new objects found (decision 88); never values.
  */
 export type Counts = { total: number; tablesChanged: number; tablesDropped: number; newTables: number; newColumns: number; removedColumns: number; retypedColumns: number;
   rowCountChanges: number; countsUnavailable: number; sensitiveColumns: number; probableRelationships: number; idMatches: number };
@@ -41,7 +42,8 @@ export function whenLabel(iso: string | null | undefined, now = new Date()): str
   return `${at.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}, ${time}`;
 }
 
-const KIND: Record<string, string> = { nightly: 'Nightly refresh', discovery: 'Profiling finished', report_impact: 'Report affected' };
+type NewObjectsSummary = { schema: string; status?: NewObjectsStatus; newSchema: boolean; objects: number; tables: number; views: number; functions?: number; procedures?: number };
+const KIND: Record<string, string> = { nightly: 'Nightly refresh', discovery: 'Profiling finished', report_impact: 'Report affected', new_objects: 'New objects found' };
 
 function add(a: Counts, b: Counts | undefined): Counts {
   return Object.fromEntries((Object.keys(ZERO) as Array<keyof Counts>).map((key) => [key, a[key] + (b?.[key] ?? 0)])) as Counts;
@@ -67,8 +69,11 @@ export function groupNotifications(items: NotificationItem[], now = new Date()):
       : parts.length ? parts.join(', ') : 'changes found';
     const runs = members.length;
     const detail = [KIND[first.type] ?? 'Update', runs > 1 ? `${n(runs)} ${first.type === 'nightly' ? 'runs' : 'times'}` : ''].filter(Boolean).join(' · ');
-    const href = first.type === 'discovery' && first.connectionId ? `/profile/${first.connectionId}` : first.type === 'report_impact' ? '/bi-reports' : '/approval-matrix';
-    return { key, ids: members.map((item) => item.notificationId), unread: !first.readAt, type: first.type, source, line: `${source}: ${what}`, detail,
+    const href = (first.type === 'discovery' || first.type === 'new_objects') && first.connectionId ? `/profile/${first.connectionId}` : first.type === 'report_impact' ? '/bi-reports' : '/approval-matrix';
+    // Decision 88: new-object alerts in the same words as on the card, the Profile page and the Approval matrix.
+    const found = first.type === 'new_objects' && Array.isArray(latest.summary.schemas) ? (latest.summary.schemas as NewObjectsSummary[]) : [];
+    const line = found.length ? found.map((item) => newObjectsText(source, { ...item, status: item.status ?? 'outside', foundAt: latest.createdAt ?? new Date().toISOString() })).join(' ') : `${source}: ${what}`;
+    return { key, ids: members.map((item) => item.notificationId), unread: !first.readAt, type: first.type, source, line, detail,
       when: `${runs > 1 ? 'Latest ' : ''}${whenLabel(latestAt, now)}`.trim(), latestAt, href, runs };
   }).sort((a, b) => Number(b.unread) - Number(a.unread) || (b.latestAt ?? '').localeCompare(a.latestAt ?? ''));
 }

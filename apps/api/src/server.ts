@@ -12,7 +12,7 @@ import { declineFinding, declineMessage, type DeclineSource } from './decline-fi
 import { activateConnection, approveGovernedVersion, createConnectionDraft, createGovernedDraft, deletePersonalMemory, getApprovedGovernedVersion, getPersonalMemory, moveConnectionToGroup, putPersonalMemory, type ConnectorType, type PersonalMemoryData } from '@scaleinsyght/registry';
 import { isConnectionTestFailure, type ConnectionTestResult, type ConnectionTestStep, connectionConnectTimeout, connectionQueryTimeout, decryptConnectionSecret, encryptConnectionSecret, createExcelConnector, createPostgresConnector, createSqlServerConnector, createSnowflakeConnector, snowflakeCredentialProblem, type SnowflakeCredential, createDatabricksConnector, databricksCredentialProblem, type DatabricksCredential, type ReadOnlyConnector, type Routine, type SourceConnectorType } from '@scaleinsyght/connectors';
 import { EncryptedArtifactStore } from '@scaleinsyght/artifacts';
-import { flipProbableCopy, rejectProbableCopy, decideFinding, getNotifications, latestDiscovery, listFindings, queueDiscovery, queueProfileJob, markNotificationRead, readConnectionScope, readWorkbook, retireConnection, saveConnectionScope, storeWorkbook } from '@scaleinsyght/profiler';
+import { flipProbableCopy, rejectProbableCopy, decideFinding, decideNewObjects, openNewObjects, type NewObjectsChoice, getNotifications, latestDiscovery, listFindings, queueDiscovery, queueProfileJob, markNotificationRead, readConnectionScope, readWorkbook, retireConnection, saveConnectionScope, storeWorkbook } from '@scaleinsyght/profiler';
 import { applyPersonalContext, createAnalyticPlan, parseLineageRequest, startAnalyticRun, submitFeedback, type StructuredAnswer } from '@scaleinsyght/analytic';
 import { eventsAfter, retryPartialRun } from '@scaleinsyght/runner';
 import { AnalyticPlanSchema, FlowSpecSchema, hashPlan, parseQueryIntent, type QueryIntent } from '@scaleinsyght/contracts';
@@ -1254,6 +1254,8 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
        FROM registry.connections c LEFT JOIN registry.connections w ON w.tenant_id=c.tenant_id AND c.source_ref='warehouse:'||w.connection_id::text
        LEFT JOIN LATERAL (SELECT state,updated_at,failure_code,failed_count,limited_count FROM profiler.jobs j WHERE j.tenant_id=c.tenant_id AND j.connection_id=c.connection_id ORDER BY created_at DESC LIMIT 1) lj ON true
        WHERE c.tenant_id=$1 ORDER BY c.created_at DESC`,[current.tenantId]));
+    // Decision 88: each connection's open new-object alerts, for the connector card and the Profile page.
+    const held=await openNewObjects(options.pool,current.tenantId);
     return reply.send({connections:result.rows.map((row)=>({
       connectionId:row.connection_id,
       connectorType:row.connector_type,
@@ -1263,6 +1265,7 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
       agentId:row.connector_agent_id,
       lastJobState:row.last_job_state,lastJobAt:row.last_job_at,lastJobFailure:row.last_job_failure,lastJobFailed:row.last_job_failed,lastJobLimited:row.last_job_limited,lastCompletedAt:row.last_completed_at,
       dbtImport:row.dbt_import,warehouseName:row.warehouse_name,tableauImport:row.tableau_import??null,
+      newObjects:held.filter(item=>item.connectionId===row.connection_id).map(item=>({findingId:item.findingId,schema:item.schema,status:item.status,newSchema:item.newSchema,objects:item.objects,tables:item.tables,views:item.views,functions:item.functions,procedures:item.procedures,foundAt:item.foundAt})),
     }))});
   });
   app.get('/api/analytic/sources',async(request,reply)=>{
@@ -1643,6 +1646,18 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
     const decision=request.body?.decision;if((decision!=='approved'&&decision!=='rejected')||!/^[0-9a-f-]{36}$/i.test(request.params.findingId))return reply.code(400).send({error:'invalid_finding_decision'});
     try{return reply.send(await decideFinding(options.pool,{tenantId:current.tenantId,principalId:current.userId,findingId:request.params.findingId,decision}));}
     catch(error){if(error instanceof Error&&error.message==='finding_not_open')return reply.code(409).send({error:'finding_not_open'});throw error;}
+  });
+  // Decision 88: the answer to one new-object alert (Keep, List only, Exclude; or Add to scope and profile, List only, Ignore).
+  app.post<{Params:{findingId:string};Body:{choice?:string}}>('/api/findings/:findingId/new-objects',async(request,reply)=>{
+    const current=await authenticatedSession(request);if(!current)return reply.code(401).send({error:'unauthorized'});
+    const choice=request.body?.choice;
+    if(!['keep','list_only','exclude','profile','ignore'].includes(choice??'')||!/^[0-9a-f-]{36}$/i.test(request.params.findingId))return reply.code(400).send({error:'invalid_new_objects_choice'});
+    try{return reply.send(await decideNewObjects(options.pool,{tenantId:current.tenantId,principalId:current.userId,findingId:request.params.findingId,choice:choice as NewObjectsChoice}));}
+    catch(error){const code=error instanceof Error?error.message:'';
+      if(code==='finding_not_open')return reply.code(409).send({error:code});
+      if(code==='tenant_admin_required')return reply.code(403).send({error:code});
+      if(code==='new_objects_too_many_to_decide'||code==='new_objects_choice_not_offered')return reply.code(409).send({error:code});
+      throw error;}
   });
   app.get('/api/notifications',async(request,reply)=>{
     const current=await authenticatedSession(request);if(!current)return reply.code(401).send({error:'unauthorized'});

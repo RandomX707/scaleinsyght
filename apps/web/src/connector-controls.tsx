@@ -166,10 +166,9 @@ export function ConnectorControls({connectionId,connectorType,writeCapableLogin=
     </article>
     <article className="control-card"><h2>When things change</h2>
       <div className="control-columns">
-        <div><h3>New objects found in a nightly run</h3>
-          {radio('new-objects',policy.newObjects==='approve',()=>update({newObjects:'approve'}),'Send to the Approval matrix','Recommended. Name rules suggest the setting; a person confirms')}
-          {radio('new-objects',policy.newObjects==='rules',()=>update({newObjects:'rules'}),'Apply name rules automatically','No match: listed only until someone decides')}
-          {radio('new-objects',policy.newObjects==='ignore',()=>update({newObjects:'ignore'}),'Ignore until added by hand','Recorded as found, nothing else')}
+        <div><h3>New objects and schemas</h3>
+          <p className="control-muted">Inside this connection's scope they are profiled and you are told; outside it they are recorded by name and type only and you are asked whether to add them.</p>
+          <label className="control-radio"><Input type="checkbox" checked={policy.newObjects!=='rules'} onChange={event=>update({newObjects:event.target.checked?'approve':'rules'})}/><span><b>Hold new objects until approved</b><span>Recorded by name and type only, even inside scope, until someone adds them. For warehouses that charge for queries, such as Snowflake.</span></span></label>
         </div>
         <div><h3>When something leaves scope</h3>
           {radio('leaving-scope',true,()=>undefined,'Keep its history, marked out of scope','Old profiles and lineage stay readable for audits')}
@@ -205,7 +204,7 @@ export function ControlChanges({request}:{request:Request}) {
         {Object.entries(change.policy.groups).map(([type,mode])=><li key={type}>{groupLabel(type)} · {labels[mode]}</li>)}
         {change.policy.nameRules.map((rule,index)=><li key={`rule-${index}`}>Name rule {index+1} · {rule.pattern} · {labels[rule.mode]}</li>)}
         {change.policy.columnRules.map(rule=><li key={rule.qualifiedName}>{rule.qualifiedName} · {rule.mode==='mask'?'Mask values':'Exclude column'}</li>)}
-        <li>New objects · {change.policy.newObjects==='approve'?'Send for approval':change.policy.newObjects==='rules'?'Apply name rules':'Ignore'}</li>
+        <li>New objects · {change.policy.newObjects==='rules'?'Profiled inside scope, with an alert':'Held until approved'}</li>
         <li>Changes need approval · {change.policy.approval?'On':'Off'}</li>
       </ul></details>
       {change.status==='pending'&&<div className="actions"><Button disabled={Boolean(busy)} onClick={()=>void decide(change.changeId,'approved')}>Approve controls</Button><Button disabled={Boolean(busy)} onClick={()=>void decide(change.changeId,'rejected')}>Reject controls</Button></div>}
