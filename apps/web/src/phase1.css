@@ -127,3 +127,10 @@
 .manage-identity dt { color:var(--muted); }
 .manage-identity dd { margin:0; font-family:var(--mono, ui-monospace, monospace); }
 .manage-collections { list-style:none; margin:0; padding:0; display:grid; gap:4px; }
+/* Decision 87: the night window in Controls. */
+.night-window { display:grid; gap:10px; }
+.night-window-fields { display:flex; flex-wrap:wrap; gap:12px; }
+.night-window-fields label { display:grid; gap:4px; font-size:13px; }
+.night-window-slots caption { text-align:left; font-weight:600; padding:6px 0; }
+.night-window > .ui-button { justify-self:start; }
+.night-window-slots th, .night-window-slots td { text-align:left; padding:4px 12px 4px 0; }

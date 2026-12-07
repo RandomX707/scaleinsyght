@@ -12,6 +12,7 @@ import { isObjectError, sourceErrorCode } from './source-errors.js';
 import { detectCopies } from './copies.js';
 import { inferProbableCopies } from './probable-copy.js';
 export { inferProbableCopies, flipProbableCopy, rejectProbableCopy, findProbableCopies, copyDirection, typeFamily, rowCountsAgree, columnsMatch, copyDifferences, copyExplanation, COLLECTOR as PROBABLE_COPY_COLLECTOR, type CopyTable, type CopyDirection } from './probable-copy.js';
+import { bookFirstNightly } from './nightly.js';
 import { claimDiscovery, finishDiscovery, heartbeat, holdDiscovery, reportDiscovery, StaleDiscoveryJobError, type DiscoveryJob } from './discovery-jobs.js';
 import { relinkDbtWarehouseSources, parseStatementLineageNamed, statementHash, writeStatementLineage, SqlParserUnavailable, type LineageDialect, type StatementLineage } from '@scaleinsyght/graph';
 
@@ -459,10 +460,9 @@ export async function runProfile(
     const summary = { listed: discovery.coverage.listed, profiled: profiles.length, unchanged: discovery.unchanged, findings };
     await withTenant(pool, input.tenantId, (client) => notifyUsers(client, input.tenantId, input.connectionId, jobId, 'nightly', summary));
   }
-  // Every profiled database or workbook connection is refreshed nightly; the first refresh is a day after activation.
-  await withTenant(pool, input.tenantId, (client) => client.query(
-    `INSERT INTO profiler.nightly_schedules(tenant_id,connection_id,next_run_at) SELECT $1,$2,clock_timestamp()+interval '1 day'
-     WHERE EXISTS(SELECT 1 FROM registry.connections WHERE tenant_id=$1 AND connection_id=$2 AND status='active') ON CONFLICT DO NOTHING`, [input.tenantId, input.connectionId]));
+  // Every profiled database or workbook connection is refreshed nightly (decision 87): the first refresh is its first
+  // slot in the tenant's night window at least 12 hours after this profile.
+  await withTenant(pool, input.tenantId, (client) => bookFirstNightly(client, input.tenantId, input.connectionId));
   await withTenant(pool, input.tenantId, async client => {
     if (job) await holdDiscovery(client, job);
     await client.query('UPDATE profiler.jobs SET id_fields_skipped=$3,time_skips=$4::jsonb WHERE tenant_id=$1 AND job_id=$2',
@@ -755,7 +755,7 @@ export { COPY_SIMILARITY, detectCopies, normaliseRoutine, routineSimilarity } fr
 export { queueProfileJob, type ProfileJobType } from './discovery-jobs.js';
 export { claimDiscovery, finishDiscovery, latestDiscovery, queueDiscovery, StaleDiscoveryJobError, DISCOVERY_LEASE_MS, type DiscoveryJob } from './discovery-jobs.js';
 export { readProfileState, recordFindings, listFindings, decideFinding, ROW_CHANGE_SHARE, type FindingRow } from './findings.js';
-export { claimDueNightly, queueDueNightly } from './nightly.js';
+export { claimDueNightly, queueDueNightly, bookFirstNightly, readNightWindow, saveNightWindow, type NightWindow, type NightlyClaim } from './nightly.js';
 export { removeStaleDrafts } from './drafts.js';
 export { connectorForConnection } from './connector-for.js';
 

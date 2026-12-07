@@ -12,7 +12,7 @@ import { declineFinding, declineMessage, type DeclineSource } from './decline-fi
 import { activateConnection, approveGovernedVersion, createConnectionDraft, createGovernedDraft, deletePersonalMemory, getApprovedGovernedVersion, getPersonalMemory, moveConnectionToGroup, putPersonalMemory, type ConnectorType, type PersonalMemoryData } from '@scaleinsyght/registry';
 import { isConnectionTestFailure, type ConnectionTestResult, type ConnectionTestStep, connectionConnectTimeout, connectionQueryTimeout, decryptConnectionSecret, encryptConnectionSecret, createExcelConnector, createPostgresConnector, createSqlServerConnector, createSnowflakeConnector, snowflakeCredentialProblem, type SnowflakeCredential, createDatabricksConnector, databricksCredentialProblem, type DatabricksCredential, type ReadOnlyConnector, type Routine, type SourceConnectorType } from '@scaleinsyght/connectors';
 import { EncryptedArtifactStore } from '@scaleinsyght/artifacts';
-import { flipProbableCopy, rejectProbableCopy, decideFinding, decideNewObjects, openNewObjects, type NewObjectsChoice, getNotifications, latestDiscovery, listFindings, queueDiscovery, queueProfileJob, markNotificationRead, readConnectionScope, readWorkbook, retireConnection, saveConnectionScope, storeWorkbook } from '@scaleinsyght/profiler';
+import { readNightWindow, saveNightWindow, flipProbableCopy, rejectProbableCopy, decideFinding, decideNewObjects, openNewObjects, type NewObjectsChoice, getNotifications, latestDiscovery, listFindings, queueDiscovery, queueProfileJob, markNotificationRead, readConnectionScope, readWorkbook, retireConnection, saveConnectionScope, storeWorkbook } from '@scaleinsyght/profiler';
 import { applyPersonalContext, createAnalyticPlan, parseLineageRequest, startAnalyticRun, submitFeedback, type StructuredAnswer } from '@scaleinsyght/analytic';
 import { eventsAfter, retryPartialRun } from '@scaleinsyght/runner';
 import { AnalyticPlanSchema, FlowSpecSchema, hashPlan, parseQueryIntent, type QueryIntent } from '@scaleinsyght/contracts';
@@ -812,6 +812,23 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
     if(!result.rowCount)return reply.code(404).send({error:'tenant_not_found'});
     return reply.send({allowSelfApproval:result.rows[0]!.allow_self_approval,timeZone:result.rows[0]!.time_zone});
   });
+  // Decision 87: the tenant's night window and time zone, with each scheduled connection's next slot. Changed by an admin.
+  app.get('/api/tenant/night-window',async(request,reply)=>{
+    const current=await authenticatedSession(request);if(!current)return reply.code(401).send({error:'unauthorized'});
+    const window=await withTenant(options.pool,current.tenantId,client=>readNightWindow(client,current.tenantId));
+    return reply.send({...window,admin:await tenantAdmin(current.tenantId,current.userId)});
+  });
+  app.put<{Body:{start?:unknown;end?:unknown;timeZone?:unknown}}>('/api/tenant/night-window',async(request,reply)=>{
+    const current=await authenticatedSession(request);if(!current)return reply.code(401).send({error:'unauthorized'});
+    if(!await tenantAdmin(current.tenantId,current.userId))return reply.code(403).send({error:'admin_required'});
+    const {start,end,timeZone}=request.body??{};
+    const time=(value:unknown)=>typeof value==='string'&&/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(value);
+    if(!time(start)||!time(end)||start===end||typeof timeZone!=='string'||timeZone.length>100)return reply.code(400).send({error:'invalid_night_window'});
+    try{new Intl.DateTimeFormat('en-US',{timeZone}).format();}catch{return reply.code(400).send({error:'invalid_tenant_time_zone'});}
+    await withTenant(options.pool,current.tenantId,client=>saveNightWindow(client,current.tenantId,{start:start as string,end:end as string,timeZone}));
+    const window=await withTenant(options.pool,current.tenantId,client=>readNightWindow(client,current.tenantId));
+    return reply.send({...window,admin:true});
+  });
   app.get('/api/me/agent',async(request,reply)=>{
     const current=await authenticatedSession(request);if(!current)return reply.code(401).send({error:'unauthorized'});
     const memory=await getPersonalMemory(options.pool,{tenantId:current.tenantId,principalId:current.userId});
@@ -1253,10 +1270,13 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
       `SELECT c.connection_id,c.connector_type,c.status,c.source_ref,c.display_name,c.connector_agent_id,c.dbt_import,c.write_capable_reason,w.display_name AS warehouse_name,
         lj.state AS last_job_state,lj.updated_at AS last_job_at,lj.failure_code AS last_job_failure,lj.failed_count AS last_job_failed,lj.limited_count AS last_job_limited,
         (SELECT max(d.updated_at) FROM profiler.jobs d WHERE d.tenant_id=c.tenant_id AND d.connection_id=c.connection_id AND d.state IN ('COMPLETED','PARTIAL')) AS last_completed_at,
+        -- Decision 87: a night skipped because the window closed, when nothing has run since.
+        (SELECT ns.last_skipped_at FROM profiler.nightly_schedules ns WHERE ns.tenant_id=c.tenant_id AND ns.connection_id=c.connection_id
+           AND ns.last_skipped_at IS NOT NULL AND ns.last_skipped_at>coalesce(lj.created_at,'-infinity'::timestamptz)) AS nightly_skipped_at,
         CASE WHEN c.connector_type='tableau' THEN (SELECT jsonb_build_object('importedAt',e.captured_at,'datasources',(e.safe_metadata->>'datasources')::int,'worksheets',(e.safe_metadata->>'worksheets')::int)
           FROM graph.evidence e WHERE e.tenant_id=c.tenant_id AND e.evidence_type='tableau_workbook' AND e.safe_metadata->>'connection_id'=c.connection_id::text ORDER BY e.captured_at DESC LIMIT 1) END AS tableau_import
        FROM registry.connections c LEFT JOIN registry.connections w ON w.tenant_id=c.tenant_id AND c.source_ref='warehouse:'||w.connection_id::text
-       LEFT JOIN LATERAL (SELECT state,updated_at,failure_code,failed_count,limited_count FROM profiler.jobs j WHERE j.tenant_id=c.tenant_id AND j.connection_id=c.connection_id ORDER BY created_at DESC LIMIT 1) lj ON true
+       LEFT JOIN LATERAL (SELECT state,created_at,updated_at,failure_code,failed_count,limited_count FROM profiler.jobs j WHERE j.tenant_id=c.tenant_id AND j.connection_id=c.connection_id ORDER BY created_at DESC LIMIT 1) lj ON true
        WHERE c.tenant_id=$1 ORDER BY c.created_at DESC`,[current.tenantId]));
     // Decision 88: each connection's open new-object alerts, for the connector card and the Profile page.
     const held=await openNewObjects(options.pool,current.tenantId);
@@ -1267,7 +1287,7 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
       displayName:row.display_name,
       status:row.status,
       agentId:row.connector_agent_id,
-      lastJobState:row.last_job_state,lastJobAt:row.last_job_at,lastJobFailure:row.last_job_failure,lastJobFailed:row.last_job_failed,lastJobLimited:row.last_job_limited,lastCompletedAt:row.last_completed_at,
+      lastJobState:row.last_job_state,lastJobAt:row.last_job_at,lastJobFailure:row.last_job_failure,lastJobFailed:row.last_job_failed,lastJobLimited:row.last_job_limited,lastCompletedAt:row.last_completed_at,nightlySkippedAt:row.nightly_skipped_at??null,
       dbtImport:row.dbt_import,warehouseName:row.warehouse_name,tableauImport:row.tableau_import??null,
       newObjects:held.filter(item=>item.connectionId===row.connection_id).map(item=>({findingId:item.findingId,schema:item.schema,status:item.status,newSchema:item.newSchema,objects:item.objects,tables:item.tables,views:item.views,functions:item.functions,procedures:item.procedures,foundAt:item.foundAt})),
     }))});
