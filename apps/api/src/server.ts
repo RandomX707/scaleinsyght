@@ -1497,7 +1497,9 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
        WHERE a.tenant_id=$1 AND a.source_id=$2 AND a.asset_type='field' AND a.active AND cardinality(p.sensitivity_tags)>0 ORDER BY d.qualified_name,a.qualified_name`,[current.tenantId,request.params.connectionId]));
     // The page says when the last profile completed, even when a later nightly run failed or was skipped.
     const completed=result.rows[0]?await withTenant(options.pool,current.tenantId,client=>client.query<{at:Date|null}>("SELECT max(updated_at) AS at FROM profiler.jobs WHERE tenant_id=$1 AND connection_id=$2 AND state IN ('COMPLETED','PARTIAL')",[current.tenantId,request.params.connectionId])):null;
-    return reply.send({profile:result.rows[0]?{...result.rows[0],...buckets,last_completed_at:completed?.rows[0]?.at??null}:null,classifications:classifications.rows});
+    // Decision 88: the connection's open new-object alerts, read with the profile so the banner is never older than the page.
+    const newObjects=(await openNewObjects(options.pool,current.tenantId,request.params.connectionId)).map(item=>({findingId:item.findingId,schema:item.schema,status:item.status,newSchema:item.newSchema,objects:item.objects,tables:item.tables,views:item.views,functions:item.functions,procedures:item.procedures,foundAt:item.foundAt}));
+    return reply.send({profile:result.rows[0]?{...result.rows[0],...buckets,last_completed_at:completed?.rows[0]?.at??null}:null,classifications:classifications.rows,newObjects});
   });
   registerDictionaryRoutes(app,{pool:options.pool,session:authenticatedSession,connector:connectorForConnection});
   app.get<{Params:{connectionId:string}}>('/api/connections/:connectionId/dictionary',async(request,reply)=>{
