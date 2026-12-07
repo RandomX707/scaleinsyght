@@ -37,7 +37,13 @@ export function ErFullScreen(props: { connectionId: string; title: ReactNode; re
     void request<Overview>(`/api/connections/${encodeURIComponent(connectionId)}/er/overview${possible ? '?possible=true' : ''}`)
       .then((result) => { if (live) setData(result); }).catch((reason) => { if (live) setError(reason instanceof Error ? reason.message : 'The diagram could not be loaded.'); });
     return () => { live = false; }; }, [request, connectionId, possible]);
-  const layout = useMemo(() => data ? layoutOverview(data.tables, data.links) : null, [data]);
+  // Views are hidden until "Show views" (7 Dec 2026: test_emr has a view over every table, doubling the diagram); the
+  // header counts tables and views separately either way.
+  const [showViews, setShowViews] = useState(false);
+  const shown = useMemo(() => { if (!data || showViews) return data;
+    const tables = data.tables.filter((table) => table.objectType !== 'view'); const names = new Set(tables.map((table) => table.name));
+    return { ...data, tables, links: data.links.filter((link) => names.has(link.fromTable) && names.has(link.toTable)) }; }, [data, showViews]);
+  const layout = useMemo(() => shown ? layoutOverview(shown.tables, shown.links) : null, [shown]);
   const byName = useMemo(() => new Map(layout?.tables.map((table) => [table.name, table]) ?? []), [layout]);
   const objectType = useMemo(() => new Map(data?.tables.map((table) => [table.name, table]) ?? []), [data]);
   // Short names where they are unique; schema.table where two tables share one.
@@ -77,21 +83,22 @@ export function ErFullScreen(props: { connectionId: string; title: ReactNode; re
   const related = useMemo(() => { if (!selected || !data) return null; const links = data.links.filter((link) => link.fromTable === selected || link.toTable === selected);
     return { links: new Set(links.map((link) => link.id)), tables: new Set([selected, ...links.flatMap((link) => [link.fromTable, link.toTable])]) }; }, [selected, data]);
   const matches = useMemo(() => { const term = query.trim().toLowerCase(); if (!term || !data) return [];
-    return data.tables.filter((table) => table.name.toLowerCase().includes(term)).sort((a, b) => Number(!shortName(a.name).toLowerCase().startsWith(term)) - Number(!shortName(b.name).toLowerCase().startsWith(term)) || a.name.localeCompare(b.name)).slice(0, 12); }, [query, data]);
+    return (shown?.tables ?? []).filter((table) => table.name.toLowerCase().includes(term)).sort((a, b) => Number(!shortName(a.name).toLowerCase().startsWith(term)) - Number(!shortName(b.name).toLowerCase().startsWith(term)) || a.name.localeCompare(b.name)).slice(0, 12); }, [query, data, shown]);
   const [active, setActive] = useState(0); useEffect(() => setActive(0), [query]);
   function jump(name: string) { setQuery(''); setSelected(name); centreOn(name); }
 
   const expandedHeight = (name: string) => { const columns = detail?.name === name && detail.detail ? detail.detail.columns.length : 0;
     return EXPANDED.header + EXPANDED.pad * 2 + Math.max(1, Math.min(columns, EXPANDED.shown)) * EXPANDED.row + (columns > EXPANDED.shown ? EXPANDED.more : 0); };
   const boxOf = (name: string) => { const table = byName.get(name)!; return name === selected ? { x: table.x, y: table.y, width: EXPANDED.width, height: expandedHeight(name) } : { x: table.x, y: table.y, width: ER_BOX.width, height: ER_BOX.height }; };
-  const linked = useMemo(() => new Set(data?.links.flatMap((link) => [link.fromColumn, link.toColumn]) ?? []), [data]);
+  const linked = useMemo(() => new Set(shown?.links.flatMap((link) => [link.fromColumn, link.toColumn]) ?? []), [shown]);
   const showLabels = (view?.k ?? 0) >= 1.2;
-  const tablesCount = data?.tables.length ?? 0; const linkCount = data?.links.length ?? 0;
+  const tablesCount = data?.tables.filter((table) => table.objectType !== 'view').length ?? 0; const viewsCount = (data?.tables.length ?? 0) - tablesCount;
+  const linkCount = shown?.links.length ?? 0;
 
   // A portal on document.body: the view covers the whole window, clear of the page's own layout and styles.
   return createPortal(<div className="er-full" role="dialog" aria-modal="true" aria-label="ER diagram">
     <header className="er-full-header">
-      <div className="er-full-title"><h2>ER diagram</h2>{props.title}<p>{tablesCount.toLocaleString('en-US')} {tablesCount === 1 ? 'table' : 'tables'} · {linkCount.toLocaleString('en-US')} {linkCount === 1 ? 'relationship' : 'relationships'}{layout?.unlinked ? ` · ${layout.unlinked.count.toLocaleString('en-US')} with none` : ''}</p></div>
+      <div className="er-full-title"><h2>ER diagram</h2>{props.title}<p>{tablesCount.toLocaleString('en-US')} {tablesCount === 1 ? 'table' : 'tables'}{viewsCount ? ` · ${viewsCount.toLocaleString('en-US')} ${viewsCount === 1 ? 'view' : 'views'}${showViews ? '' : ' (hidden)'}` : ''} · {linkCount.toLocaleString('en-US')} {linkCount === 1 ? 'relationship' : 'relationships'}{layout?.unlinked ? ` · ${layout.unlinked.count.toLocaleString('en-US')} with none` : ''}</p></div>
       <div className="er-full-search">
         <Input type="search" role="combobox" aria-label="Find a table" aria-expanded={matches.length > 0} aria-controls="er-full-matches" aria-activedescendant={matches[active] ? `er-full-match-${active}` : undefined} placeholder="Find a table" value={query}
           onChange={(event) => setQuery(event.target.value)} onKeyDown={(event) => { if (!matches.length) return;
@@ -108,6 +115,7 @@ export function ErFullScreen(props: { connectionId: string; title: ReactNode; re
         <Button size="small" aria-label="Zoom in" onClick={() => zoomAt(ZOOM.step)}>+</Button>
         <Button size="small" onClick={fit}>Fit all</Button>
       </div>
+      {viewsCount > 0 && <label className="er-possible-toggle"><Input type="checkbox" checked={showViews} onChange={(event) => { autoFit.current = true; setShowViews(event.target.checked); }}/>Show views</label>}
       <label className="er-possible-toggle"><Input type="checkbox" checked={props.possible} onChange={(event) => props.onPossible(event.target.checked)}/>Show possible relationships</label>
       <Button size="small" variant="primary" onClick={props.onClose}>Close</Button>
     </header>
@@ -126,7 +134,7 @@ export function ErFullScreen(props: { connectionId: string; title: ReactNode; re
         // A click on empty canvas (not on a table) closes the open table.
         if (!(event.target as Element).closest('.er-full-table')) setSelected(null); }}>
       {!data && !error && <p role="status" className="er-full-loading">Loading the diagram…</p>}
-      {layout && view && <svg width={size.width} height={size.height} role="img" aria-label={`ER diagram with ${tablesCount} tables and ${linkCount} relationships`}>
+      {layout && view && <svg width={size.width} height={size.height} role="img" aria-label={`ER diagram with ${(shown?.tables.length ?? 0)} ${showViews ? 'tables and views' : 'tables'} and ${linkCount} relationships`}>
         <defs><marker id="er-full-arrow" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto"><path d="M0,0 L9,4.5 L0,9 z"/></marker></defs>
         <g transform={`translate(${view.x},${view.y}) scale(${view.k})`}>
           {layout.connected && layout.unlinked && <text className="er-full-block" x={layout.connected.x} y={layout.connected.y - 12}>Tables with relationships</text>}
