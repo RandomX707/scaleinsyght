@@ -8,6 +8,7 @@ import { hashPassword } from '@scaleinsyght/api/server';
 import { buildTestServer } from '../support/test-api.js';
 import { startSqlParser } from '../support/sqlparse-server.js';
 import { runQueuedDiscoveries } from '../support/discovery.js';
+import { compareViewParses } from '../support/view-parse-equivalence.js';
 
 config({ path: '.env' });
 const testUrl = (key: 'DATABASE_URL' | 'DATABASE_URL_MIGRATE') => { const value = process.env[key]; if (!value) throw new Error(`${key} is required; lineage contracts are never skipped`); const url = new URL(value); url.pathname = `/${process.env.SI_TEST_DATABASE??'si_test'}`; return url.toString(); };
@@ -16,7 +17,7 @@ type DbtTruth = { models: Record<string, { declaredReads: string[]; columns?: Re
 const truth = JSON.parse(readFileSync('testbed/lineage-truth.json', 'utf8')) as { views: Record<'postgres' | 'sql_server', Record<string, { reads: string[]; columns: Record<string, string[]> }>>; dbt: DbtTruth; endToEnd: Record<string, string[]> };
 /** The testbed's own truth: which tables hold the same data in both databases (decision 76), and each table's column count. */
 const testbedTruth = JSON.parse(readFileSync('testbed/truth.json', 'utf8')) as { sameDataTwins: unknown; columnCounts: unknown };
-let postgresId = '';
+let postgresId = ''; let sqlServerId = '';
 const tenantId = `lineage-${randomUUID()}`; const email = `admin@${tenantId}.synthetic.invalid`; const password = 'lineage-view-test-password';
 let server: Awaited<ReturnType<typeof buildTestServer>>; let cookie = ''; let parser: Awaited<ReturnType<typeof startSqlParser>>;
 
@@ -85,6 +86,17 @@ describe('contract 6 parsed view lineage on the testbed', () => {
     if (!process.env.SQLSERVER_TESTBED_PASSWORD) throw new Error('SQLSERVER_TESTBED_PASSWORD is required; run pnpm testbed:up first.');
     const id = await connect({ connectorType: 'sql_server', displayName: 'SQL Server testbed', credential: { host: process.env.SQLSERVER_TESTBED_HOST, port: Number(process.env.SQLSERVER_TESTBED_PORT), database: process.env.SQLSERVER_TESTBED_DATABASE, username: process.env.SQLSERVER_TESTBED_USERNAME, password: process.env.SQLSERVER_TESTBED_PASSWORD, trustServerCertificate: true } });
     expectViews(await flows(id), truth.views.sql_server, true);
+    sqlServerId = id;
+  });
+  it('c6_view_lineage_parsed_with_only_the_tables_a_view_names_is_identical_to_lineage_parsed_with_every_table', async () => {
+    // 7 Dec 2026: each view was parsed with every table's columns (test_emr: 547 tables, 3.6 s a view). Profiling now
+    // sends only the tables a schema-free first parse names; for every testbed view the lineage, or the error, is the same.
+    expect(postgresId).not.toBe(''); expect(sqlServerId).not.toBe('');
+    for (const [id, dialect] of [[postgresId, 'postgres'], [sqlServerId, 'sql_server']] as const) {
+      const result = await compareViewParses(adminPool, tenantId, id, dialect);
+      expect(result.parsedViews, dialect).toBe(Object.keys(truth.views[dialect]).length);
+      expect(result.differing, dialect).toEqual([]);
+    }
   });
   it('c6_dbt_artifacts_uploaded_for_the_warehouse_give_declared_tables_parsed_columns_and_explicit_gaps', async () => {
     expect(postgresId).not.toBe('');

@@ -1,6 +1,6 @@
 import unittest
 
-from app import ParseError, parse_sql, statement_lineage
+from app import ParseError, parse_sql, statement_lineage, statement_tables
 
 
 class SqlParseContracts(unittest.TestCase):
@@ -54,6 +54,18 @@ class SqlParseContracts(unittest.TestCase):
                                    "LEFT JOIN dbo.orders o ON o.department_id = d.department_id GROUP BY d.department_id", "sql_server",
                                    {"dbo.departments": {"department_id": "int"}, "dbo.orders": {"order_id": "int", "department_id": "int"}})
         self.assertEqual([column["column"] for column in result["columns"]], ["department_id", "order_count"])
+
+    def test_tables_names_exactly_the_tables_lineage_reads_with_no_schema(self):
+        # 7 Dec 2026: profiling first asks which tables a view reads, then sends lineage only those tables' columns.
+        sql = "CREATE VIEW rpt.v AS SELECT o.id, c.name FROM orders o JOIN sales.customers c ON c.id = o.customer_id"
+        schema = {"rpt.orders": {"id": "int", "customer_id": "int"}, "sales.customers": {"id": "int", "name": "text"}, "rpt.unrelated": {"x": "int"}}
+        reads = statement_tables(sql, "sql_server", "rpt")["reads"]
+        self.assertEqual(reads, ["rpt.orders", "sales.customers"])
+        full = statement_lineage(sql, "sql_server", schema, "rpt")
+        named = statement_lineage(sql, "sql_server", {name: schema[name] for name in reads if name in schema}, "rpt")
+        self.assertEqual(full, named)
+        with self.assertRaises(ParseError):
+            statement_tables("DELETE FROM orders", "postgres")
 
 
 if __name__ == "__main__":
