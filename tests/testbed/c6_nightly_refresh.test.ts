@@ -81,8 +81,11 @@ describe('S6 nightly refresh, findings and review', () => {
       { kind: 'schema_change', subject: 'public.shop_orders', detail: { change: 'columns', added: ['channel'], removed: [], retyped: [] } },
       { kind: 'schema_change', subject: 'public.legacy_codes', detail: { change: 'dropped' } },
       { kind: 'data_anomaly', subject: 'public.customers', detail: { change: 'row_count', before: 30, after: 60 } },
-      { kind: 'new_tables', subject: 'public.returns', detail: { columns: 2, rows: 5 } },
     ]));
+    // Decision 88: the new table is inside scope, so it was profiled and is reported once, by the new-objects alert.
+    expect(night.filter((item) => item.kind === 'new_objects')).toEqual([{ kind: 'new_objects', subject: 'public',
+      detail: { schema: 'public', status: 'profiled', newSchema: false, objects: 1, tables: 1, views: 0, functions: 0, procedures: 0, names: [{ name: 'public.returns', type: 'table' }] } }]);
+    expect(night.some((item) => item.kind === 'new_tables')).toBe(false);
     // The new table's order_id matches orders: proposed for review, not trusted.
     expect(night.filter((item) => item.kind === 'probable_relationship').map((item) => item.subject)).toEqual(['public.returns.order_id → public.shop_orders.order_id']);
     expect(night).toHaveLength(5);

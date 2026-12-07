@@ -623,7 +623,8 @@ export async function getNotifications(pool: Pool, tenantId: string, userId: str
            'total',count(*),
            'tablesChanged',count(*) FILTER (WHERE kind='schema_change' AND detail->>'change'='columns'),
            'tablesDropped',count(*) FILTER (WHERE kind='schema_change' AND detail->>'change'='dropped'),
-           'newTables',count(*) FILTER (WHERE kind='new_tables'),
+           -- Decision 88: new tables are reported by the new-objects alert (earlier runs: one new_tables finding each).
+           'newTables',count(*) FILTER (WHERE kind='new_tables')+coalesce(sum((detail->>'tables')::int) FILTER (WHERE kind='new_objects'),0),
            'newColumns',coalesce(sum(jsonb_array_length(detail->'added')) FILTER (WHERE kind='schema_change' AND detail->>'change'='columns'),0),
            'removedColumns',coalesce(sum(jsonb_array_length(detail->'removed')) FILTER (WHERE kind='schema_change' AND detail->>'change'='columns'),0),
            'retypedColumns',coalesce(sum(jsonb_array_length(detail->'retyped')) FILTER (WHERE kind='schema_change' AND detail->>'change'='columns'),0),
