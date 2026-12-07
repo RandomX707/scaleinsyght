@@ -18,14 +18,14 @@ const small = {
     fromColumn: `keystone.${from}.${to!.slice(0, -1)}_id`, toColumn: `keystone.${to}.id`, evidence: index === 3 ? 'inferred' : 'declared', confidence: index === 3 ? 0.96 : null, lowConfidence: false, explanation: null })),
 };
 
-async function open(page: Page, connection: string) {
+async function open(page: Page, connection: string, largeOverview: typeof large = large) {
   await page.setViewportSize({ width: 1440, height: 900 });
   await signInToTestWorkspace(page, 'phase3-lineage@synthetic.example');
   await page.route('**/api/connections', (route) => route.request().method() !== 'GET' ? route.fallback() : route.fulfill({ json: { connections: [
     { connectionId: LARGE, connectorType: 'postgres', displayName: 'Keystone (large)', status: 'active', agentId: 'a1', lastJobState: 'COMPLETED' },
     { connectionId: SMALL, connectorType: 'postgres', displayName: 'Keystone (small)', status: 'active', agentId: 'a2', lastJobState: 'COMPLETED' }] } }));
   await page.route('**/api/connections/*/er/overview*', (route) => {
-    const body = route.request().url().includes(LARGE) ? large : small; const possible = new URL(route.request().url()).searchParams.get('possible') === 'true';
+    const body = route.request().url().includes(LARGE) ? largeOverview : small; const possible = new URL(route.request().url()).searchParams.get('possible') === 'true';
     return route.fulfill({ json: { ...body, links: body.links.filter((link) => possible || !link.lowConfidence) } });
   });
   await page.route('**/api/connections/*/er/neighbourhood*', (route) => route.fulfill({ json: { focus: 'keystone.patients', depth: 1, hiddenTables: 0, relationships: [],
@@ -139,6 +139,26 @@ test('er_full_screen_opens_a_table_highlights_its_relationships_and_finds_tables
   await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog', { name: 'ER diagram' })).toHaveCount(0);
   await expect(page.getByRole('heading', { name: 'Entity relationships', exact: true })).toBeVisible();
+});
+
+test('er_full_screen_counts_tables_and_views_separately_and_hides_views_until_asked', async ({ page }) => {
+  // 7 Dec 2026: test_emr has a view over every table, which doubled the diagram. Views are hidden by default.
+  const name = (index: number) => `keystone.table_${String(index).padStart(3, '0')}`;
+  const withViews = {
+    tables: [...Array.from({ length: 45 }, (_, index) => ({ name: name(index), objectType: 'table' as const, columns: 4 })),
+      ...Array.from({ length: 5 }, (_, index) => ({ name: `semantic.view_${index}`, objectType: 'view' as const, columns: 4 }))],
+    links: [{ id: 't', fromTable: name(1), toTable: name(0), fromColumn: `${name(1)}.ref`, toColumn: `${name(0)}.id`, evidence: 'declared', confidence: null, lowConfidence: false, explanation: null },
+      ...Array.from({ length: 5 }, (_, index) => ({ id: `v${index}`, fromTable: `semantic.view_${index}`, toTable: name(index), fromColumn: `semantic.view_${index}.id`, toColumn: `${name(index)}.id`, evidence: 'inferred', confidence: 0.99, lowConfidence: false, explanation: 'Matching values' }))],
+  };
+  await open(page, LARGE, withViews as unknown as typeof large);
+  const dialog = page.getByRole('dialog', { name: 'ER diagram' });
+  await expect(dialog).toContainText('45 tables · 5 views (hidden) · 1 relationship');
+  await expect(page.locator('.er-full-table')).toHaveCount(45);
+  await page.getByLabel('Show views').check();
+  await expect(dialog).toContainText('45 tables · 5 views · 6 relationships');
+  await expect(page.locator('.er-full-table')).toHaveCount(50);
+  await page.getByLabel('Show views').uncheck();
+  await expect(page.locator('.er-full-table')).toHaveCount(45);
 });
 
 test('er_small_source_keeps_the_neighbourhood_view_with_the_full_screen_view_one_click_away', async ({ page }) => {
