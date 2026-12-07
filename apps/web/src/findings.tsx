@@ -3,7 +3,7 @@ import { Badge, Button, EmptyState, Table } from '@scaleinsyght/ui';
 import { CHOICE_DONE, NewObjectsChoices, newObjectsText, type NewObjectsChoice, type NewObjectsStatus } from './new-objects.js';
 
 export type Finding = { findingId: string; connectionId: string; sourceName: string; jobId: string; jobType: string; kind: string; subject: string; detail: Record<string, unknown>; foundAt: string; status: string; decidedAt: string | null };
-export type Findings = { findings: Finding[]; lastNight: { jobIds: string[]; scheduled: boolean; startedAt: string | null; connections: number; profiled: number; listed: number; checked?: number | null; changed?: number | null } };
+export type Findings = { findings: Finding[]; lastNight: { jobIds: string[]; scheduled: boolean; startedAt: string | null; finishedAt?: string | null; connections: number; profiled: number; listed: number; checked?: number | null; changed?: number | null } };
 
 const KIND: Record<string, { label: string; tone: 'primary' | 'good' | 'warn' | 'bad' | 'muted' }> = {
   schema_change: { label: 'Schema change', tone: 'bad' }, data_anomaly: { label: 'Data anomaly', tone: 'warn' }, new_tables: { label: 'New table', tone: 'primary' },
@@ -57,6 +57,14 @@ export function findingGroup(kind: string): 'Changes' | 'Suggestions' {
 }
 
 /** Approval matrix findings (prototype "Approval matrix"): last night's run, then findings by tab with Approve or Reject. */
+/** When the latest refresh ran, from its real start and finish ("at 7 Dec 2026, 12:15 PM", or "between … and 1:05 PM"). */
+export function refreshTime(startedAt: string, finishedAt: string | null): string {
+  const day = (value: string) => new Date(value).toLocaleDateString('en-US', { dateStyle: 'medium' });
+  const time = (value: string) => new Date(value).toLocaleTimeString('en-US', { timeStyle: 'short' });
+  if (!finishedAt || Math.abs(new Date(finishedAt).getTime() - new Date(startedAt).getTime()) < 60_000) return `at ${day(startedAt)}, ${time(startedAt)}`;
+  return `between ${day(startedAt)}, ${time(startedAt)} and ${day(finishedAt) === day(startedAt) ? '' : `${day(finishedAt)}, `}${time(finishedAt)}`;
+}
+
 export function FindingsPanel(props: { data: Findings; decide: (findingId: string, decision: 'approved' | 'rejected') => Promise<void>; decideNewObjects?: (findingId: string, choice: NewObjectsChoice) => Promise<void>; refreshNow?: () => Promise<void> }) {
   const [tab, setTab] = useState<'night' | 'earlier' | 'all'>('night');
   const [busy, setBusy] = useState('');
@@ -81,9 +89,9 @@ export function FindingsPanel(props: { data: Findings; decide: (findingId: strin
   };
   return <div className="findings">
     <article className="nightly-summary">
-      <div><h2>{props.data.lastNight.scheduled ? "Last night's run" : 'Latest refresh'}</h2>{props.data.lastNight.startedAt
-        ? <p>{count(props.data.lastNight.connections)} {props.data.lastNight.connections === 1 ? 'source' : 'sources'} refreshed at {new Date(props.data.lastNight.startedAt).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' })}: {props.data.lastNight.checked == null ? 'Comparison counts unavailable' : `${count(props.data.lastNight.checked)} objects checked, ${props.data.lastNight.changed == null ? 'change count unavailable' : `${count(props.data.lastNight.changed)} changed`}`}.</p>
-        : <p>No nightly refresh has run yet. Each source is refreshed once a day after it is added.</p>}</div>
+      <div><h2>{props.data.lastNight.scheduled ? 'Latest scheduled refresh' : 'Latest refresh'}</h2>{props.data.lastNight.startedAt
+        ? <p>{count(props.data.lastNight.connections)} {props.data.lastNight.connections === 1 ? 'source' : 'sources'} refreshed {refreshTime(props.data.lastNight.startedAt, props.data.lastNight.finishedAt ?? null)}: {props.data.lastNight.checked == null ? 'Comparison counts unavailable' : `${count(props.data.lastNight.checked)} objects checked, ${props.data.lastNight.changed == null ? 'change count unavailable' : `${count(props.data.lastNight.changed)} changed`}`}.</p>
+        : <p>No profile has finished yet. Each source is refreshed once a day after it is added.</p>}</div>
       <div className="nightly-stats">
         <Badge tone="warn">{count(open(changes))} Changes to review</Badge>
         <Badge tone="muted">{count(open(suggestions))} Suggestions</Badge>

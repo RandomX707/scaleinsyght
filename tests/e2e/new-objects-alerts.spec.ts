@@ -55,13 +55,19 @@ async function setUp(page: Page) {
   return { tenantId, connectionId, ids, answers, scope };
 }
 
-test('new_objects_alerts_show_on_the_connector_card_and_keep_answers_a_profiled_schema', async ({ page }) => {
-  const { ids, answers, scope } = await setUp(page);
+test('new_objects_alerts_show_compactly_on_the_connector_card_and_review_opens_the_profile_banner', async ({ page }) => {
+  const { connectionId, ids, answers, scope } = await setUp(page);
   await page.goto('/connectors');
+  // One line on the card (7 Dec 2026): the count and Review; the full alerts and their actions are on the Profile page.
+  const summary = page.locator('.new-objects-summary');
+  await expect(summary).toHaveText('2 new-object alerts · Review');
+  await expect(page.getByRole('region', { name: 'New objects found' })).toHaveCount(0);
+  await page.screenshot({ path: 'docs/acceptance/new-objects/connector-card.png', animations: 'disabled' });
+  await summary.getByRole('link', { name: 'Review' }).click();
+  await expect(page).toHaveURL(new RegExp(`/profile/${connectionId}$`));
   const banner = page.getByRole('region', { name: 'New objects found' });
   await expect(banner).toContainText(PROFILED);
   await expect(banner).toContainText(`${OUTSIDE} Recorded by name and type only until you choose.`);
-  await page.screenshot({ path: 'docs/acceptance/new-objects/connector-card.png', animations: 'disabled' });
   const profiled = banner.locator('.held-banner__item').filter({ hasText: PROFILED });
   for (const name of ['Keep', 'List only from now on', 'Exclude from now on']) await expect(profiled.getByRole('button', { name, exact: true })).toBeVisible();
   await profiled.getByRole('button', { name: 'Keep', exact: true }).click();
@@ -69,6 +75,8 @@ test('new_objects_alerts_show_on_the_connector_card_and_keep_answers_a_profiled_
   await expect(banner).toContainText(OUTSIDE);
   expect(answers).toEqual([{ findingId: ids.profiled, choice: 'keep' }]);
   expect(await scope()).toEqual(['profile:1']);
+  await page.goto('/connectors');
+  await expect(summary).toHaveText('1 new-object alert · Review');
 });
 
 test('new_objects_outside_scope_on_the_profile_page_add_to_scope_profiles_only_them', async ({ page }) => {
@@ -91,8 +99,9 @@ test('new_objects_outside_scope_on_the_profile_page_add_to_scope_profiles_only_t
 test('new_objects_alerts_in_the_approval_matrix_have_their_three_actions_and_are_never_approved_in_bulk', async ({ page }) => {
   const { ids, answers, scope } = await setUp(page);
   await page.goto('/approval-matrix');
-  // Found by "Run profile now", not by last night's run, so they are listed under Earlier and All.
-  await page.getByRole('tab', { name: 'All', exact: true }).click();
+  // Found by "Run profile now": the latest refresh includes every kind of profile, not only nightly runs (7 Dec 2026).
+  await expect(page.getByRole('heading', { name: 'Latest refresh' })).toBeVisible();
+  await expect(page.locator('.nightly-summary')).toContainText('1 source refreshed between Dec 5, 2026,');
   const profiled = page.getByRole('row').filter({ hasText: PROFILED });
   const outside = page.getByRole('row').filter({ hasText: OUTSIDE });
   await expect(profiled.getByText('New objects', { exact: true })).toBeVisible();
