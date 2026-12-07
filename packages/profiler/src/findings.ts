@@ -52,8 +52,9 @@ export async function recordFindings(pool: Pool, input: { tenantId: string; conn
     if (input.before.hadProfile) {
       for (const [name, table] of after.datasets) {
         const previous = input.before.datasets.get(name);
-        // Decision 88: a new table is reported once, by the new-objects alert for its schema (alertNewObjects), not also here.
-        if (!previous) { changed.add(name); continue; }
+        // Decision 88: a new table is reported once, by the new-objects alert for its schema (alertNewObjects), not also here,
+        // and is counted as new in the Latest refresh, not also as changed (7 Dec 2026).
+        if (!previous) continue;
         if (!input.scannedObjects.has(name)) continue; // unchanged objects are skipped by a nightly run
         const before = new Map(previous.columns.map((column) => [column.name, column.data_type]));
         const now = new Map(table.columns.map((column) => [column.name, column.data_type]));

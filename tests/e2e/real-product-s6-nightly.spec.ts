@@ -42,7 +42,9 @@ test('s6_refresh_from_the_approval_matrix_finds_source_changes_and_a_dismissal_i
   await expect(page.getByRole('heading', { name: 'Latest refresh' })).toBeVisible();
   await page.getByRole('button', { name: 'Run a refresh now' }).click();
   await expect(page.locator('.nightly-summary')).toContainText('1 source refreshed');
-  await expect(page.locator('.nightly-summary')).toContainText('4 objects checked, 4 changed');
+  // 7 Dec 2026: each listed object counted once; the new table counts as new, not also as changed. Changed: shop_orders
+  // (new column), the row-count change and the dropped table.
+  await expect(page.locator('.nightly-summary')).toContainText('3 objects listed, 3 profiled, 3 changed, 1 new');
   await expect(page.getByRole('tab',{name:'Changes 4',exact:true})).toHaveAttribute('aria-selected','true');
   await expect(page.getByText('4 Changes to review',{exact:true})).toBeVisible();
   await expect(page.getByText('0 Suggestions',{exact:true})).toBeVisible();
