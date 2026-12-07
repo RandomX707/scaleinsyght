@@ -19,12 +19,12 @@ Status values: **decided**, **open** (with the phase it is needed by), or **assu
 | 11 | What counts as lineage verification | decided | A run event naming the specific input and output marks that exact flow run_verified; reconciliation is recorded separately as reconciled | Yashaswi, 23 Nov 2026 |
 | 12 | Hub product interface order | decided | Data Studio and Semantics first; BI inventory stays read-only, while Data Lake and Weave remain disconnected | Yashaswi, 23 Nov 2026 |
 | 13 | Audit before copying INSYGHT code | decided | Security and licence review per module at the recorded commits | Yashaswi, 23 Nov 2026 |
-| 14 | Portfolio wording | open (before external use) | See design |
+| 14 | Portfolio wording | open (before external use) | See design | |
 | 15 | Numeric acceptance thresholds | decided | Provisional; replace with measured baselines after phase 1 | Yashaswi, 23 Nov 2026 |
 | 16 | What the ID agent stores | decided | Identifier fields, formats, SAME_AS matches and keyed fingerprints; never raw values | Yashaswi, 23 Nov 2026 |
 | 17 | Tracing individual ID values | decided | Build field paths during profiler mode; trace a specific value live only when a person explicitly asks | Yashaswi, 23 Nov 2026 |
 | 18 | Which IDs are tracked | decided | Detect all identifier fields; let a tenant mark important business IDs to trace first | Yashaswi, 23 Nov 2026 |
-| 19 | Pricing by connector type | open (before launch) | Count by type so either answer works |
+| 19 | Pricing by connector type | open (before launch) | Count by type so either answer works | |
 | 20 | Collating groups | decided | Profiler proposes, customer adjusts, one group per source | 18 Nov 2026 |
 | 21 | Single login, no personas | decided | No role switcher; personal agent has no role field | 18 Nov 2026 |
 | 22 | Answer feedback | decided | Thumbs up / thumbs down with correction | 18 Nov 2026 |
