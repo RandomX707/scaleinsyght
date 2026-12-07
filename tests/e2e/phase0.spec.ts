@@ -90,6 +90,24 @@ test('phase1_connector_add_offers_snowflake_with_key_pair_or_password',async({pa
  expect(refused).toEqual({status:400,body:{error:'snowflake_credentials_invalid'}});
 });
 
+test('connector_add_shows_the_grants_each_type_needs_with_its_metadata_only_grant',async({page})=>{
+ // K42: read grants, plus the metadata-only grant on types whose catalog hides objects the login cannot read.
+ await signIn(page,'phase1-profile@synthetic.example');
+ await page.getByRole('link',{name:/Connectors/}).click();
+ await page.locator('.page-heading').getByRole('button',{name:/Add connector/}).click();
+ await page.getByLabel('Source type').selectOption('snowflake');
+ await page.getByLabel('Database',{exact:true}).fill('HARBOR');await page.getByLabel('Role (optional)',{exact:true}).fill('READER_ROLE');await page.getByLabel('Warehouse',{exact:true}).fill('ANALYTICS_WH');
+ await page.getByText('Grants this login needs',{exact:true}).click();
+ await expect(page.getByLabel('Read access grants')).toContainText('GRANT USAGE ON WAREHOUSE ANALYTICS_WH TO ROLE READER_ROLE;');
+ await expect(page.getByLabel('Metadata-only grants')).toContainText('GRANT REFERENCES ON ALL TABLES IN DATABASE HARBOR TO ROLE READER_ROLE;');
+ await expect(page.getByRole('button',{name:'Copy metadata grant'})).toBeVisible();
+ await page.getByLabel('Source type').selectOption('postgres');
+ await page.getByText('Grants this login needs',{exact:true}).click();
+ await expect(page.getByLabel('Read access grants')).toContainText('GRANT SELECT ON ALL TABLES IN SCHEMA');
+ await expect(page.getByLabel('Metadata-only grants')).toHaveCount(0);
+ await expect(page.getByText('PostgreSQL lists every table and view from its system catalog',{exact:false})).toBeVisible();
+});
+
 test('phase1_connector_add_offers_databricks_with_a_token_or_oauth_client',async({page})=>{
  // Decision 73: the form only. No Databricks workspace is reached; a malformed credential is refused before it is stored.
  await signIn(page,'phase1-profile@synthetic.example');
