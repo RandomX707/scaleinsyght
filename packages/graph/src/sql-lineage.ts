@@ -27,6 +27,29 @@ export async function parseStatementLineage(input: { sql: string; dialect: Linea
   return await response.json() as StatementLineage;
 }
 
+/** The tables a statement reads, from a parse with no schema (7 Dec 2026). Same handling of the statement as
+ * parseStatementLineage, so lineage given only these tables is identical to lineage given every table. */
+export async function statementTables(input: { sql: string; dialect: LineageDialect; default_schema?: string },
+  url = process.env.SQLPARSE_URL ?? 'http://127.0.0.1:8011'): Promise<string[]> {
+  let response: Response;
+  try {
+    response = await fetch(new URL('/tables', url), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input), signal: AbortSignal.timeout(15_000) });
+  } catch { throw new SqlParserUnavailable(); }
+  if (response.status === 400) {
+    const detail = ((await response.json().catch(() => ({}))) as { detail?: unknown }).detail;
+    throw new Error(typeof detail === 'string' && /^[a-z_]+$/.test(detail) ? detail : 'sql_parse_failed');
+  }
+  if (!response.ok) throw new SqlParserUnavailable();
+  return ((await response.json()) as { reads: string[] }).reads;
+}
+
+/** Parses a statement's lineage sending only the tables it reads: a first parse with no schema names them. */
+export async function parseStatementLineageNamed(input: { sql: string; dialect: LineageDialect; tables: Record<string, Record<string, string>>; default_schema?: string }, url?: string): Promise<StatementLineage> {
+  const reads = await statementTables({ sql: input.sql, dialect: input.dialect, ...(input.default_schema === undefined ? {} : { default_schema: input.default_schema }) }, url);
+  const tables = Object.fromEntries(reads.filter((name) => Object.hasOwn(input.tables, name)).map((name) => [name, input.tables[name]!]));
+  return parseStatementLineage({ ...input, tables }, url);
+}
+
 type Assets = { dataset(name: string): string | undefined; field(name: string): string | undefined };
 
 /** Writes the data-flow edges one statement proves, with evidence on every edge, and records a gap for every read or

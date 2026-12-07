@@ -13,7 +13,7 @@ import { detectCopies } from './copies.js';
 import { inferProbableCopies } from './probable-copy.js';
 export { inferProbableCopies, flipProbableCopy, rejectProbableCopy, findProbableCopies, copyDirection, typeFamily, rowCountsAgree, columnsMatch, copyDifferences, copyExplanation, COLLECTOR as PROBABLE_COPY_COLLECTOR, type CopyTable, type CopyDirection } from './probable-copy.js';
 import { claimDiscovery, finishDiscovery, heartbeat, holdDiscovery, reportDiscovery, StaleDiscoveryJobError, type DiscoveryJob } from './discovery-jobs.js';
-import { relinkDbtWarehouseSources, parseStatementLineage, statementHash, writeStatementLineage, SqlParserUnavailable, type LineageDialect, type StatementLineage } from '@scaleinsyght/graph';
+import { relinkDbtWarehouseSources, parseStatementLineageNamed, statementHash, writeStatementLineage, SqlParserUnavailable, type LineageDialect, type StatementLineage } from '@scaleinsyght/graph';
 
 export interface ScopeRule {
   qualifiedName: string;
@@ -534,7 +534,7 @@ async function collectViewLineage(pool: Pool, input: { tenantId: string; connect
   for (const view of await input.connector.viewDefinitions()) {
     if (!datasets.has(view.qualifiedName)) continue; // out of scope or not profiled: never parsed (non-negotiable 11)
     if (!view.definition) { parsed.push({ target: view.qualifiedName, hash: '', failure: 'The view definition is hidden by the source (for example encrypted), so its lineage is unknown' }); continue; }
-    try { parsed.push({ target: view.qualifiedName, hash: statementHash(view.definition), lineage: await parseStatementLineage({ sql: view.definition, dialect, tables, default_schema: view.schema }) }); }
+    try { parsed.push({ target: view.qualifiedName, hash: statementHash(view.definition), lineage: await parseStatementLineageNamed({ sql: view.definition, dialect, tables, default_schema: view.schema }) }); }
     catch (error) {
       parsed.push({ target: view.qualifiedName, hash: statementHash(view.definition), failure: error instanceof SqlParserUnavailable
         ? 'The SQL parser was unavailable during profiling, so this view\'s lineage was not collected' : `The view SQL could not be parsed (${error instanceof Error ? error.message.replaceAll('_', ' ') : 'parse failed'})` });
