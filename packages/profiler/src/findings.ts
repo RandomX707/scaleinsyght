@@ -52,8 +52,9 @@ export async function recordFindings(pool: Pool, input: { tenantId: string; conn
     if (input.before.hadProfile) {
       for (const [name, table] of after.datasets) {
         const previous = input.before.datasets.get(name);
-        // Decision 88: a new table is reported once, by the new-objects alert for its schema (alertNewObjects), not also here.
-        if (!previous) { changed.add(name); continue; }
+        // Decision 88: a new table is reported once, by the new-objects alert for its schema (alertNewObjects), not also here,
+        // and is counted as new in the Latest refresh, not also as changed (7 Dec 2026).
+        if (!previous) continue;
         if (!input.scannedObjects.has(name)) continue; // unchanged objects are skipped by a nightly run
         const before = new Map(previous.columns.map((column) => [column.name, column.data_type]));
         const now = new Map(table.columns.map((column) => [column.name, column.data_type]));
@@ -104,10 +105,11 @@ export async function recordFindings(pool: Pool, input: { tenantId: string; conn
   });
 }
 
+export type RefreshSource = { sourceName: string; listed: number; profiled: number; inaccessible: number; changed: number | null; newObjects: number };
 export type FindingRow = { findingId: string; connectionId: string; sourceName: string; jobId: string; jobType: string; kind: string; subject: string; detail: Record<string, unknown>; foundAt: string; status: string; decidedAt: string | null };
 
 /** Findings for the Approval matrix with the latest nightly run's summary. */
-export async function listFindings(pool: Pool, tenantId: string): Promise<{ findings: FindingRow[]; lastNight: { jobIds: string[]; scheduled: boolean; startedAt: string | null; finishedAt: string | null; connections: number; profiled: number; listed: number; checked: number | null; changed: number | null } }> {
+export async function listFindings(pool: Pool, tenantId: string): Promise<{ findings: FindingRow[]; lastNight: { jobIds: string[]; scheduled: boolean; startedAt: string | null; finishedAt: string | null; connections: number; profiled: number; listed: number; checked: number | null; changed: number | null; sources: RefreshSource[] } }> {
   return withTenant(pool, tenantId, async (client) => {
     const rows = await client.query<{ finding_id: string; connection_id: string; source_name: string; job_id: string; job_type: string | null; kind: string; subject: string; detail: Record<string, unknown>; found_at: Date; status: string; decided_at: Date | null }>(
       `SELECT f.finding_id,f.connection_id,coalesce(nullif(c.display_name,''),c.connector_type) AS source_name,f.job_id,j.job_type,f.kind,f.subject,f.detail ||
@@ -126,10 +128,14 @@ export async function listFindings(pool: Pool, tenantId: string): Promise<{ find
     // The latest refresh: each connection's most recent finished profile of any kind (nightly, "Run profile now",
     // discovery), within a day of the newest one, so findings and alerts from a profile a person ran show there too
     // (decision 88 follow-up, 7 Dec 2026; it showed nightly runs only).
-    const nightly = await client.query<{ job_id: string; scheduled: boolean; created_at: Date; updated_at: Date; listed_count: number | null; profiled_count: number | null; checked_count: number | null; changed_count: number | null }>(
-      `WITH latest AS(SELECT DISTINCT ON (connection_id) job_id,scheduled,created_at,updated_at,listed_count,profiled_count,checked_count,changed_count FROM profiler.jobs
+    const nightly = await client.query<{ job_id: string; source_name: string; scheduled: boolean; created_at: Date; updated_at: Date; listed_count: number | null; profiled_count: number | null; inaccessible_count: number | null; checked_count: number | null; changed_count: number | null; new_objects: number }>(
+      `WITH latest AS(SELECT DISTINCT ON (connection_id) tenant_id,connection_id,job_id,scheduled,created_at,updated_at,listed_count,profiled_count,inaccessible_count,checked_count,changed_count FROM profiler.jobs
          WHERE tenant_id=$1 AND state IN ('COMPLETED','PARTIAL') ORDER BY connection_id,created_at DESC)
-       SELECT * FROM latest WHERE created_at>=(SELECT max(created_at) FROM latest)-interval '1 day' ORDER BY created_at`, [tenantId]);
+       -- Per source (7 Dec 2026): what it listed, profiled and could not read, and the new objects its alerts name.
+       SELECT l.*,coalesce(nullif(c.display_name,''),c.connector_type) AS source_name,
+         (SELECT coalesce(sum((f.detail->>'objects')::int),0)::int FROM profiler.findings f WHERE f.tenant_id=l.tenant_id AND f.job_id=l.job_id AND f.kind='new_objects') AS new_objects
+       FROM latest l JOIN registry.connections c ON c.tenant_id=l.tenant_id AND c.connection_id=l.connection_id
+       WHERE l.created_at>=(SELECT max(created_at) FROM latest)-interval '1 day' ORDER BY l.created_at`, [tenantId]);
     return {
       findings: rows.rows.map((row) => ({ findingId: row.finding_id, connectionId: row.connection_id, sourceName: row.source_name, jobId: row.job_id, jobType: row.job_type ?? 'profile', kind: row.kind, subject: row.subject, detail: row.detail,
         foundAt: row.found_at.toISOString(), status: row.status, decidedAt: row.decided_at?.toISOString() ?? null })),
@@ -137,7 +143,9 @@ export async function listFindings(pool: Pool, tenantId: string): Promise<{ find
         finishedAt: nightly.rows.length ? new Date(Math.max(...nightly.rows.map((row) => row.updated_at.getTime()))).toISOString() : null, connections: nightly.rows.length,
         checked: nightly.rows.length && nightly.rows.every(row=>row.checked_count!==null) ? nightly.rows.reduce((sum,row)=>sum+row.checked_count!,0) : null,
         changed: nightly.rows.length && nightly.rows.every(row=>row.changed_count!==null) ? nightly.rows.reduce((sum,row)=>sum+row.changed_count!,0) : null,
-        profiled: nightly.rows.reduce((total, row) => total + Number(row.profiled_count ?? 0), 0), listed: nightly.rows.reduce((total, row) => total + Number(row.listed_count ?? 0), 0) },
+        profiled: nightly.rows.reduce((total, row) => total + Number(row.profiled_count ?? 0), 0), listed: nightly.rows.reduce((total, row) => total + Number(row.listed_count ?? 0), 0),
+        sources: nightly.rows.map((row) => ({ sourceName: row.source_name, listed: Number(row.listed_count ?? 0), profiled: Number(row.profiled_count ?? 0), inaccessible: Number(row.inaccessible_count ?? 0),
+          changed: row.changed_count, newObjects: row.new_objects })) },
     };
   });
 }

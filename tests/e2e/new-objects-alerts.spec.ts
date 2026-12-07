@@ -79,6 +79,24 @@ test('new_objects_alerts_show_compactly_on_the_connector_card_and_review_opens_t
   await expect(summary).toHaveText('1 new-object alert · Review');
 });
 
+test('profile_banner_shows_every_open_alert_even_those_raised_after_the_app_loaded', async ({ page }) => {
+  // 4284, 7 Dec 2026: the banner used the connection list the app had loaded earlier, so alerts a profile raised later
+  // (three "not readable" ones) were missing until a full reload, while the Approval matrix showed them.
+  const { tenantId, connectionId } = await setUp(page);
+  await page.goto('/connectors');
+  await expect(page.locator('.new-objects-summary')).toHaveText('2 new-object alerts · Review');
+  await withTenant(pool, tenantId, async (db) => {
+    const job = (await db.query<{ job_id: string }>("SELECT job_id FROM profiler.jobs WHERE tenant_id=$1 AND connection_id=$2 LIMIT 1", [tenantId, connectionId])).rows[0]!.job_id;
+    await db.query(`INSERT INTO profiler.findings(tenant_id,connection_id,job_id,kind,subject,detail) VALUES($1,$2,$3,'new_objects','harbor_backup',$4::jsonb)`,
+      [tenantId, connectionId, job, JSON.stringify({ schema: 'harbor_backup', status: 'inaccessible', newSchema: true, objects: 2, tables: 2, views: 0, names: [{ name: 'harbor_backup.a', type: 'table' }, { name: 'harbor_backup.b', type: 'table' }] })]);
+  });
+  // Moving within the app (no reload) to the Profile page shows all three.
+  await page.locator('.new-objects-summary').getByRole('link', { name: 'Review' }).click();
+  const banner = page.getByRole('region', { name: 'New objects found' });
+  await expect(banner.locator('.held-banner__item')).toHaveCount(3);
+  await expect(banner).toContainText('New schema found in Keystone copy: harbor_backup, 2 tables, not readable by this login; grant access to profile it.');
+});
+
 test('new_objects_outside_scope_on_the_profile_page_add_to_scope_profiles_only_them', async ({ page }) => {
   const { tenantId, connectionId, ids, answers, scope } = await setUp(page);
   await page.goto(`/profile/${connectionId}`);

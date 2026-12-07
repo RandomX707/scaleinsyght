@@ -165,6 +165,26 @@ describe('decision 88: scope decides what is profiled; new objects are always al
     expect(await alerts(tenantId, connectionId)).toEqual([]);
   }, 240_000);
 
+  it('c2_an_alert_answered_while_a_profile_runs_is_not_raised_again_by_that_profile', async () => {
+    // 4284, 7 Dec 2026: OK was clicked 5 s after "Run profile now" started; the profile had read the known objects at its
+    // start and raised the same alert again.
+    const { tenantId, userId, connectionId } = await tenantWithConnection(true);
+    visible.clear(); visible.add(known);
+    await runProfile(appPool, { tenantId, connectionId, connector: connector(), jobType: 'discovery' });
+    visible.add(added);
+    await runProfile(appPool, { tenantId, connectionId, connector: connector(), jobType: 'profile' });
+    const first = await openNewObjects(appPool, tenantId, connectionId);
+    expect(first.map((item) => item.status).sort()).toEqual(['profiled', 'recorded']);
+    // The next profile reads its scope, then each alert is answered while it is discovering.
+    const answering = (): ReadOnlyConnector => { const inner = connector(); let answered = false;
+      return new Proxy(inner, { get: (target, key) => key === 'discover' ? async (input: Parameters<ReadOnlyConnector['discover']>[0]) => {
+        if (!answered) { answered = true; for (const item of first) await decideNewObjects(appPool, { tenantId, principalId: userId, findingId: item.findingId, choice: 'keep' }); }
+        return target.discover(input);
+      } : (() => { const value = Reflect.get(target, key, target) as unknown; return typeof value === 'function' ? value.bind(target) : value; })() }) as ReadOnlyConnector; };
+    await runProfile(appPool, { tenantId, connectionId, connector: answering(), jobType: 'profile' });
+    expect(await openNewObjects(appPool, tenantId, connectionId)).toEqual([]);
+  }, 240_000);
+
   it('c2_hold_new_objects_until_approved_holds_them_even_inside_scope', async () => {
     const { tenantId, userId, connectionId } = await tenantWithConnection(true);
     visible.clear(); visible.add(known);

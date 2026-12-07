@@ -3,7 +3,8 @@ import { Badge, Button, EmptyState, Table } from '@scaleinsyght/ui';
 import { CHOICE_DONE, NewObjectsChoices, newObjectsText, type NewObjectsChoice, type NewObjectsStatus } from './new-objects.js';
 
 export type Finding = { findingId: string; connectionId: string; sourceName: string; jobId: string; jobType: string; kind: string; subject: string; detail: Record<string, unknown>; foundAt: string; status: string; decidedAt: string | null };
-export type Findings = { findings: Finding[]; lastNight: { jobIds: string[]; scheduled: boolean; startedAt: string | null; finishedAt?: string | null; connections: number; profiled: number; listed: number; checked?: number | null; changed?: number | null } };
+export type RefreshSource = { sourceName: string; listed: number; profiled: number; inaccessible: number; changed: number | null; newObjects: number };
+export type Findings = { findings: Finding[]; lastNight: { jobIds: string[]; scheduled: boolean; startedAt: string | null; finishedAt?: string | null; connections: number; profiled: number; listed: number; checked?: number | null; changed?: number | null; sources?: RefreshSource[] } };
 
 const KIND: Record<string, { label: string; tone: 'primary' | 'good' | 'warn' | 'bad' | 'muted' }> = {
   schema_change: { label: 'Schema change', tone: 'bad' }, data_anomaly: { label: 'Data anomaly', tone: 'warn' }, new_tables: { label: 'New table', tone: 'primary' },
@@ -90,8 +91,9 @@ export function FindingsPanel(props: { data: Findings; decide: (findingId: strin
   return <div className="findings">
     <article className="nightly-summary">
       <div><h2>{props.data.lastNight.scheduled ? 'Latest scheduled refresh' : 'Latest refresh'}</h2>{props.data.lastNight.startedAt
-        ? <p>{count(props.data.lastNight.connections)} {props.data.lastNight.connections === 1 ? 'source' : 'sources'} refreshed {refreshTime(props.data.lastNight.startedAt, props.data.lastNight.finishedAt ?? null)}: {props.data.lastNight.checked == null ? 'Comparison counts unavailable' : `${count(props.data.lastNight.checked)} objects checked, ${props.data.lastNight.changed == null ? 'change count unavailable' : `${count(props.data.lastNight.changed)} changed`}`}.</p>
-        : <p>No profile has finished yet. Each source is refreshed once a day after it is added.</p>}</div>
+        ? <p>{count(props.data.lastNight.connections)} {props.data.lastNight.connections === 1 ? 'source' : 'sources'} refreshed {refreshTime(props.data.lastNight.startedAt, props.data.lastNight.finishedAt ?? null)}: {refreshTotals(props.data.lastNight)}.</p>
+        : <p>No profile has finished yet. Each source is refreshed once a day after it is added.</p>}
+      {props.data.lastNight.startedAt&&(props.data.lastNight.sources?.length??0)>1&&<ul className="refresh-sources">{props.data.lastNight.sources!.map(source=><li key={source.sourceName}><b>{source.sourceName}</b>: {sourceLine(source)}</li>)}</ul>}</div>
       <div className="nightly-stats">
         <Badge tone="warn">{count(open(changes))} Changes to review</Badge>
         <Badge tone="muted">{count(open(suggestions))} Suggestions</Badge>
@@ -118,4 +120,20 @@ export function FindingsPanel(props: { data: Findings; decide: (findingId: strin
         : <Badge key="s" tone={finding.status === 'approved' ? 'good' : 'muted'}>{finding.status === 'approved' ? (finding.kind === 'sensitive_column' ? 'Confirmed' : 'Approved') : (finding.kind === 'sensitive_column' ? 'Dismissed' : 'Rejected')}</Badge>])} />
       : <EmptyState title={`No ${group.toLowerCase()}${tab === 'night' ? ' in this refresh' : ''}`} description="Findings appear when a refresh finds a schema change, a large row-count change, a new table, a sensitive column, a probable relationship or an ID match." />}
   </div>;
+}
+
+/** The Latest refresh totals (7 Dec 2026): objects listed are split into profiled and not readable, so every listed
+ * object is counted once, and new objects (from the new-object alerts) are named beside changed ones. */
+function refreshTotals(night: Findings['lastNight']): string {
+  const sources = night.sources;
+  if (!sources?.length) return night.checked == null ? 'Comparison counts unavailable' : `${count(night.checked)} objects checked, ${night.changed == null ? 'change count unavailable' : `${count(night.changed)} changed`}`;
+  const sum = (key: 'listed' | 'profiled' | 'inaccessible' | 'newObjects') => sources.reduce((total, source) => total + source[key], 0);
+  const changed = sources.every((source) => source.changed !== null) ? sources.reduce((total, source) => total + source.changed!, 0) : null;
+  return summaryParts(sum('listed'), sum('profiled'), sum('inaccessible'), changed, sum('newObjects'));
+}
+function sourceLine(source: RefreshSource): string { return summaryParts(source.listed, source.profiled, source.inaccessible, source.changed, source.newObjects); }
+function summaryParts(listed: number, profiled: number, inaccessible: number, changed: number | null, added: number): string {
+  const listedOnly = Math.max(0, listed - profiled - inaccessible);
+  return [`${count(listed)} ${listed === 1 ? 'object' : 'objects'} listed`, `${count(profiled)} profiled`, listedOnly ? `${count(listedOnly)} not profiled by scope` : '', inaccessible ? `${count(inaccessible)} not readable` : '',
+    changed == null ? 'change count unavailable' : `${count(changed)} changed`, `${count(added)} new`].filter(Boolean).join(', ');
 }
