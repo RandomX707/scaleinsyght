@@ -96,3 +96,5 @@
 .lineage-bundle .faint { margin-left: auto; }
 @media (prefers-reduced-motion: reduce) { .lineage-map * { transition: none; } }
 .lineage-tile-neutral b { color: #64748B; }
+.refresh-sources { margin:6px 0 0; padding-left:18px; color:var(--muted); font-size:13px; }
+.refresh-sources b { color:var(--ink); font-weight:600; }
