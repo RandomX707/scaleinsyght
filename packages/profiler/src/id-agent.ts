@@ -54,8 +54,12 @@ export const ID_AGENT_FIELDS_SQL = `SELECT f.asset_id,f.qualified_name,d.qualifi
  * always the current set.
  */
 export async function replaceFieldFingerprints(client: PoolClient, tenantId: string, assetId: string, fieldName: string, fingerprints: Buffer[] | null, inSample: boolean[] | null): Promise<void> {
+  // When the set actually changed, the field says so: matching across connections is skipped when nothing it reads
+  // changed since the last match (7 Dec 2026).
+  const changed = () => client.query('UPDATE graph.id_fields SET fingerprints_changed_at=clock_timestamp() WHERE tenant_id=$1 AND asset_id=$2 AND field_name=$3', [tenantId, assetId, fieldName]);
   if (!fingerprints?.length) {
-    await client.query('DELETE FROM graph.id_fingerprints WHERE tenant_id=$1 AND asset_id=$2 AND field_name=$3', [tenantId, assetId, fieldName]);
+    const removed = await client.query('DELETE FROM graph.id_fingerprints WHERE tenant_id=$1 AND asset_id=$2 AND field_name=$3', [tenantId, assetId, fieldName]);
+    if (removed.rowCount) await changed();
     return;
   }
   await client.query('CREATE TEMPORARY TABLE IF NOT EXISTS id_fingerprints_current(fingerprint bytea NOT NULL, in_sample boolean NOT NULL, PRIMARY KEY (fingerprint, in_sample)) ON COMMIT DROP');
@@ -64,10 +68,11 @@ export async function replaceFieldFingerprints(client: PoolClient, tenantId: str
     await client.query('INSERT INTO pg_temp.id_fingerprints_current(fingerprint,in_sample) SELECT f,s FROM unnest($1::bytea[],$2::boolean[]) AS u(f,s) ON CONFLICT DO NOTHING',
       [fingerprints.slice(start, start + 5_000), inSample!.slice(start, start + 5_000)]);
   }
-  await client.query(`DELETE FROM graph.id_fingerprints g WHERE g.tenant_id=$1 AND g.asset_id=$2 AND g.field_name=$3
+  const deleted = await client.query(`DELETE FROM graph.id_fingerprints g WHERE g.tenant_id=$1 AND g.asset_id=$2 AND g.field_name=$3
       AND NOT (g.key_version=1 AND EXISTS (SELECT 1 FROM pg_temp.id_fingerprints_current c WHERE c.fingerprint=g.fingerprint AND c.in_sample=g.in_sample))`, [tenantId, assetId, fieldName]);
-  await client.query(`INSERT INTO graph.id_fingerprints(tenant_id,asset_id,field_name,fingerprint,in_sample,key_version)
+  const inserted = await client.query(`INSERT INTO graph.id_fingerprints(tenant_id,asset_id,field_name,fingerprint,in_sample,key_version)
       SELECT $1,$2,$3,c.fingerprint,c.in_sample,1 FROM pg_temp.id_fingerprints_current c ON CONFLICT DO NOTHING`, [tenantId, assetId, fieldName]);
+  if ((deleted.rowCount ?? 0) + (inserted.rowCount ?? 0) > 0) await changed();
 }
 
 export async function runIdAgent(pool: Pool, input: { tenantId: string; connectionId: string; connector: ReadOnlyConnector; masterKey?: Uint8Array; scope?:ConnectorScope;
@@ -195,6 +200,19 @@ export async function matchTenantIdentifiers(pool: Pool, tenantId: string): Prom
       `SELECT x.asset_id FROM graph.relationships r CROSS JOIN LATERAL (VALUES (r.from_asset_id),(r.to_asset_id)) x(asset_id)
        WHERE r.tenant_id=$1 AND r.relationship_type='REFERENCES' AND EXISTS(SELECT 1 FROM graph.assertions a WHERE a.tenant_id=r.tenant_id AND a.relationship_id=r.relationship_id
          AND a.valid_to IS NULL AND a.review_status NOT IN ('rejected','stale') AND (a.evidence_method='declared' OR a.confidence_score>=0.98))`, [tenantId])).rows.map((row) => row.asset_id));
+    // Skipped when nothing it reads changed since the last full match (approved 7 Dec 2026): the identifier fields of
+    // active connections (with when each field's fingerprints last changed), the keyed fields, and the rules below.
+    // The same inputs always give the same matches (K21), so the stored result stands.
+    const signature = (await client.query<{ s: string }>(
+      `SELECT md5(concat_ws('#',$2::text,$3::text,(SELECT coalesce(string_agg(concat_ws('|',i.asset_id,a.source_id,a.qualified_name,i.entity_hint,i.format_pattern,i.sampled,i.unbroken_run,i.fingerprints_changed_at),',' ORDER BY i.asset_id),'')
+         FROM graph.id_fields i JOIN graph.assets a ON a.tenant_id=i.tenant_id AND a.asset_id=i.asset_id AND a.active
+         JOIN registry.connections c ON c.tenant_id=a.tenant_id AND c.connection_id=a.source_id AND c.status='active' WHERE i.tenant_id=$1 AND i.active))) AS s`,
+      [tenantId, `${COLLECTOR}|${MIN_SHARED}|${MIN_CONTAINMENT}|${ID_SAMPLE_MODULUS}`, [...keyed].sort().join(',')])).rows[0]!.s;
+    const previous = (await client.query<{ signature: string; matches: number }>('SELECT signature,matches FROM graph.id_match_state WHERE tenant_id=$1', [tenantId])).rows[0];
+    if (previous?.signature === signature) {
+      await recordAgentRun(client, { tenantId, agentId: await tenantAgent(client, tenantId, 'id'), payload: { action: 'match_skipped', fields: fields.length, matches: previous.matches } });
+      return { matches: previous.matches };
+    }
     const byAsset = new Map(fields.map((field) => [field.asset_id, field]));
     const bare = (name: string) => name.slice(name.lastIndexOf('.') + 1);
     const runsNeedMore = (here: string, there: string) => {
@@ -284,6 +302,8 @@ export async function matchTenantIdentifiers(pool: Pool, tenantId: string): Prom
        WHERE a.tenant_id=$1 AND r.tenant_id=a.tenant_id AND r.relationship_id=a.relationship_id AND r.relationship_type='SAME_AS' AND a.collector_version=$2 AND a.valid_to IS NULL
          AND NOT (r.relationship_id=ANY($3::uuid[]))`, [tenantId, COLLECTOR, [...kept]]);
     await recordAgentRun(client, { tenantId, agentId: await tenantAgent(client, tenantId, 'id'), payload: { action: 'match', fields: fields.length, matches: pairs.size } });
+    await client.query(`INSERT INTO graph.id_match_state(tenant_id,signature,matches) VALUES($1,$2,$3)
+      ON CONFLICT (tenant_id) DO UPDATE SET signature=EXCLUDED.signature,matches=EXCLUDED.matches,matched_at=clock_timestamp()`, [tenantId, signature, pairs.size]);
     return { matches: pairs.size };
   });
 }

@@ -119,6 +119,37 @@ describe('contract 6 deterministic SAME_AS matching (K21)', () => {
     expect(await assertions()).toEqual(before);
   }, 180_000);
 
+  it('c6_matching_is_skipped_when_nothing_it_reads_changed_and_gives_the_same_matches', async () => {
+    // Approved 7 Dec 2026: on 4284 each nightly after test_emr ran a ~4 minute match with the same result. Matching is
+    // skipped when the identifier fields, their fingerprints and the keyed fields are unchanged since the last match.
+    const { tenantId, list } = await profileAll('forward');
+    const actions = async () => withTenant(migratePool, tenantId, async (db) => (await db.query<{ action: string }>(
+      "SELECT safe_payload->>'action' AS action FROM registry.events WHERE tenant_id=$1 AND event_type='agent_run' AND safe_payload->>'action' LIKE 'match%' ORDER BY created_at", [tenantId])).rows.map((row) => row.action));
+    const assertions = async () => withTenant(migratePool, tenantId, async (db) => (await db.query<{ assertion_id: string }>(
+      "SELECT a.assertion_id FROM graph.assertions a JOIN graph.relationships r USING(tenant_id,relationship_id) WHERE a.tenant_id=$1 AND r.relationship_type='SAME_AS' AND a.valid_to IS NULL ORDER BY 1", [tenantId])).rows.map((row) => row.assertion_id));
+    const before = await actions(); const kept = await assertions();
+    expect(before.at(-1)).toBe('match');
+    // Nothing changed: skipped, with the same result.
+    expect(await whenProfilesFinished(appPool, tenantId)).toEqual({ matches: list.length });
+    expect((await actions()).slice(before.length)).toEqual(['match_skipped']);
+    expect(await sameAsList(tenantId)).toEqual(list);
+    // A full match on the same inputs (no stored signature) gives exactly what the skip kept.
+    await withTenant(migratePool, tenantId, (db) => db.query('DELETE FROM graph.id_match_state WHERE tenant_id=$1', [tenantId]));
+    expect(await whenProfilesFinished(appPool, tenantId)).toEqual({ matches: list.length });
+    expect((await actions()).at(-1)).toBe('match');
+    expect(await sameAsList(tenantId)).toEqual(list);
+    expect(await assertions()).toEqual(kept);
+    // New values in a source: its next profile changes that field's fingerprints, so the next match runs in full.
+    const [, b] = systems as [string, string];
+    await migratePool.query(`INSERT INTO ${b}.encounters SELECT 'E' || lpad(n::text, 5, '0') FROM generate_series(501, 520) n; ANALYZE ${b}.encounters;`);
+    const connection = (await withTenant(migratePool, tenantId, (db) => db.query<{ connection_id: string }>(
+      "SELECT c.connection_id FROM registry.connections c WHERE c.tenant_id=$1 AND c.status='active' AND EXISTS (SELECT 1 FROM graph.assets a WHERE a.tenant_id=c.tenant_id AND a.source_id=c.connection_id AND a.qualified_name LIKE $2)",
+      [tenantId, `${b}.%`]))).rows[0]!.connection_id;
+    const count = (await actions()).length;
+    await runProfile(appPool, { tenantId, connectionId: connection, connector: only(b), jobType: 'profile' });
+    expect((await actions()).slice(count)).toEqual(['match']);
+  }, 180_000);
+
   it('c6_matching_waits_while_another_profile_of_the_tenant_is_open', async () => {
     const { tenantId } = await profileAll('forward');
     const connection = (await withTenant(migratePool, tenantId, (db) => db.query<{ connection_id: string }>("SELECT connection_id FROM registry.connections WHERE tenant_id=$1 AND status='active' LIMIT 1", [tenantId]))).rows[0]!.connection_id;
