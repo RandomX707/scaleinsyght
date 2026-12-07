@@ -98,10 +98,12 @@ export function failureCopy(job: ProfileJob): string {
  * (decision 73) says so with its reason. "Run profile now" is always offered: with a job already open, the API returns
  * that job instead of queuing another.
  */
-export function profileStatus(last: { state: string | null; at?: string | null; failure?: string | null; failed?: number | null; limited?: number | null; completedAt?: string | null }) {
+export function profileStatus(last: { state: string | null; at?: string | null; failure?: string | null; failed?: number | null; limited?: number | null; completedAt?: string | null; nightlySkippedAt?: string | null }) {
   const format = (at: string | null | undefined) => (at ? new Date(at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '');
   const when = format(last.at);
   const completed = last.completedAt ? `Last completed profile: ${format(last.completedAt)}` : 'No completed profile yet';
+  // Decision 87: a night skipped because the window closed is shown until a profile runs again.
+  if (last.nightlySkippedAt && last.state !== 'QUEUED' && last.state !== 'RUNNING') return { badge: 'Nightly skipped', tone: 'warn' as const, line: `Nightly skipped: worker was not running during the night window. ${completed}`, canRun: true };
   switch (last.state) {
     case 'QUEUED': return { badge: 'Profile queued', tone: 'warn' as const, line: `Profile waiting to start. ${completed}`, canRun: true };
     case 'RUNNING': return { badge: 'Profiling', tone: 'warn' as const, line: `Profile running now. ${completed}`, canRun: true };

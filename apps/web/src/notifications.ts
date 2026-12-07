@@ -43,7 +43,7 @@ export function whenLabel(iso: string | null | undefined, now = new Date()): str
 }
 
 type NewObjectsSummary = { schema: string; status?: NewObjectsStatus; newSchema: boolean; objects: number; tables: number; views: number; functions?: number; procedures?: number };
-const KIND: Record<string, string> = { nightly: 'Nightly refresh', discovery: 'Profiling finished', report_impact: 'Report affected', new_objects: 'New objects found' };
+const KIND: Record<string, string> = { nightly: 'Nightly refresh', discovery: 'Profiling finished', report_impact: 'Report affected', new_objects: 'New objects found', nightly_skipped: 'Nightly skipped' };
 
 function add(a: Counts, b: Counts | undefined): Counts {
   return Object.fromEntries((Object.keys(ZERO) as Array<keyof Counts>).map((key) => [key, a[key] + (b?.[key] ?? 0)])) as Counts;
@@ -66,10 +66,12 @@ export function groupNotifications(items: NotificationItem[], now = new Date()):
     const profiled = Number(latest.summary.profiled ?? 0);
     const what = first.type === 'discovery' ? `profiling finished, ${count(profiled, 'table or view', 'tables and views')} profiled`
       : first.type === 'report_impact' ? 'a connected report may be affected by a change'
+      // Decision 87: the same words as on the connector card.
+      : first.type === 'nightly_skipped' ? 'Nightly skipped: worker was not running during the night window'
       : parts.length ? parts.join(', ') : 'changes found';
     const runs = members.length;
     const detail = [KIND[first.type] ?? 'Update', runs > 1 ? `${n(runs)} ${first.type === 'nightly' ? 'runs' : 'times'}` : ''].filter(Boolean).join(' · ');
-    const href = (first.type === 'discovery' || first.type === 'new_objects') && first.connectionId ? `/profile/${first.connectionId}` : first.type === 'report_impact' ? '/bi-reports' : '/approval-matrix';
+    const href = (first.type === 'discovery' || first.type === 'new_objects' || first.type === 'nightly_skipped') && first.connectionId ? `/profile/${first.connectionId}` : first.type === 'report_impact' ? '/bi-reports' : '/approval-matrix';
     // Decision 88: new-object alerts in the same words as on the card, the Profile page and the Approval matrix.
     const found = first.type === 'new_objects' && Array.isArray(latest.summary.schemas) ? (latest.summary.schemas as NewObjectsSummary[]) : [];
     const line = found.length ? found.map((item) => newObjectsText(source, { ...item, status: item.status ?? 'outside', foundAt: latest.createdAt ?? new Date().toISOString() })).join(' ') : `${source}: ${what}`;
