@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Manual runs: on 8 Dec 2026 GitHub created no push run for merge commit 4208c8c (#165); the ship scripts start one
+  # run this way when a merge commit's push run has not appeared within their limit.
+  workflow_dispatch:
 jobs:
   verify:
     runs-on: ubuntu-latest
