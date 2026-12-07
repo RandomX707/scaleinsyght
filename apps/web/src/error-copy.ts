@@ -51,6 +51,10 @@ const COPY: Record<string, string> = {
   connector_type_unsupported: 'This connector type is not supported.',
   artifact_store_unavailable: 'File storage is not available right now. Try again later.',
   tenant_admin_required: 'Only an administrator can do this.',
+  connection_identity_fixed: 'The host, port, account and database can’t be changed here. Add a new connection instead.',
+  connection_has_no_credentials: 'This connection has no stored credentials to change.',
+  invalid_credential_change: 'Enter the new credentials to save.',
+  invalid_connection_name: 'Enter a name of up to 120 characters.',
   second_member_required: 'A different member must approve this.',
   analytic_request_in_progress: 'This question is still being answered.',
 };

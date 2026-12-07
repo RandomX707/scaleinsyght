@@ -66,6 +66,7 @@ const pairs: Pair[] = [
   { out: 'er-full-large-open', app: 'docs/acceptance/er-full/large-table-open.png', prototype: 'docs/ui/screens/er-explorer.png' },
   { out: 'new-objects-connector-card', app: 'docs/acceptance/new-objects/connector-card.png', prototype: 'docs/ui/screens/connectors.png' },
   { out: 'new-objects-profile-banner', app: 'docs/acceptance/new-objects/profile-banner.png', prototype: 'docs/ui/screens/profile.png' },
+  { out: 'manage-connection-panel', app: 'docs/acceptance/manage/panel.png', prototype: 'docs/ui/screens/connectors.png' },
   { out: 'new-objects-approval-matrix', app: 'docs/acceptance/new-objects/approval-matrix.png', prototype: 'docs/ui/screens/approval-matrix.png' },
   { out: 'er-full-small', app: 'docs/acceptance/er-full/small-fitted.png', prototype: 'docs/ui/screens/er-explorer.png' },
   { out: 'bi-reports-logos', app: 'docs/acceptance/connector-icons/bi-reports.png', prototype: 'docs/ui/screens/bi-reports.png' },

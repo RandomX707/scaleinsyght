@@ -110,7 +110,9 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
     return withTenant(options.pool,tenantId,async(client)=>{const id=(await client.query<{connection_id:string}>("INSERT INTO registry.connections(tenant_id,connector_type,status,display_name) VALUES($1,$2,'draft',$3) RETURNING connection_id",[tenantId,connectorType,displayName])).rows[0]!.connection_id;
       await client.query('INSERT INTO registry.connection_secrets(tenant_id,connection_id,secret_version,ciphertext,nonce,auth_tag) VALUES($1,$2,1,$3,$4,$5)',[tenantId,id,Buffer.from(encrypted.ciphertext,'base64'),Buffer.from(encrypted.nonce,'base64'),Buffer.from(encrypted.authTag,'base64')]);return id;});
   };
-  const connectorForConnection=async(tenantId:string,connectionId:string):Promise<ReadOnlyConnector>=>{
+  /** A connection's connector. `candidate` (decision 89: Manage, replacing a credential) is a credential not yet saved:
+   *  the connector is built from it instead of the stored one, never cached, and the caller closes it. */
+  const connectorForConnection=async(tenantId:string,connectionId:string,candidate?:Record<string,unknown>):Promise<ReadOnlyConnector>=>{
     const saved=await withTenant(options.pool,tenantId,async(client)=>client.query<{connector_type:string;source_ref:string|null;display_name:string;profile_query_timeout_ms:number|null;connect_timeout_ms:number|null;ciphertext:Buffer|null;nonce:Buffer|null;auth_tag:Buffer|null}>(
       `SELECT c.connector_type,c.source_ref,c.display_name,c.profile_query_timeout_ms,c.connect_timeout_ms,s.ciphertext,s.nonce,s.auth_tag
        FROM registry.connections c LEFT JOIN LATERAL (SELECT ciphertext,nonce,auth_tag FROM registry.connection_secrets
@@ -122,7 +124,7 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
     const statementTimeoutMs=connectionQueryTimeout('profile',row.profile_query_timeout_ms);
     const cacheKey=JSON.stringify([tenantId,connectionId]);
     const cached=postgresConnectors.get(cacheKey);
-    if(cached?.timeout===statementTimeoutMs&&cached.connectTimeout===connectTimeoutMs)return cached.connector;
+    if(!candidate&&cached?.timeout===statementTimeoutMs&&cached.connectTimeout===connectTimeoutMs)return cached.connector;
     if(row.connector_type==='excel'){
       if(!options.artifactStore)throw new Error('artifact_store_unavailable');
       const latest=await withTenant(options.pool,tenantId,client=>client.query<{artifact_id:string}>('SELECT artifact_id FROM artifacts.workbooks WHERE tenant_id=$1 AND connection_id=$2 ORDER BY created_at DESC LIMIT 1',[tenantId,connectionId]));
@@ -130,21 +132,23 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
       return createExcelConnector({connectTimeoutMs,statementTimeoutMs,id:connectionId,name:row.display_name||'Workbook',workbook:await readWorkbook(options.pool,options.artifactStore,{tenantId,connectionId,artifactId})});
     }
     if(!['postgres','sql_server','snowflake','databricks'].includes(row.connector_type)||!row.ciphertext||!row.nonce||!row.auth_tag)throw new Error('source_connection_requires_credentials');
+    // Decrypted only here, immediately before use; a candidate credential is used as given.
+    const secretOf=<T extends Record<string,unknown>>():T=>candidate?candidate as T:decryptConnectionSecret<T>({version:1,ciphertext:row.ciphertext!.toString('base64'),nonce:row.nonce!.toString('base64'),authTag:row.auth_tag!.toString('base64')});
     if(row.connector_type==='databricks'){
       // Decision 73: decrypted only here, immediately before use.
-      const connector=createDatabricksConnector({...decryptConnectionSecret<DatabricksCredential>({version:1,ciphertext:row.ciphertext.toString('base64'),nonce:row.nonce.toString('base64'),authTag:row.auth_tag.toString('base64')}),connectTimeoutMs,statementTimeoutMs,id:connectionId,name:row.display_name||'Databricks source',maxRows:1_000});postgresConnectors.set(cacheKey,{connector,timeout:statementTimeoutMs,connectTimeout:connectTimeoutMs});void cached?.connector.close?.().catch(()=>undefined);return connector;
+      const connector=createDatabricksConnector({...secretOf<DatabricksCredential>(),connectTimeoutMs,statementTimeoutMs,id:connectionId,name:row.display_name||'Databricks source',maxRows:1_000});if(!candidate)postgresConnectors.set(cacheKey,{connector,timeout:statementTimeoutMs,connectTimeout:connectTimeoutMs});if(!candidate)void cached?.connector.close?.().catch(()=>undefined);return connector;
     }
     if(row.connector_type==='snowflake'){
       // Decision 73: decrypted only here, immediately before use.
-      const connector=createSnowflakeConnector({...decryptConnectionSecret<SnowflakeCredential>({version:1,ciphertext:row.ciphertext.toString('base64'),nonce:row.nonce.toString('base64'),authTag:row.auth_tag.toString('base64')}),connectTimeoutMs,statementTimeoutMs,id:connectionId,name:row.display_name||'Snowflake source',maxRows:1_000});postgresConnectors.set(cacheKey,{connector,timeout:statementTimeoutMs,connectTimeout:connectTimeoutMs});void cached?.connector.close?.().catch(()=>undefined);return connector;
+      const connector=createSnowflakeConnector({...secretOf<SnowflakeCredential>(),connectTimeoutMs,statementTimeoutMs,id:connectionId,name:row.display_name||'Snowflake source',maxRows:1_000});if(!candidate)postgresConnectors.set(cacheKey,{connector,timeout:statementTimeoutMs,connectTimeout:connectTimeoutMs});if(!candidate)void cached?.connector.close?.().catch(()=>undefined);return connector;
     }
     if(row.connector_type==='sql_server'){
-      const secret=decryptConnectionSecret<{host:string;port:number;database:string;username:string;password:string;trustServerCertificate:boolean}>({version:1,ciphertext:row.ciphertext.toString('base64'),nonce:row.nonce.toString('base64'),authTag:row.auth_tag.toString('base64')});
-      const connector=createSqlServerConnector({connectTimeoutMs,statementTimeoutMs,server:secret.host,port:secret.port,database:secret.database,username:secret.username,password:secret.password,encrypt:true,trustServerCertificate:secret.trustServerCertificate,id:connectionId,name:row.display_name||'SQL Server source',maxRows:1_000});postgresConnectors.set(cacheKey,{connector,timeout:statementTimeoutMs,connectTimeout:connectTimeoutMs});void cached?.connector.close?.().catch(()=>undefined);return connector;
+      const secret=secretOf<{host:string;port:number;database:string;username:string;password:string;trustServerCertificate:boolean}>();
+      const connector=createSqlServerConnector({connectTimeoutMs,statementTimeoutMs,server:secret.host,port:secret.port,database:secret.database,username:secret.username,password:secret.password,encrypt:true,trustServerCertificate:secret.trustServerCertificate,id:connectionId,name:row.display_name||'SQL Server source',maxRows:1_000});if(!candidate)postgresConnectors.set(cacheKey,{connector,timeout:statementTimeoutMs,connectTimeout:connectTimeoutMs});if(!candidate)void cached?.connector.close?.().catch(()=>undefined);return connector;
     }
-    const secret=decryptConnectionSecret<{host:string;port:number;database:string;username:string;password:string;sslMode:'disable'|'require'|'verify-full'}>({version:1,ciphertext:row.ciphertext.toString('base64'),nonce:row.nonce.toString('base64'),authTag:row.auth_tag.toString('base64')});
+    const secret=secretOf<{host:string;port:number;database:string;username:string;password:string;sslMode:'disable'|'require'|'verify-full'}>();
     const url=new URL('postgresql://placeholder');url.hostname=secret.host;url.port=String(secret.port);url.username=secret.username;url.password=secret.password;url.pathname=`/${secret.database}`;url.searchParams.set('sslmode',secret.sslMode);
-    const connector=createPostgresConnector({connectTimeoutMs,statementTimeoutMs,connectionString:url.toString(),id:connectionId,name:row.display_name||'PostgreSQL source',maxRows:1_000});postgresConnectors.set(cacheKey,{connector,timeout:statementTimeoutMs,connectTimeout:connectTimeoutMs});void cached?.connector.close?.().catch(()=>undefined);return connector;
+    const connector=createPostgresConnector({connectTimeoutMs,statementTimeoutMs,connectionString:url.toString(),id:connectionId,name:row.display_name||'PostgreSQL source',maxRows:1_000});if(!candidate)postgresConnectors.set(cacheKey,{connector,timeout:statementTimeoutMs,connectTimeout:connectTimeoutMs});if(!candidate)void cached?.connector.close?.().catch(()=>undefined);return connector;
   };
   const availableConnectorSources=()=> (options.testSources??[]).filter(source=>['postgres','sql_server','snowflake','databricks','excel','lake','crm'].includes(source.type));
   app.get('/api/gateways',async(request,reply)=>{
@@ -1393,6 +1397,95 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
       :encryptConnectionSecret({host:input!.host!,port:input!.port!,database:input!.database!,username:input!.username!,password:input!.password!,sslMode:input!.sslMode??'require'});
     const draft={id:await saveDraft(current.tenantId,connectorType,displayName,encrypted,request.body?.draftConnectionId)};
     return reply.code(201).send({connectionId:draft.id,status:'draft',connectorType,sourceName:displayName});
+  });
+  // Decision 89: the Manage panel. Viewing needs a session; every change needs the tenant admin right and is audited.
+  const tenantAdmin=async(tenantId:string,userId:string)=>Boolean((await withTenant(options.pool,tenantId,client=>client.query("SELECT 1 FROM core.entitlements WHERE tenant_id=$1 AND principal_id=$2 AND capability_id='tenant.admin' AND allowed AND resource_id IS NULL LIMIT 1",[tenantId,userId]))).rowCount);
+  /** What may change in Manage: the password, key, user and role. Anything that names the source (host, port, account,
+   *  warehouse, database, catalog) would make it a different source carrying the old history. */
+  const CREDENTIAL_FIELDS:Record<string,string[]>={postgres:['username','password'],sql_server:['username','password'],
+    snowflake:['username','role','authMethod','password','privateKey','passphrase'],databricks:['authMethod','token','clientId','clientSecret']};
+  const IDENTITY_FIELDS:Record<string,string[]>={postgres:['host','port','database','username','sslMode'],sql_server:['host','port','database','username'],
+    snowflake:['account','warehouse','database','role','username','authMethod'],databricks:['host','httpPath','catalog','authMethod','clientId']};
+  const storedSecret=async(tenantId:string,connectionId:string)=>{
+    const row=(await withTenant(options.pool,tenantId,client=>client.query<{connector_type:string;status:string;display_name:string;source_ref:string|null;ciphertext:Buffer|null;nonce:Buffer|null;auth_tag:Buffer|null}>(
+      `SELECT c.connector_type,c.status,c.display_name,c.source_ref,s.ciphertext,s.nonce,s.auth_tag FROM registry.connections c
+       LEFT JOIN LATERAL (SELECT ciphertext,nonce,auth_tag FROM registry.connection_secrets WHERE tenant_id=c.tenant_id AND connection_id=c.connection_id ORDER BY secret_version DESC LIMIT 1) s ON true
+       WHERE c.tenant_id=$1 AND c.connection_id=$2`,[tenantId,connectionId]))).rows[0];
+    if(!row)return null;
+    const secret=row.ciphertext&&row.nonce&&row.auth_tag&&CREDENTIAL_FIELDS[row.connector_type]&&!row.source_ref
+      ?decryptConnectionSecret<Record<string,unknown>>({version:1,ciphertext:row.ciphertext.toString('base64'),nonce:row.nonce.toString('base64'),authTag:row.auth_tag.toString('base64')}):null;
+    return {...row,secret};
+  };
+  app.get<{Params:{connectionId:string}}>('/api/connections/:connectionId/manage',async(request,reply)=>{
+    const current=await authenticatedSession(request);if(!current)return reply.code(401).send({error:'unauthorized'});
+    if(!/^[0-9a-f-]{36}$/i.test(request.params.connectionId))return reply.code(404).send({error:'connection_not_found'});
+    const found=await storedSecret(current.tenantId,request.params.connectionId);if(!found||found.status!=='active')return reply.code(404).send({error:'connection_not_found'});
+    // The source's identity without any secret: names only, so a person can see what this connection points at.
+    const identity=found.secret?Object.fromEntries((IDENTITY_FIELDS[found.connector_type]??[]).filter(key=>found.secret![key]!==undefined&&found.secret![key]!==null&&found.secret![key]!=='').map(key=>[key,found.secret![key]])):null;
+    const scope=await withTenant(options.pool,current.tenantId,async client=>{
+      const counts=(await client.query<{profiled:number;list_only:number;excluded:number;inaccessible:number}>(
+        `SELECT count(*) FILTER (WHERE scope_mode='profile' AND state<>'INACCESSIBLE')::int AS profiled,count(*) FILTER (WHERE scope_mode='list_only')::int AS list_only,
+           count(*) FILTER (WHERE scope_mode='exclude')::int AS excluded,count(*) FILTER (WHERE state='INACCESSIBLE')::int AS inaccessible
+         FROM profiler.job_objects WHERE tenant_id=$1 AND job_id=(SELECT job_id FROM profiler.jobs WHERE tenant_id=$1 AND connection_id=$2 AND state IN ('COMPLETED','PARTIAL') AND phase IS NOT NULL ORDER BY created_at DESC LIMIT 1)`,
+        [current.tenantId,request.params.connectionId])).rows[0];
+      const policy=(await client.query<{policy:{newObjects?:string}}>('SELECT policy FROM registry.connection_controls WHERE tenant_id=$1 AND connection_id=$2',[current.tenantId,request.params.connectionId])).rows[0]?.policy;
+      return {profiled:counts?.profiled??0,listOnly:counts?.list_only??0,excluded:counts?.excluded??0,inaccessible:counts?.inaccessible??0,holdNewObjects:(policy?.newObjects??'rules')!=='rules'};
+    });
+    return reply.send({connectionId:request.params.connectionId,displayName:found.display_name,connectorType:found.connector_type,identity,
+      credentialFields:found.secret?CREDENTIAL_FIELDS[found.connector_type]:[],admin:await tenantAdmin(current.tenantId,current.userId),scope});
+  });
+  app.patch<{Params:{connectionId:string};Body:{displayName?:string}}>('/api/connections/:connectionId',async(request,reply)=>{
+    const current=await authenticatedSession(request);if(!current)return reply.code(401).send({error:'unauthorized'});
+    if(!/^[0-9a-f-]{36}$/i.test(request.params.connectionId))return reply.code(404).send({error:'connection_not_found'});
+    const name=typeof request.body?.displayName==='string'?request.body.displayName.trim():'';
+    if(!name||name.length>120)return reply.code(400).send({error:'invalid_connection_name'});
+    if(!await tenantAdmin(current.tenantId,current.userId))return reply.code(403).send({error:'tenant_admin_required'});
+    const renamed=await withTenant(options.pool,current.tenantId,async client=>{
+      const updated=await client.query("UPDATE registry.connections SET display_name=$3 WHERE tenant_id=$1 AND connection_id=$2 AND status='active' RETURNING connection_id",[current.tenantId,request.params.connectionId,name]);
+      if(!updated.rowCount)return false;
+      await client.query("INSERT INTO core.activity_events(tenant_id,event_type,principal_id,connector_id) VALUES($1,'connection_renamed',$2,$3)",[current.tenantId,current.userId,request.params.connectionId]);
+      return true;
+    });
+    return renamed?reply.send({connectionId:request.params.connectionId,displayName:name}):reply.code(404).send({error:'connection_not_found'});
+  });
+  app.post<{Params:{connectionId:string};Body:{change?:Record<string,unknown>;connectAnyway?:boolean}}>('/api/connections/:connectionId/credentials',async(request,reply)=>{
+    const current=await authenticatedSession(request);if(!current)return reply.code(401).send({error:'unauthorized'});
+    if(!/^[0-9a-f-]{36}$/i.test(request.params.connectionId))return reply.code(404).send({error:'connection_not_found'});
+    if(!await tenantAdmin(current.tenantId,current.userId))return reply.code(403).send({error:'tenant_admin_required'});
+    const found=await storedSecret(current.tenantId,request.params.connectionId);
+    if(!found||found.status!=='active')return reply.code(404).send({error:'connection_not_found'});
+    if(!found.secret)return reply.code(400).send({error:'connection_has_no_credentials'});
+    const change=request.body?.change;const allowed=CREDENTIAL_FIELDS[found.connector_type]!;
+    if(!change||typeof change!=='object'||!Object.keys(change).length)return reply.code(400).send({error:'invalid_credential_change'});
+    if(Object.keys(change).some(key=>!allowed.includes(key)))return reply.code(400).send({error:'connection_identity_fixed'});
+    if(Object.values(change).some(value=>typeof value!=='string'||value.length>20_000))return reply.code(400).send({error:'invalid_credential_change'});
+    const merged:Record<string,unknown>={...found.secret,...change};
+    // Switching how Snowflake or Databricks signs in drops the other method's secret.
+    if(found.connector_type==='snowflake'){if(merged.authMethod==='password'){delete merged.privateKey;delete merged.passphrase;}else delete merged.password;if(merged.role==='')merged.role=null;}
+    if(found.connector_type==='databricks'){if(merged.authMethod==='pat'){delete merged.clientId;delete merged.clientSecret;}else delete merged.token;}
+    const problem=found.connector_type==='snowflake'?snowflakeCredentialProblem(merged as Parameters<typeof snowflakeCredentialProblem>[0])
+      :found.connector_type==='databricks'?databricksCredentialProblem(merged as Parameters<typeof databricksCredentialProblem>[0])
+      :!merged.username||String(merged.username).length>128||!merged.password||String(merged.password).length>1024?'invalid_credential_change':null;
+    if(problem)return reply.code(400).send({error:problem});
+    // Nothing is saved unless the connection test passes with the new credential.
+    let connector:ReadOnlyConnector|undefined;let checked:ConnectionTestResult;
+    try{connector=await connectorForConnection(current.tenantId,request.params.connectionId,merged);checked=await connector.test();}
+    catch(error){await connector?.close?.().catch(()=>undefined);return testFailed(error,reply,request.params.connectionId);}
+    await connector.close?.().catch(()=>undefined);
+    if(!checked.ok)return reply.code(400).send({error:'connection_test_failed'});
+    if(!checked.readOnly&&request.body?.connectAnyway!==true)return reply.code(409).send({error:'connection_write_capable_unconfirmed',writeAccess:checked.writeAccess});
+    const encrypted=encryptConnectionSecret(merged);
+    await withTenant(options.pool,current.tenantId,async client=>{
+      await client.query(`INSERT INTO registry.connection_secrets(tenant_id,connection_id,secret_version,ciphertext,nonce,auth_tag)
+        SELECT $1,$2,coalesce(max(secret_version),0)+1,$3,$4,$5 FROM registry.connection_secrets WHERE tenant_id=$1 AND connection_id=$2`,
+        [current.tenantId,request.params.connectionId,Buffer.from(encrypted.ciphertext,'base64'),Buffer.from(encrypted.nonce,'base64'),Buffer.from(encrypted.authTag,'base64')]);
+      await client.query(`UPDATE registry.connections SET write_capable_reason=$3,write_capable_accepted_by=$4,write_capable_accepted_at=CASE WHEN $3::text IS NULL THEN NULL ELSE clock_timestamp() END WHERE tenant_id=$1 AND connection_id=$2`,
+        [current.tenantId,request.params.connectionId,checked.readOnly?null:checked.writeAccess?.reason??'write_capable',checked.readOnly?null:current.userId]);
+      await client.query("INSERT INTO core.activity_events(tenant_id,event_type,principal_id,connector_id) VALUES($1,'connection_credentials_replaced',$2,$3)",[current.tenantId,current.userId,request.params.connectionId]);
+    });
+    // The cached connector still holds the old credential.
+    const key=JSON.stringify([current.tenantId,request.params.connectionId]);const cached=postgresConnectors.get(key);postgresConnectors.delete(key);await (cached?.connector as {close?:()=>Promise<void>}|undefined)?.close?.().catch(()=>undefined);
+    return reply.send({status:'replaced',readOnly:checked.readOnly});
   });
   app.post<{Params:{connectionId:string}}>('/api/connections/:connectionId/test',async(request,reply)=>{
     const current=await authenticatedSession(request);if(!current)return reply.code(401).send({error:'unauthorized'});

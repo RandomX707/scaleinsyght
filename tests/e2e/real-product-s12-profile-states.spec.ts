@@ -61,7 +61,10 @@ test('s12_profile_page_shows_real_job_states_retry_run_now_and_remove', async ({
   await page.goto('/connectors');
   const dupCard = page.locator('.connector-card').filter({ hasText: 'Warehouse copy (duplicate)' });
   await expect(dupCard.getByRole('button', { name: 'Run profile now' })).toBeVisible();
-  await dupCard.getByRole('button', { name: 'Remove' }).click();
+  // Decision 89: Remove is in the Manage panel, not on the card.
+  await expect(dupCard.getByRole('button', { name: 'Remove' })).toHaveCount(0);
+  await dupCard.getByRole('button', { name: 'Manage' }).click();
+  await page.getByRole('dialog', { name: 'Manage Warehouse copy (duplicate)' }).getByRole('button', { name: 'Remove connection' }).click();
   const dialog = page.getByRole('dialog', { name: 'Remove Warehouse copy (duplicate)?' });
   await expect(dialog).toContainText('Everything already learned about it is kept as history');
   await dialog.getByRole('button', { name: 'Remove connection' }).click();
