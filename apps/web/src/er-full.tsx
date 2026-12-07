@@ -1,3 +1,4 @@
+import { objectCountLabel } from './er-block-label.js';
 import { createPortal } from 'react-dom';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Button, Input } from '@scaleinsyght/ui';
@@ -138,7 +139,7 @@ export function ErFullScreen(props: { connectionId: string; title: ReactNode; re
         <defs><marker id="er-full-arrow" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto"><path d="M0,0 L9,4.5 L0,9 z"/></marker></defs>
         <g transform={`translate(${view.x},${view.y}) scale(${view.k})`}>
           {layout.connected && layout.unlinked && <text className="er-full-block" x={layout.connected.x} y={layout.connected.y - 12}>Tables with relationships</text>}
-          {layout.unlinked && <text className="er-full-block" x={layout.unlinked.x} y={layout.unlinked.y - 12}>No relationships · {layout.unlinked.count.toLocaleString('en-US')} {layout.unlinked.count === 1 ? 'table' : 'tables'}</text>}
+          {layout.unlinked && <text className="er-full-block" x={layout.unlinked.x} y={layout.unlinked.y - 12}>No relationships · {objectCountLabel(layout.tables.filter((table) => table.group === -1).map((table) => objectType.get(table.name)?.objectType ?? 'table'))}</text>}
           <g className={`er-full-links${related ? ' has-focus' : ''}`}>{data!.links.map((link) => {
             if (!byName.has(link.fromTable) || !byName.has(link.toTable)) return null;
             const a = boxOf(link.fromTable); const b = boxOf(link.toTable); const kind = kindOf(link); const on = related?.links.has(link.id) ?? false;
