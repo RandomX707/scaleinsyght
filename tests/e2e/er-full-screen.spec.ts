@@ -74,25 +74,29 @@ test('er_full_screen_opens_a_273_table_source_fitted_with_connected_tables_toget
   // the canvas got shorter and six tables sat below it, because the view was fitted only when the data arrived).
   const inside = async () => { const area = (await page.locator('.er-full-canvas').boundingBox())!;
     return (await boxes(page)).filter((box) => box.x < area.x - 0.5 || box.right > area.x + area.width + 0.5 || box.y < area.y - 0.5 || box.bottom > area.y + area.height + 0.5).map((box) => box.name); };
+  const opened = { zoom: await zoom(page), transform: await transform(page) };
   await page.setViewportSize({ width: 1440, height: 640 });
   await expect.poll(inside).toEqual([]);
   await page.setViewportSize({ width: 1440, height: 900 });
+  // Back to the same fit as when it opened. Waiting only until every table is inside is not enough: a view fitted to
+  // the shorter canvas is inside the taller one too, so the refit could still be pending (main after #147, 7 Dec 2026).
+  await expect.poll(async () => ({ zoom: await zoom(page), transform: await transform(page) })).toEqual(opened);
   await expect.poll(inside).toEqual([]);
 
   // Zoom: buttons, wheel and keys; Fit all returns to the fitted view.
   const fitted = await zoom(page); const fittedTransform = await transform(page);
-  await page.getByRole('button', { name: 'Zoom in' }).click(); expect(await zoom(page)).toBeGreaterThan(fitted);
-  await page.getByRole('button', { name: 'Zoom out' }).click(); expect(await zoom(page)).toBe(fitted);
+  await page.getByRole('button', { name: 'Zoom in' }).click(); await expect.poll(() => zoom(page)).toBeGreaterThan(fitted);
+  await page.getByRole('button', { name: 'Zoom out' }).click(); await expect.poll(() => zoom(page)).toBe(fitted);
   await page.mouse.move(canvas.x + canvas.width / 2, canvas.y + canvas.height / 2); await page.mouse.wheel(0, -400);
   await expect.poll(() => zoom(page)).toBeGreaterThan(fitted);
-  await page.getByRole('button', { name: 'Fit all' }).click(); expect(await transform(page)).toBe(fittedTransform);
+  await page.getByRole('button', { name: 'Fit all' }).click(); await expect.poll(() => transform(page)).toBe(fittedTransform);
   // Drag pans.
   await page.mouse.move(canvas.x + 20, canvas.y + canvas.height - 20); await page.mouse.down(); await page.mouse.move(canvas.x + 220, canvas.y + canvas.height - 120, { steps: 5 }); await page.mouse.up();
-  expect(await transform(page)).not.toBe(fittedTransform);
+  await expect.poll(() => transform(page)).not.toBe(fittedTransform);
   // Keyboard: the canvas is reachable; + zooms in, 0 fits all, arrows pan.
-  await page.locator('.er-full-canvas').focus(); await page.keyboard.press('+'); expect(await zoom(page)).toBeGreaterThan(fitted);
-  await page.keyboard.press('0'); expect(await transform(page)).toBe(fittedTransform);
-  await page.keyboard.press('ArrowLeft'); expect(await transform(page)).not.toBe(fittedTransform); await page.keyboard.press('0');
+  await page.locator('.er-full-canvas').focus(); await page.keyboard.press('+'); await expect.poll(() => zoom(page)).toBeGreaterThan(fitted);
+  await page.keyboard.press('0'); await expect.poll(() => transform(page)).toBe(fittedTransform);
+  await page.keyboard.press('ArrowLeft'); await expect.poll(() => transform(page)).not.toBe(fittedTransform); await page.keyboard.press('0');
 });
 
 test('er_full_screen_opens_a_table_highlights_its_relationships_and_finds_tables', async ({ page }) => {
