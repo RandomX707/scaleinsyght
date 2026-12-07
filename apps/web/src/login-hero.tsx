@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ConnectorIcon, Logo } from '@scaleinsyght/ui';
 
 /**
@@ -34,30 +34,45 @@ const TILES: Array<{ type: string; evidence: 'declared' | 'parsed' | 'inferred' 
 ];
 const RADIUS = 186; const CENTRE = 240;
 
+/** The stage is drawn at 480 units and scaled to its column (7 Dec 2026 spacing pass): it never overflows the column. */
+function useFit(size: number) {
+  const ref = useRef<HTMLDivElement>(null); const [scale, setScale] = useState(1);
+  useEffect(() => {
+    const element = ref.current; if (!element || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(([entry]) => { const width = entry?.contentRect.width ?? size; setScale(Math.min(1, width / size)); });
+    observer.observe(element); return () => observer.disconnect();
+  }, [size]);
+  return { ref, scale };
+}
+
 export function LoginOrbit() {
+  const { ref, scale } = useFit(480);
+  // The floating cards and the mode chips sit in the column's flow, above and below the orbit, so nothing crosses the
+  // tiles' path as it turns and nothing leaves the column.
   return <div className="login-orbit" aria-hidden="true">
-    <div className="orbit-stage">
-      <div className="orbit-ring">
-        <svg className="orbit-lines" viewBox="0 0 480 480" width="480" height="480">
-          <circle cx={CENTRE} cy={CENTRE} r={RADIUS} className="orbit-path"/>
-          {TILES.map((tile, index) => { const angle = (index / TILES.length) * 2 * Math.PI - Math.PI / 2;
-            const x = CENTRE + RADIUS * Math.cos(angle); const y = CENTRE + RADIUS * Math.sin(angle);
-            const hx = CENTRE + 66 * Math.cos(angle); const hy = CENTRE + 66 * Math.sin(angle);
-            return <g key={tile.type}><line x1={x} y1={y} x2={hx} y2={hy} className={`orbit-line orbit-line--${tile.evidence}`}/>
-              <line x1={x} y1={y} x2={hx} y2={hy} className="orbit-flow"/></g>; })}
-        </svg>
-        {TILES.map((tile, index) => { const angle = (index / TILES.length) * 360 - 90;
-          return <div key={tile.type} className="orbit-slot" style={{ transform: `rotate(${angle}deg) translate(${RADIUS}px) rotate(${-angle}deg)` }}>
-            <div className="orbit-tile"><ConnectorIcon type={tile.type} size="md" decorative /><span className="orbit-tick">✓</span></div></div>; })}
+    <div className="orbit-card orbit-card--nightly"><p className="orbit-card-eyebrow"><i/>Nightly profile<span>Done</span></p>
+      <p><b>3 tables changed, 1 new schema</b></p><small>Sent to the Approval matrix</small></div>
+    <div className="orbit-fit" ref={ref} style={{ height: 480 * scale }}>
+      <div className="orbit-stage" style={{ transform: `scale(${scale})` }}>
+        <div className="orbit-ring">
+          <svg className="orbit-lines" viewBox="0 0 480 480" width="480" height="480">
+            <circle cx={CENTRE} cy={CENTRE} r={RADIUS} className="orbit-path"/>
+            {TILES.map((tile, index) => { const angle = (index / TILES.length) * 2 * Math.PI - Math.PI / 2;
+              const x = CENTRE + RADIUS * Math.cos(angle); const y = CENTRE + RADIUS * Math.sin(angle);
+              const hx = CENTRE + 66 * Math.cos(angle); const hy = CENTRE + 66 * Math.sin(angle);
+              return <g key={tile.type}><line x1={x} y1={y} x2={hx} y2={hy} className={`orbit-line orbit-line--${tile.evidence}`}/>
+                <line x1={x} y1={y} x2={hx} y2={hy} className="orbit-flow"/></g>; })}
+          </svg>
+          {TILES.map((tile, index) => { const angle = (index / TILES.length) * 360 - 90;
+            return <div key={tile.type} className="orbit-slot" style={{ transform: `rotate(${angle}deg) translate(${RADIUS}px) rotate(${-angle}deg)` }}>
+              <div className="orbit-tile"><ConnectorIcon type={tile.type} size="md" decorative /><span className="orbit-tick">✓</span></div></div>; })}
+        </div>
+        <div className="orbit-hub"><Logo /><strong>Orchestrator</strong><small>metadata graph</small></div>
       </div>
-      <div className="orbit-hub"><Logo /><strong>Orchestrator</strong><small>metadata graph</small></div>
-      <span className="orbit-chip orbit-chip--profiler"><i/>Profiler mode</span>
-      <span className="orbit-chip orbit-chip--analytic"><i/>Analytic mode</span>
-      <div className="orbit-card orbit-card--nightly"><p className="orbit-card-eyebrow"><i/>Nightly profile<span>Done</span></p>
-        <p><b>3 tables changed, 1 new schema</b></p><small>Sent to the Approval matrix</small></div>
-      <div className="orbit-card orbit-card--answer"><p className="orbit-card-eyebrow orbit-card-eyebrow--answer">Answer · 2 sources</p>
-        <p>Orders by region: <b>North 412</b>, South 286, West 174</p><span className="orbit-badge orbit-badge--good">Evidence-backed</span><span className="orbit-badge">SQL and lineage shown</span></div>
     </div>
+    <div className="orbit-modes"><span className="orbit-chip orbit-chip--profiler"><i/>Profiler mode</span><span className="orbit-chip orbit-chip--analytic"><i/>Analytic mode</span></div>
+    <div className="orbit-card orbit-card--answer"><p className="orbit-card-eyebrow orbit-card-eyebrow--answer">Answer · 2 sources</p>
+      <p>Orders by region: <b>North 412</b>, South 286, West 174</p><span className="orbit-badge orbit-badge--good">Evidence-backed</span><span className="orbit-badge">SQL and lineage shown</span></div>
     <ul className="orbit-legend"><li><i className="legend-declared"/>Declared</li><li><i className="legend-parsed"/>Parsed</li><li><i className="legend-inferred"/>Inferred</li><li><i className="legend-agent"/>Agent per connection</li></ul>
   </div>;
 }

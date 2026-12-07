@@ -56,6 +56,40 @@ test('login_page_makes_no_external_requests_and_stops_all_motion_under_reduced_m
  }
 });
 
+test('login_layout_keeps_each_column_clear_and_the_illustration_inside_its_column_at_1280_1440_and_1920',async({browser})=>{
+ // Spacing pass (7 Dec 2026): a centred container up to 1440px with 72px padding, 64px column gaps (48px at 1280px), the
+ // illustration's cards and chips inside its column and off the orbit, and the layout centred with 48px above and below.
+ for(const [width,height,gap] of [[1280,800,48],[1440,900,64],[1920,1080,64]] as const){
+  const context=await browser.newContext({viewport:{width,height},reducedMotion:'reduce'});const page=await context.newPage();
+  try{
+   await page.goto('/login');await expect(page.getByRole('heading',{name:'Sign in'})).toBeVisible();
+   const box=async(selector:string)=>(await page.locator(selector).first().boundingBox())!;
+   const [intro,orbit,side,form,fit,powered]=[await box('.login-intro'),await box('.login-orbit'),await box('.login-side'),await box('.login-side form'),await box('.orbit-fit'),await box('.login-side .ui-powered-by, .login-side .powered-by')];
+   // Columns: in order, never overlapping, with the gap; the container is at most 1440px wide with 72px padding.
+   expect(Math.round(orbit.x-(intro.x+Math.max(intro.width,0)))).toBeGreaterThanOrEqual(gap-1);
+   expect(Math.round(side.x-(orbit.x+orbit.width))).toBeGreaterThanOrEqual(gap-1);
+   const left=Math.max(72,(width-1440)/2+72);expect(Math.round(intro.x)).toBeGreaterThanOrEqual(Math.floor(left)-1);expect(Math.round(side.x+side.width)).toBeLessThanOrEqual(Math.ceil(width-left)+1);
+   expect(side.width).toBeGreaterThanOrEqual(399);expect(intro.width).toBeLessThanOrEqual(461);
+   // Vertically centred, at least 48px clear above and below.
+   const top=Math.min(intro.y,orbit.y,side.y);const bottom=Math.max(intro.y+intro.height,orbit.y+orbit.height,side.y+side.height);
+   expect(top).toBeGreaterThanOrEqual(47);expect(height-bottom).toBeGreaterThanOrEqual(47);expect(Math.abs(top-(height-bottom))).toBeLessThanOrEqual(40);
+   // The orbit fits its column; cards, chips and legend are inside the column 16px from its edges and never over the orbit.
+   expect(fit.x).toBeGreaterThanOrEqual(orbit.x+15);expect(fit.x+fit.width).toBeLessThanOrEqual(orbit.x+orbit.width-15);
+   for(const selector of ['.orbit-card--nightly','.orbit-card--answer','.orbit-chip--profiler','.orbit-chip--analytic','.orbit-legend']){
+    const item=await box(selector);
+    expect(item.x,selector).toBeGreaterThanOrEqual(orbit.x+15);expect(item.x+item.width,selector).toBeLessThanOrEqual(orbit.x+orbit.width-15);
+    expect(item.y+item.height<=fit.y+1||item.y>=fit.y+fit.height-1,selector).toBe(true);
+   }
+   // Sign-in card: 32px padding, 24px above "or", Powered by 24px below the card.
+   expect(await page.locator('.login-side form').evaluate(element=>getComputedStyle(element).padding)).toBe('32px');
+   const divider=await box('.login-divider');const signIn=await box('.login-side form button[type="submit"]');
+   expect(Math.round(divider.y-(signIn.y+signIn.height))).toBe(24);
+   expect(Math.round(powered.y-(form.y+form.height))).toBe(24);
+   await page.screenshot({path:`docs/acceptance/login/login-${width}.png`});
+  }finally{await context.close();}
+ }
+});
+
 test('phase0_golden_login_reaches_empty_home_and_tenant_usage',async({page})=>{
  // Decision 67 follow-up: the app serves its own fonts and calls no third-party font host.
  const fontHosts:string[]=[];page.on('request',request=>{const host=new URL(request.url()).hostname;if(/fonts\.(googleapis|gstatic)\.com$/.test(host))fontHosts.push(host);});
