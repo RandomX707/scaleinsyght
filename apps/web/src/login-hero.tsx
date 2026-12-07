@@ -22,7 +22,7 @@ export function LoginIntro() {
     <p className="login-sentence">Connect your sources. Agents profile them, map how data flows between them, and answer questions with the evidence.</p>
     <ul className="login-steps" aria-label="How it works">{Object.entries(STEP_ICON).map(([label, icon]) =>
       <li key={label}><svg viewBox="0 0 24 24" aria-hidden="true">{icon}</svg>{label}</li>)}</ul>
-    <ul className="login-pills">{['One agent per connection', 'Lineage across every system, with its evidence', 'Read-only, always. Your data never trains a model'].map((text) =>
+    <ul className="login-pills">{['One agent per connection', 'Lineage across every system', 'Read-only, always. Your data never trains a model'].map((text) =>
       <li key={text}>{text}</li>)}</ul>
   </section>;
 }

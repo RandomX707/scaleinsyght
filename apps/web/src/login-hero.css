@@ -6,7 +6,7 @@
    - Below 1100px the illustration is dropped; below 1000px only the wordmark and sentence stay above the card.
    The orbit is decorative; all motion stops under prefers-reduced-motion, showing the finished state. */
 .login.login-hero { box-sizing:border-box; min-height:100vh; display:grid; place-items:initial; align-content:center; justify-content:stretch;
-  grid-template-columns:minmax(0,2.3fr) minmax(0,2fr) 400px; column-gap:clamp(48px, calc(48px + (100vw - 1280px) / 10), 64px); align-items:center;
+  grid-template-columns:minmax(0,2.4fr) minmax(0,2fr) 400px; column-gap:clamp(48px, calc(48px + (100vw - 1280px) / 10), 64px); align-items:center;
   padding:48px max(72px, calc((100vw - 1440px) / 2 + 72px));
   background-color:#F8FAFC; background-image:radial-gradient(#D7DEEA 1px, transparent 1px); background-size:18px 18px; }
 .login-hero .login-side { display:grid; gap:24px; justify-items:stretch; }
@@ -33,7 +33,7 @@
 .login-steps li { display:flex; align-items:center; gap:7px; color:#1E293B; font-size:12px; font-weight:700; letter-spacing:.08em; text-transform:uppercase; }
 .login-steps svg { width:16px; height:16px; color:var(--primary); }
 .login-pills { display:grid; justify-items:start; gap:10px; margin:0; padding:0; list-style:none; }
-.login-pills li { display:flex; align-items:center; gap:10px; padding:6px 12px; background:#fff; border:1px solid var(--line); border-radius:var(--radius-sm); color:#1E293B; font-size:13px; }
+.login-pills li { display:flex; align-items:center; gap:8px; padding:6px 10px; white-space:nowrap; background:#fff; border:1px solid var(--line); border-radius:var(--radius-sm); color:#1E293B; font-size:13px; }
 .login-pills li::before { content:''; width:7px; height:7px; border-radius:2px; background:var(--primary); }
 
 .login-orbit { display:grid; gap:16px; padding:0 16px; min-width:0; }

@@ -80,6 +80,11 @@ test('login_layout_keeps_each_column_clear_and_the_illustration_inside_its_colum
     expect(item.x,selector).toBeGreaterThanOrEqual(orbit.x+15);expect(item.x+item.width,selector).toBeLessThanOrEqual(orbit.x+orbit.width-15);
     expect(item.y+item.height<=fit.y+1||item.y>=fit.y+fit.height-1,selector).toBe(true);
    }
+   // Nothing in the left column wraps: each pill and each step chip is one line.
+   for(const item of await page.locator('.login-pills li, .login-steps li').all()){
+    const lines=await item.evaluate(element=>{const range=document.createRange();range.selectNodeContents(element);return new Set([...range.getClientRects()].map(rect=>Math.round(rect.top))).size;});
+    expect(lines,`${await item.innerText()} at ${width}px`).toBe(1);
+    const box=(await item.boundingBox())!;const column=(await page.locator('.login-intro').boundingBox())!;expect(box.x+box.width,`${await item.innerText()} inside the column at ${width}px`).toBeLessThanOrEqual(column.x+column.width+1);}
    // Sign-in card: 32px padding, 24px above "or", Powered by 24px below the card.
    expect(await page.locator('.login-side form').evaluate(element=>getComputedStyle(element).padding)).toBe('32px');
    const divider=await box('.login-divider');const signIn=await box('.login-side form button[type="submit"]');
