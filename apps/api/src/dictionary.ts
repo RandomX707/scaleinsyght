@@ -535,7 +535,19 @@ export async function erOverview(client: PoolClient, input: { tenantId: string; 
      FROM graph.assets d LEFT JOIN LATERAL(SELECT structural_attributes FROM graph.asset_versions WHERE tenant_id=d.tenant_id AND asset_id=d.asset_id ORDER BY version DESC LIMIT 1)v ON true
      WHERE d.tenant_id=$1 AND d.source_id=$2 AND d.active AND d.asset_type='dataset' ORDER BY d.qualified_name`, [input.tenantId, input.connectionId])).rows;
   const links = tables.length ? await erLinkRows(client, input, tables.map((table) => table.name)) : [];
+  // What each view is built on (7 Dec 2026): its current table-level data flow from parsed or declared lineage. Drawn as
+  // lineage evidence on request, never as a key relationship, and never counted as one (contract 6).
+  const views = new Set(tables.filter((table) => table.object_type === 'view').map((table) => table.name));
+  const builtOn = views.size ? (await client.query<{ table_name: string; view_name: string; evidence_method: 'parsed' | 'declared' }>(
+    `SELECT DISTINCT f.qualified_name AS table_name,t.qualified_name AS view_name,a.evidence_method
+     FROM graph.relationships r JOIN graph.assets f ON f.tenant_id=r.tenant_id AND f.asset_id=r.from_asset_id AND f.active AND f.source_id=$2 AND f.asset_type='dataset'
+       JOIN graph.assets t ON t.tenant_id=r.tenant_id AND t.asset_id=r.to_asset_id AND t.active AND t.source_id=$2 AND t.asset_type='dataset'
+       JOIN graph.assertions a ON a.tenant_id=r.tenant_id AND a.relationship_id=r.relationship_id AND a.valid_to IS NULL AND a.evidence_method IN ('parsed','declared')
+         AND a.review_status NOT IN ('rejected','stale','disputed')
+     WHERE r.tenant_id=$1 AND r.family='data_flow' AND r.relationship_type='DERIVES_FROM' AND r.granularity='dataset' ORDER BY 2,1`, [input.tenantId, input.connectionId])).rows
+    .filter((row) => views.has(row.view_name) && row.table_name !== row.view_name) : [];
   return {
+    builtOn: builtOn.map((row) => ({ view: row.view_name, table: row.table_name, evidence: row.evidence_method })),
     tables: tables.map((table) => ({ name: table.name, objectType: table.object_type === 'view' ? 'view' : 'table', columns: table.columns })),
     links: links.map((link) => ({ id: link.relationship_id, fromTable: link.from_table, toTable: link.to_table, fromColumn: link.from_name, toColumn: link.to_name,
       evidence: link.evidence_method, confidence: link.confidence_score === null ? null : Number(link.confidence_score), lowConfidence: link.low_confidence, explanation: link.explanation })),

@@ -13,7 +13,8 @@ import './er-full.css';
  * confidence, possible dotted grey "Low confidence".
  */
 type Overview = { tables: Array<{ name: string; objectType: 'table' | 'view'; columns: number }>;
-  links: Array<{ id: string; fromTable: string; toTable: string; fromColumn: string; toColumn: string; evidence: string; confidence: number | null; lowConfidence: boolean; explanation: string | null }> };
+  links: Array<{ id: string; fromTable: string; toTable: string; fromColumn: string; toColumn: string; evidence: string; confidence: number | null; lowConfidence: boolean; explanation: string | null }>;
+  builtOn?: Array<{ view: string; table: string; evidence: 'parsed' | 'declared' }> };
 type Detail = { columns: Array<{ name: string; label: string | null; dataType: string | null; key: boolean }> };
 type View = { x: number; y: number; k: number };
 const ZOOM = { min: 0.05, max: 2.5, step: 1.25 };
@@ -41,6 +42,8 @@ export function ErFullScreen(props: { connectionId: string; title: ReactNode; re
   // Views are hidden until "Show views" (7 Dec 2026: test_emr has a view over every table, doubling the diagram); the
   // header counts tables and views separately either way.
   const [showViews, setShowViews] = useState(false);
+  // Optional: a thin line from each view to the tables it reads, from parsed lineage (data flow, not a key).
+  const [showBuiltOn, setShowBuiltOn] = useState(false);
   const shown = useMemo(() => { if (!data || showViews) return data;
     const tables = data.tables.filter((table) => table.objectType !== 'view'); const names = new Set(tables.map((table) => table.name));
     return { ...data, tables, links: data.links.filter((link) => names.has(link.fromTable) && names.has(link.toTable)) }; }, [data, showViews]);
@@ -117,6 +120,7 @@ export function ErFullScreen(props: { connectionId: string; title: ReactNode; re
         <Button size="small" onClick={fit}>Fit all</Button>
       </div>
       {viewsCount > 0 && <label className="er-possible-toggle"><Input type="checkbox" checked={showViews} onChange={(event) => { autoFit.current = true; setShowViews(event.target.checked); }}/>Show views</label>}
+      {showViews && (data?.builtOn?.length ?? 0) > 0 && <label className="er-possible-toggle"><Input type="checkbox" checked={showBuiltOn} onChange={(event) => setShowBuiltOn(event.target.checked)}/>Show what views are built on</label>}
       <label className="er-possible-toggle"><Input type="checkbox" checked={props.possible} onChange={(event) => props.onPossible(event.target.checked)}/>Show possible relationships</label>
       <Button size="small" variant="primary" onClick={props.onClose}>Close</Button>
     </header>
@@ -140,6 +144,14 @@ export function ErFullScreen(props: { connectionId: string; title: ReactNode; re
         <g transform={`translate(${view.x},${view.y}) scale(${view.k})`}>
           {layout.connected && layout.unlinked && <text className="er-full-block" x={layout.connected.x} y={layout.connected.y - 12}>Tables with relationships</text>}
           {layout.unlinked && <text className="er-full-block" x={layout.unlinked.x} y={layout.unlinked.y - 12}>No relationships · {objectCountLabel(layout.tables.filter((table) => table.group === -1).map((table) => objectType.get(table.name)?.objectType ?? 'table'))}</text>}
+          {showViews && showBuiltOn && <g className="er-full-builton">{(data!.builtOn ?? []).map((edge) => {
+            if (!byName.has(edge.view) || !byName.has(edge.table)) return null;
+            const a = boxOf(edge.table); const b = boxOf(edge.view);
+            const [ax, ay, bx, by] = [a.x + a.width / 2, a.y + a.height / 2, b.x + b.width / 2, b.y + b.height / 2];
+            const [sx, sy] = boxEdge(ax, ay, a.width / 2, a.height / 2, bx, by); const [tx, ty] = boxEdge(bx, by, b.width / 2, b.height / 2, ax, ay);
+            return <g key={`${edge.view}<${edge.table}`} className={`er-builton er-builton--${edge.evidence}`}><path d={`M${sx},${sy} L${tx},${ty}`}/>
+              <title>{`${display(edge.view)} is built on ${display(edge.table)} · ${edge.evidence} lineage (data flow, not a key relationship)`}</title></g>;
+          })}</g>}
           <g className={`er-full-links${related ? ' has-focus' : ''}`}>{data!.links.map((link) => {
             if (!byName.has(link.fromTable) || !byName.has(link.toTable)) return null;
             const a = boxOf(link.fromTable); const b = boxOf(link.toTable); const kind = kindOf(link); const on = related?.links.has(link.id) ?? false;
@@ -169,7 +181,7 @@ export function ErFullScreen(props: { connectionId: string; title: ReactNode; re
         </g>
       </svg>}
     </div>
-    <footer className="er-legend er-full-legend"><span><i className="er-legend-declared"/>Declared</span><span><i className="er-legend-inferred"/>Inferred · confidence shown when a table is open or zoomed in</span>{props.possible && <span><i className="er-legend-possible"/>Possible · low confidence, not used in answers</span>}<span>Click a table to see its columns and keys; Escape to close it.</span></footer>
+    <footer className="er-legend er-full-legend">{showViews && showBuiltOn && <span><i className="er-legend-builton"/>Built on · lineage, not a key</span>}<span><i className="er-legend-declared"/>Declared</span><span><i className="er-legend-inferred"/>Inferred · confidence shown when a table is open or zoomed in</span>{props.possible && <span><i className="er-legend-possible"/>Possible · low confidence, not used in answers</span>}<span>Click a table to see its columns and keys; Escape to close it.</span></footer>
   </div>, document.body);
 }
 

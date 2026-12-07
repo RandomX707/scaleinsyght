@@ -175,6 +175,32 @@ test('er_full_screen_block_header_counts_unlinked_tables_and_views_separately', 
   await expect(page.locator('.er-full-block', { hasText: 'No relationships' })).toHaveText('No relationships · 43 tables, 3 views');
 });
 
+test('er_full_screen_draws_what_views_are_built_on_as_lineage_only_when_asked', async ({ page }) => {
+  // 7 Dec 2026: an optional thin line from a view to the table it reads, from parsed lineage, styled as lineage
+  // evidence and never counted or drawn as a key relationship.
+  const name = (index: number) => `keystone.table_${String(index).padStart(3, '0')}`;
+  const data = {
+    tables: [...Array.from({ length: 45 }, (_, index) => ({ name: name(index), objectType: 'table' as const, columns: 4 })),
+      ...Array.from({ length: 3 }, (_, index) => ({ name: `semantic.view_${index}`, objectType: 'view' as const, columns: 4 }))],
+    links: [{ id: 't', fromTable: name(1), toTable: name(0), fromColumn: `${name(1)}.ref`, toColumn: `${name(0)}.id`, evidence: 'declared', confidence: null, lowConfidence: false, explanation: null }],
+    builtOn: [...Array.from({ length: 3 }, (_, index) => ({ view: `semantic.view_${index}`, table: name(index + 10), evidence: 'parsed' })), { view: 'semantic.view_0', table: name(20), evidence: 'declared' }],
+  };
+  await open(page, LARGE, data as unknown as typeof large);
+  const dialog = page.getByRole('dialog', { name: 'ER diagram' });
+  await expect(page.getByLabel('Show what views are built on')).toHaveCount(0);
+  await page.getByLabel('Show views').check();
+  await expect(page.locator('.er-builton')).toHaveCount(0);
+  await page.getByLabel('Show what views are built on').check();
+  await expect(page.locator('.er-full-builton .er-builton--parsed')).toHaveCount(3);
+  await expect(page.locator('.er-full-builton .er-builton--declared')).toHaveCount(1);
+  await expect(page.locator('.er-full-links .er-builton')).toHaveCount(0);
+  await expect(dialog).toContainText('45 tables · 3 views · 1 relationship');
+  await expect(dialog.locator('.er-full-legend')).toContainText('Built on · lineage, not a key');
+  await page.screenshot({ path: 'docs/acceptance/er/built-on.png', animations: 'disabled' });
+  await page.getByLabel('Show views').uncheck();
+  await expect(page.locator('.er-builton')).toHaveCount(0);
+});
+
 test('er_small_source_keeps_the_neighbourhood_view_with_the_full_screen_view_one_click_away', async ({ page }) => {
   await open(page, SMALL);
   await expect(page.getByRole('heading', { name: 'Entity relationships', exact: true })).toBeVisible();
