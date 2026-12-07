@@ -96,6 +96,34 @@ describe('contract 7 Dictionary definitions and export', () => {
     } finally { await server.close(); }
   });
 
+  it('c7_dictionary_says_when_an_unchanged_object_was_last_checked_and_since_when_it_is_unchanged', async () => {
+    // 7 Dec 2026: an object the latest profile found unchanged showed "last profiled 5 Dec" (its last version). The
+    // latest profile that looked at it gives "last checked"; its last version gives "unchanged since".
+    const jobs = await withTenant(migrate, tenantId, async (db) => {
+      // Versions are append-only: the seeded ones are older than both jobs below finish.
+      const job = async (ago: string) => (await db.query<{ job_id: string; updated_at: Date }>(`INSERT INTO profiler.jobs(tenant_id,connection_id,job_type,state,phase,created_at,updated_at)
+        VALUES($1,$2,'nightly','COMPLETED','done',clock_timestamp()-$3::interval,clock_timestamp()+interval '1 second'-$3::interval) RETURNING job_id,updated_at`, [tenantId, connectionId, ago])).rows[0]!;
+      const older = await job('-1 second'); const latest = await job('-2 seconds');
+      for (const [id, name, state] of [[older.job_id, 'dbo.patients', 'COMPLETED'], [older.job_id, 'dbo.v_patients', 'COMPLETED'], [latest.job_id, 'dbo.patients', 'SKIPPED'], [latest.job_id, 'dbo.v_patients', 'COMPLETED']])
+        await db.query("INSERT INTO profiler.job_objects(tenant_id,job_id,object_name,object_type,scope_mode,state) VALUES($1,$2,$3,'table','profile',$4)", [tenantId, id, name, state]);
+      // dbo.v_patients was profiled again by the latest run: it has a new version.
+      await db.query("INSERT INTO graph.asset_versions(tenant_id,asset_id,version,structural_attributes) SELECT a.tenant_id,a.asset_id,2,'{\"object_type\":\"table\"}'::jsonb FROM graph.assets a WHERE a.tenant_id=$1 AND a.qualified_name='dbo.v_patients' AND a.asset_type='dataset'", [tenantId]);
+      return { older, latest };
+    });
+    const server = await buildTestServer({ pool: app, sessionSecret: randomUUID() + randomUUID(), testAccounts: [{ tenantId, email: `owner@${tenantId}.test.invalid` }] });
+    try {
+      const cookie = String((await server.inject({ method: 'POST', url: '/api/auth/login', payload: { tenantId, email: `owner@${tenantId}.test.invalid`, password } })).headers['set-cookie']).split(';')[0]!;
+      const stats = async (name: string) => (await server.inject({ method: 'GET', url: `/api/connections/${connectionId}/dictionary/object?name=${name}`, headers: { cookie } })).json().stats as { lastProfiled: string; lastChecked: string | null; unchanged: boolean };
+      const patients = await stats('dbo.patients');
+      expect(patients.unchanged).toBe(true);
+      expect(new Date(patients.lastChecked!).getTime()).toBe(jobs.latest.updated_at.getTime());
+      expect(new Date(patients.lastProfiled).getTime()).toBeLessThan(new Date(patients.lastChecked!).getTime());
+      const view = await stats('dbo.v_patients');
+      expect(view.unchanged).toBe(false);
+      expect(new Date(view.lastChecked!).getTime()).toBe(jobs.latest.updated_at.getTime());
+    } finally { await server.close(); }
+  });
+
   it('c1_dictionary_tables_are_isolated_per_tenant', async () => {
     const other = `dictionary-other-${randomUUID()}`;
     await createTenant(migrate, { tenantId: other, name: 'Other', displayName: 'Other Owner', email: `owner@${other}.test.invalid`, password });

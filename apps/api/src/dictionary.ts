@@ -623,7 +623,7 @@ async function objectDetail(client: PoolClient, tenantId: string, connectionId: 
   const calledBy = related.filter((row) => (row.analysis.calls ?? []).some((call) => call.replace(/\(.*\)$/s, '').toLowerCase() === name.replace(/\(.*\)$/s, '').toLowerCase())).map((row) => row.qualified_name);
 
   let columns: Array<Record<string, unknown>> = []; let keys: Array<Record<string, unknown>> = []; let joins: Array<Record<string, unknown>> = [];
-  let flowUsers: Array<{ name: string; source: string; type: string }> = []; let dependentReports = 0; let lastProfiled: Date | null = null;
+  let flowUsers: Array<{ name: string; source: string; type: string }> = []; let dependentReports = 0; let lastProfiled: Date | null = null; let lastChecked: Date | null = null; let unchanged = false;
   if (dataset) {
     const columnRows = (await client.query<ColumnRow>(
       `SELECT f.qualified_name AS name,p.display_name AS label,p.data_type,p.is_nullable,p.sensitivity_tags AS tags,p.sensitivity_evidence AS tag_evidence,p.null_rate::text,p.distinct_count::text,p.statistics_estimated,p.distinct_from_sample,f.asset_id AS field_id,
@@ -668,6 +668,14 @@ async function objectDetail(client: PoolClient, tenantId: string, connectionId: 
       `WITH RECURSIVE down(asset_id,depth) AS (SELECT $2::uuid,0 UNION SELECT r.to_asset_id,d.depth+1 FROM down d JOIN graph.relationships r ON r.tenant_id=$1 AND r.family='data_flow' AND r.from_asset_id=d.asset_id WHERE d.depth<8)
        SELECT count(DISTINCT a.asset_id)::int AS n FROM down JOIN graph.assets a ON a.tenant_id=$1 AND a.asset_id=down.asset_id AND a.asset_type='report' AND a.active`, [tenantId, dataset.asset_id])).rows[0]!.n);
     lastProfiled = (await client.query<{ at: Date | null }>(`SELECT max(captured_at) AS at FROM graph.asset_versions WHERE tenant_id=$1 AND asset_id=$2`, [tenantId, dataset.asset_id])).rows[0]?.at ?? null;
+    // 7 Dec 2026: the latest finished profile that looked at this object. A nightly or "Run profile now" that found it
+    // unchanged skips it (state SKIPPED in scope) and writes no new version, so the page says when it was last checked
+    // and since when it is unchanged, not only when it last changed.
+    const check = (await client.query<{ at: Date; skipped: boolean }>(
+      `SELECT j.updated_at AS at,(o.state='SKIPPED') AS skipped FROM profiler.job_objects o JOIN profiler.jobs j ON j.tenant_id=o.tenant_id AND j.job_id=o.job_id
+       WHERE o.tenant_id=$1 AND j.connection_id=$2 AND o.object_name=$3 AND o.scope_mode='profile' AND o.state IN ('COMPLETED','SKIPPED') AND j.state IN ('COMPLETED','PARTIAL')
+       ORDER BY j.created_at DESC LIMIT 1`, [tenantId, connectionId, name])).rows[0];
+    lastChecked = check?.at ?? null; unchanged = Boolean(check?.skipped && lastProfiled);
   }
   const tests = source.connector_type === 'dbt' ? (await client.query<{ column_name: string; test_name: string }>('SELECT column_name,test_name FROM graph.dbt_tests WHERE tenant_id=$1 AND source_id=$2 AND model=$3 ORDER BY column_name,test_name', [tenantId, connectionId, name])).rows.map((row) => ({ column: row.column_name || null, test: row.test_name })) : [];
 
@@ -710,7 +718,7 @@ async function objectDetail(client: PoolClient, tenantId: string, connectionId: 
     source: { connectionId, name: source.name, type: source.connector_type },
     name, kind: listed.kind, custom: listed.custom, origin: listed.origin, ...(listed.copyOf ? { copyOf: listed.copyOf, copySimilarity: listed.copySimilarity } : {}), procedureKind: listed.procedureKind,
     description,
-    stats: dataset ? { rows: typeof dataset.statistics?.row_count === 'number' ? dataset.statistics.row_count : null, ...(dataset.statistics?.row_count_estimated ? { rowsEstimated: true } : {}), lastProfiled, dependentReports, builtBy: builtBy.map((item) => item.name) } : null,
+    stats: dataset ? { rows: typeof dataset.statistics?.row_count === 'number' ? dataset.statistics.row_count : null, ...(dataset.statistics?.row_count_estimated ? { rowsEstimated: true } : {}), lastProfiled, lastChecked, unchanged, dependentReports, builtBy: builtBy.map((item) => item.name) } : null,
     columns, keys, joins, tests,
     // Primary key and indexes from the catalog; null when this source or profile did not read them.
     indexes: dataset?.structural && Array.isArray(dataset.structural.indexes) ? { primaryKey: dataset.structural.primary_key ?? [], indexes: dataset.structural.indexes } : null,
