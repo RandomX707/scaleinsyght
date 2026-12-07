@@ -32,6 +32,8 @@ describe('contract 2 governed agent lifecycle', () => {
     const source=await activateConnection(app,{tenantId,principalId:ownerId,connectorType:'postgres'});
     await activateConnection(app,{tenantId,principalId:ownerId,connectorType:'postgres'});
     await withTenant(migrate,tenantId,async(db)=>db.query("INSERT INTO core.entitlements(tenant_id,principal_id,capability_id,resource_id) VALUES($1,$2,'analytic.read',$3)",[tenantId,ownerId,source.connectionId]));
+    // The owner also changes tenant settings below, which needs the admin role (contract 1).
+    await withTenant(migrate,tenantId,async(db)=>db.query("INSERT INTO core.entitlements(tenant_id,principal_id,capability_id,allowed) VALUES($1,$2,'tenant.admin',true)",[tenantId,ownerId]));
     const server=await buildServer({pool:app,sessionSecret:'s'.repeat(64),testAccounts:[{tenantId,email:`${tenantId}@synthetic.example`},{tenantId,email:`${tenantId}-approver@synthetic.example`}]});
     try{
       const ownerLogin=await server.inject({method:'POST',url:'/api/auth/login',payload:{email:`${tenantId}@synthetic.example`,password:'synthetic-password'}});
@@ -72,7 +74,7 @@ describe('contract 2 governed agent lifecycle', () => {
       expect(pins.rows).toHaveLength(2);expect(pins.rows.every((pin)=>pin.governed_id===governed.governedId&&pin.version===1)).toBe(true);
       const defaults=await withTenant(migrate,tenantId,async(db)=>db.query<{allow_self_approval:boolean;time_zone:string}>('SELECT allow_self_approval,time_zone FROM core.tenants WHERE tenant_id=$1',[tenantId]));
       expect(defaults.rows[0]).toEqual({allow_self_approval:false,time_zone:'Asia/Kolkata'});
-      expect((await server.inject({method:'GET',url:'/api/tenant/settings',headers:{cookie:ownerCookie}})).json()).toEqual({allowSelfApproval:false,timeZone:'Asia/Kolkata'});
+      expect((await server.inject({method:'GET',url:'/api/tenant/settings',headers:{cookie:ownerCookie}})).json()).toEqual({allowSelfApproval:false,timeZone:'Asia/Kolkata',admin:true});
       const third=await server.inject({method:'POST',url:'/api/governed-agents',headers:{cookie:ownerCookie},payload:{governedId:governed.governedId,name:'Self approval test',question:'How many catalog objects are listed?',sourceIds:[source.connectionId]}});
       expect(third.statusCode).toBe(201);expect((third.json() as {version:number}).version).toBe(3);
       await withTenant(migrate,tenantId,async(db)=>db.query('UPDATE core.tenants SET allow_self_approval=true WHERE tenant_id=$1',[tenantId]));
