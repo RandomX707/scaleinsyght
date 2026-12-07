@@ -800,10 +800,13 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
     const current=await authenticatedSession(request);if(!current)return reply.code(401).send({error:'unauthorized'});
     const result=await withTenant(options.pool,current.tenantId,client=>client.query<{allow_self_approval:boolean;time_zone:string}>('SELECT allow_self_approval,time_zone FROM core.tenants WHERE tenant_id=$1',[current.tenantId]));
     const row=result.rows[0];if(!row)return reply.code(404).send({error:'tenant_not_found'});
-    return reply.send({allowSelfApproval:row.allow_self_approval,timeZone:row.time_zone});
+    return reply.send({allowSelfApproval:row.allow_self_approval,timeZone:row.time_zone,admin:await tenantAdmin(current.tenantId,current.userId)});
   });
   app.put<{Body:{allowSelfApproval?:unknown;timeZone?:unknown}}>('/api/tenant/settings',async(request,reply)=>{
     const current=await authenticatedSession(request);if(!current)return reply.code(401).send({error:'unauthorized'});
+    // Contract 1: configuration rights come from the admin role (7 Dec 2026: any signed-in member could change the
+    // tenant time zone and self-approval). Others can read the settings, never change them.
+    if(!await tenantAdmin(current.tenantId,current.userId))return reply.code(403).send({error:'admin_required'});
     const {allowSelfApproval,timeZone}=request.body??{};
     if(typeof allowSelfApproval!=='boolean'||typeof timeZone!=='string'||timeZone.length>100)return reply.code(400).send({error:'invalid_tenant_settings'});
     try{new Intl.DateTimeFormat('en-US',{timeZone}).format();}catch{return reply.code(400).send({error:'invalid_tenant_time_zone'});}
