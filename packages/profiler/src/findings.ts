@@ -128,7 +128,7 @@ export async function listFindings(pool: Pool, tenantId: string): Promise<{ find
     // (decision 88 follow-up, 7 Dec 2026; it showed nightly runs only).
     const nightly = await client.query<{ job_id: string; scheduled: boolean; created_at: Date; updated_at: Date; listed_count: number | null; profiled_count: number | null; checked_count: number | null; changed_count: number | null }>(
       `WITH latest AS(SELECT DISTINCT ON (connection_id) job_id,scheduled,created_at,updated_at,listed_count,profiled_count,checked_count,changed_count FROM profiler.jobs
-         WHERE tenant_id=$1 AND phase IS NOT NULL AND state IN ('COMPLETED','PARTIAL') ORDER BY connection_id,created_at DESC)
+         WHERE tenant_id=$1 AND state IN ('COMPLETED','PARTIAL') ORDER BY connection_id,created_at DESC)
        SELECT * FROM latest WHERE created_at>=(SELECT max(created_at) FROM latest)-interval '1 day' ORDER BY created_at`, [tenantId]);
     return {
       findings: rows.rows.map((row) => ({ findingId: row.finding_id, connectionId: row.connection_id, sourceName: row.source_name, jobId: row.job_id, jobType: row.job_type ?? 'profile', kind: row.kind, subject: row.subject, detail: row.detail,
