@@ -444,11 +444,13 @@ export async function runProfile(
   if (ids && input.refreshStatistics) await input.refreshStatistics();
   const findings: number = await recordFindings(pool, { tenantId: input.tenantId, connectionId: input.connectionId, jobId, before, inventory:new Set([...discovery.objects,...discovery.unchangedObjects,...discovery.excludedObjects,...discovery.listOnlyObjects,...discovery.inaccessibleObjects].map(object=>object.qualifiedName)), checked: discovery.objects.length + discovery.unchangedObjects.length, scannedObjects: new Set(profiles.map(({ object }) => object.qualifiedName)) });
   // Decision 88: alert about new objects once per schema: profiled when inside scope, recorded by name and type only
-  // when outside it or held by Controls. Objects this login cannot read are reported elsewhere, not here.
+  // when outside it, held by Controls, or not readable by this login.
   await alertNewObjects(pool, { tenantId: input.tenantId, connectionId: input.connectionId, jobId, scope, inventory: [
     ...[...discovery.objects, ...discovery.unchangedObjects].map((object) => ({ name: object.qualifiedName, type: object.type, mode: 'profile' })),
     ...discovery.listOnlyObjects.map((object) => ({ name: object.qualifiedName, type: object.type, mode: 'list_only' })),
     ...discovery.excludedObjects.map((object) => ({ name: object.qualifiedName, type: object.type, mode: 'exclude' })),
+    // Objects that exist but this login cannot read: alerted so someone can grant access (decision 88 follow-up).
+    ...discovery.inaccessibleObjects.map((object) => ({ name: object.qualifiedName, type: object.type, mode: 'inaccessible' })),
     // Functions and procedures this profile captured: recorded and alerted, no scope of their own.
     ...(await withTenant(pool, input.tenantId, (client) => client.query<{ qualified_name: string; kind: string }>(
       "SELECT DISTINCT qualified_name,kind FROM graph.definitions WHERE tenant_id=$1 AND source_id=$2 AND active AND kind IN ('function','procedure')",
