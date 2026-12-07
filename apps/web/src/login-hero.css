@@ -21,7 +21,7 @@
 .login-pills li { display:flex; align-items:center; gap:10px; padding:6px 12px; background:#fff; border:1px solid var(--line); border-radius:var(--radius-sm); color:#1E293B; font-size:13px; }
 .login-pills li::before { content:''; width:7px; height:7px; border-radius:2px; background:var(--primary); }
 
-.login-orbit { display:grid; justify-items:center; gap:22px; }
+.login-orbit { display:grid; justify-items:center; gap:60px; }
 .orbit-stage { position:relative; width:480px; height:480px; }
 .orbit-ring { position:absolute; inset:0; animation:orbit-turn 80s linear infinite; }
 .orbit-lines { position:absolute; inset:0; overflow:visible; }
@@ -43,15 +43,15 @@
 .orbit-hub small { color:var(--muted); font-size:10px; }
 .orbit-chip { position:absolute; top:calc(50% - 14px); display:flex; align-items:center; gap:7px; padding:5px 12px; background:#fff; border:1px solid var(--line); border-radius:999px; font-size:12px; font-weight:700; }
 .orbit-chip i { width:8px; height:8px; border-radius:50%; }
-.orbit-chip--profiler { left:-34px; color:#9A3412; border-color:#FED7AA; }
+.orbit-chip--profiler { left:6px; color:#9A3412; border-color:#FED7AA; }
 .orbit-chip--profiler i { background:#16A34A; animation:orbit-profiler 6s ease-in-out infinite; }
-.orbit-chip--analytic { right:-34px; color:#3D4AA8; border-color:#C7CDF5; }
+.orbit-chip--analytic { right:6px; color:#3D4AA8; border-color:#C7CDF5; }
 .orbit-chip--analytic i { background:var(--primary); }
 .orbit-card { position:absolute; width:228px; padding:12px 14px; background:#fff; border:1px solid var(--line); border-radius:12px; box-shadow:0 10px 28px rgba(15,23,42,.10); font-size:13px; }
 .orbit-card p { margin:0 0 4px; }
 .orbit-card small { color:var(--muted); font-size:11px; }
 .orbit-card--nightly { top:-34px; right:-34px; }
-.orbit-card--answer { bottom:8px; left:-40px; width:246px; }
+.orbit-card--answer { bottom:-44px; left:-40px; width:246px; }
 .orbit-card-eyebrow { display:flex; align-items:center; gap:6px; color:#9A3412; font-size:10px; font-weight:800; letter-spacing:.1em; text-transform:uppercase; }
 .orbit-card-eyebrow i { width:7px; height:7px; border-radius:50%; background:#16A34A; }
 .orbit-card-eyebrow span { margin-left:auto; color:#15803D; letter-spacing:0; text-transform:none; font-weight:700; }
