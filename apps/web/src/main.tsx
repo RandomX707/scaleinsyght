@@ -29,6 +29,7 @@ import { FindingsPanel, type Findings } from './findings.js';
 import { groupSensitiveFields } from './sensitive-groups.js';
 import { ConnectorGrantsPanel } from './connector-grants-panel.js';
 import { hiddenObjectsNote } from './connector-grants.js';
+import { ManageConnectionPanel } from './manage-connection.js';
 import { NewObjectsBanner, type NewObjectsAlert, type NewObjectsChoice } from './new-objects.js';
 import { errorCopy } from './error-copy.js';
 import { ScopeStep, scopeRules, type CatalogObject } from './scope-step.js';
@@ -253,7 +254,7 @@ function ConnectorsPage(props: { connections: Connection[]; reload: () => Promis
   const [connectionId,setConnectionId]=useState('');
   const [starting,setStarting]=useState(false);const startingRef=useRef(false);
   // Bug 6: run a profile of an active connection in the background, and remove a connection (history kept, agent retired).
-  const [removing,setRemoving]=useState<Connection|null>(null);
+  const [removing,setRemoving]=useState<Connection|null>(null);const [managing,setManaging]=useState<Connection|null>(null);
   async function runProfileNow(id:string){setError('');try{await api(`/api/connections/${id}/profile-jobs`,{method:'POST'});await props.reload();props.navigate(`/profile/${id}`);}catch(reason){setError(reason instanceof Error?reason.message:'The profile could not be started.');}}
   async function removeConnection(id:string){setError('');try{await api(`/api/connections/${id}`,{method:'DELETE'});setRemoving(null);await props.reload();}catch(reason){setRemoving(null);setError(reason instanceof Error?reason.message:'The connection could not be removed.');}}
   const [dbtReplacement,setDbtReplacement]=useState<Connection|null>(null);
@@ -332,14 +333,16 @@ function ConnectorsPage(props: { connections: Connection[]; reload: () => Promis
     <div className="actions"><Button size="small" onClick={()=>props.navigate('/bi-reports')}>Reports</Button>
     <Button size="small" onClick={()=>props.navigate('/lineage')}>View lineage</Button>
     <Button size="small" onClick={()=>{setTableauReplacement(connection);setTableauFile({file:null,warehouseId:''});setError('');}}>Upload new workbook</Button>
-    <Button size="small" onClick={()=>{if(window.confirm(`Remove ${connectionDisplayName(connection)}?`))void api(`/api/connections/${connection.connectionId}`,{method:'DELETE'}).then(props.reload).catch(reason=>setError(String(reason)));}}>Remove</Button></div></>:connection.connectorType==='dbt'?<><p>Warehouse: {connection.warehouseName??'Unavailable'}</p>
+    <Button size="small" onClick={()=>setManaging(connection)}>Manage</Button></div></>:connection.connectorType==='dbt'?<><p>Warehouse: {connection.warehouseName??'Unavailable'}</p>
     <p>Last import: {connection.dbtImport?new Date(connection.dbtImport.importedAt).toLocaleString():'Import date unavailable'}</p>
     {connection.dbtImport&&<p>{plural(connection.dbtImport.models,'model')} · {plural(connection.dbtImport.tests,'test')}</p>}
     <div className="actions"><Button size="small" onClick={()=>{setDbtReplacement(connection);setDbtFiles({manifest:null,catalog:null,warehouseId:''});setError('');}}>Upload new manifest</Button>
     <Button size="small" onClick={()=>props.navigate('/lineage')}>View lineage</Button>
-    <Button size="small" onClick={()=>{if(window.confirm(`Remove ${connectionDisplayName(connection)}?`))void api(`/api/connections/${connection.connectionId}`,{method:'DELETE'}).then(props.reload).catch(reason=>setError(String(reason)));}}>Remove</Button></div></>:(()=>{const status=profileStatus({state:connection.lastJobState,at:connection.lastJobAt??null,failure:connection.lastJobFailure??null,failed:connection.lastJobFailed??null,limited:connection.lastJobLimited??null,completedAt:connection.lastCompletedAt??null});
+    <Button size="small" onClick={()=>setManaging(connection)}>Manage</Button></div></>:(()=>{const status=profileStatus({state:connection.lastJobState,at:connection.lastJobAt??null,failure:connection.lastJobFailure??null,failed:connection.lastJobFailed??null,limited:connection.lastJobLimited??null,completedAt:connection.lastCompletedAt??null});
       return <><div className="connector-card-status"><Badge tone={connection.agentId?'good':'muted'}>{connection.agentId?'Agent created':'Connection active'}</Badge><Badge tone={status.tone}>{status.badge}</Badge>{connection.writeCapableLogin&&<Badge tone="warn">Write-capable login</Badge>}</div><p>{status.line}</p>{(connection.newObjects?.length??0)>0&&<p className="new-objects-summary"><Badge tone="warn">{plural(connection.newObjects!.length,'new-object alert')}</Badge> · <a href={`/profile/${connection.connectionId}`} onClick={event=>{event.preventDefault();props.navigate(`/profile/${connection.connectionId}`,{back:{label:'Connectors',url:'/connectors'}});}}>Review</a></p>}<div className="actions"><Button size="small" onClick={()=>props.navigate(`/profile/${connection.connectionId}`,{back:{label:'Connectors',url:'/connectors'}})}>Profile</Button><Button size="small" onClick={()=>props.navigate(`/dictionary?connection=${connection.connectionId}`,{back:{label:'Connectors',url:'/connectors'}})}>Dictionary</Button><Button size="small" onClick={()=>props.navigate(`/er?connection=${connection.connectionId}`,{back:{label:'Connectors',url:'/connectors'}})}>ER diagram</Button>
-        {status.canRun&&<Button size="small" onClick={()=>void runProfileNow(connection.connectionId)}>Run profile now</Button>}<Button size="small" onClick={()=>setRemoving(connection)}>Remove</Button></div></>;})()}</article>)}</div></section>)}</>}
+        {status.canRun&&<Button size="small" onClick={()=>void runProfileNow(connection.connectionId)}>Run profile now</Button>}<Button size="small" onClick={()=>setManaging(connection)}>Manage</Button></div></>;})()}</article>)}</div></section>)}</>}
+    {managing&&<ManageConnectionPanel connectionId={managing.connectionId} api={api} errorText={uiCopy} onClose={()=>setManaging(null)} onChanged={props.reload}
+      onRemove={()=>{const target=managing;setManaging(null);setRemoving(target);}} openControls={()=>{const target=managing;setManaging(null);props.navigate(`/controls?connection=${encodeURIComponent(target.connectionId)}`,{back:{label:'Connectors',url:'/connectors'}});}}/>}
     {removing&&<Modal title={`Remove ${connectionDisplayName(removing)}?`} open onClose={()=>setRemoving(null)}><p>Its agent is retired and it is no longer profiled or queried. Its stored credentials are deleted. Everything already learned about it is kept as history and stays visible for past dates; nothing in the source is changed.</p>
       <div className="actions"><Button onClick={()=>setRemoving(null)}>Cancel</Button><Button variant="primary" onClick={()=>void removeConnection(removing.connectionId)}>Remove connection</Button></div></Modal>}
     {dbtReplacement&&stage==='closed'&&<Modal title="Upload new manifest" open onClose={close}><form onSubmit={event=>{event.preventDefault();void importDbt();}}>

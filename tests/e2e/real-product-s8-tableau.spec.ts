@@ -70,7 +70,7 @@ test('s8_tableau_workbook_upload_card_reports_and_lineage_match_truth', async ({
   await expect(card).toContainText(`${worksheets} worksheets`);
   await expect(card).toContainText(`${datasources} data sources`);
   await expect(card).toContainText('Last import');
-  for (const name of ['Reports', 'View lineage', 'Upload new workbook', 'Remove']) await expect(card.getByRole('button', { name })).toBeVisible();
+  for (const name of ['Reports', 'View lineage', 'Upload new workbook', 'Manage']) await expect(card.getByRole('button', { name })).toBeVisible();
   for (const name of ['Profile', 'Dictionary', 'ER diagram']) await expect(card.getByRole('button', { name })).toHaveCount(0);
   await page.screenshot({ path: 'docs/acceptance/s8/tableau-card.png' });
 
