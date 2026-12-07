@@ -4,7 +4,7 @@ import { config } from 'dotenv';
 import { Pool, type PoolClient } from 'pg';
 import { withTenant } from '@scaleinsyght/db';
 import { activateConnection } from '@scaleinsyght/registry';
-import { matchTenantIdentifiers, replaceFieldFingerprints } from '@scaleinsyght/profiler';
+import { fingerprintSetDigest, matchTenantIdentifiers, replaceFieldFingerprints } from '@scaleinsyght/profiler';
 import { listIdEntities } from '@scaleinsyght/graph';
 import { inIdSample } from '@scaleinsyght/connectors';
 
@@ -84,5 +84,54 @@ describe('decision 84 (3) fingerprints are replaced only where values changed', 
     expect(matchedNew).toEqual(matchedBefore);
     expect(entitiesNew).toEqual(entitiesBefore);
     expect(entitiesNew.flatMap((entity) => entity.fields.map((field) => field.field)).sort()).toEqual(expect.arrayContaining(['public.patients.patient_id']));
+  });
+
+  it('d86_an_unchanged_value_set_is_not_staged_or_replaced_and_id_results_are_unchanged', async () => {
+    // Decision 86 (2): each field keeps a digest of its fingerprint set; the same set again (in any order, with
+    // duplicates) is neither staged nor replaced, and its changed-at time is kept. One changed sample flag or value is
+    // a different set and is written as before.
+    const tenantId = `fpd-${randomUUID()}`;
+    const userId = await withTenant(migrate, tenantId, async (db) => { await db.query('INSERT INTO core.tenants(tenant_id,name) VALUES($1,$1)', [tenantId]);
+      return (await db.query<{ user_id: string }>("INSERT INTO core.users(tenant_id,email,password_hash) VALUES($1,$2,'synthetic') RETURNING user_id", [tenantId, `${tenantId}@synthetic.example`])).rows[0]!.user_id; });
+    const sources = [(await activateConnection(app, { tenantId, principalId: userId, connectorType: 'postgres' })).connectionId, (await activateConnection(app, { tenantId, principalId: userId, connectorType: 'postgres' })).connectionId];
+    const fields = await withTenant(migrate, tenantId, async (db) => {
+      const make = async (source: string, table: string, column: string) => {
+        const name = `${table}.${column}`;
+        const dataset = (await db.query<{ asset_id: string }>("INSERT INTO graph.assets(tenant_id,source_id,asset_type,qualified_name,fingerprint) VALUES($1,$2,'dataset',$3,$4) RETURNING asset_id", [tenantId, source, table, print(tenantId, `d:${source}:${table}`)])).rows[0]!.asset_id;
+        const field = (await db.query<{ asset_id: string }>("INSERT INTO graph.assets(tenant_id,source_id,asset_type,qualified_name,fingerprint) VALUES($1,$2,'field',$3,$4) RETURNING asset_id", [tenantId, source, name, print(tenantId, `f:${source}:${name}`)])).rows[0]!.asset_id;
+        await db.query("INSERT INTO graph.relationships(tenant_id,family,relationship_type,from_asset_id,to_asset_id,granularity) VALUES($1,'structural','CONTAINS',$2,$3,'dataset')", [tenantId, dataset, field]);
+        await db.query("INSERT INTO graph.id_fields(tenant_id,asset_id,field_name,format_pattern,detection,confidence) VALUES($1,$2,$3,'alphanumeric','inferred',1)", [tenantId, field, name]);
+        return { id: field, name };
+      };
+      return { home: await make(sources[0]!, 'public.patients', 'patient_id'), ref: await make(sources[1]!, 'dbo.visits', 'patient_ref') };
+    });
+    const write = (field: { id: string; name: string }, set: string[], flip?: string) => withTenant(app, tenantId, async (db) =>
+      replaceFieldFingerprints(db, tenantId, field.id, field.name, set.map((value) => print(tenantId, value)), set.map((value) => value === flip ? !inIdSample(value) : inIdSample(value))));
+    const state = (field: { id: string }) => withTenant(app, tenantId, async (db) => ({
+      rows: (await db.query<{ ctid: string; fingerprint: string; in_sample: boolean }>("SELECT ctid::text,encode(fingerprint,'hex') AS fingerprint,in_sample FROM graph.id_fingerprints WHERE tenant_id=$1 AND asset_id=$2 ORDER BY fingerprint", [tenantId, field.id])).rows,
+      field: (await db.query<{ changed: string | null; digest: string | null }>("SELECT fingerprints_changed_at::text AS changed,encode(fingerprint_digest,'hex') AS digest FROM graph.id_fields WHERE tenant_id=$1 AND asset_id=$2", [tenantId, field.id])).rows[0]!,
+    }));
+    expect(await write(fields.home, values(1, 400))).toBe('replaced'); expect(await write(fields.ref, values(21, 600))).toBe('replaced');
+    const first = await state(fields.home);
+    expect(first.field.digest).toBe(fingerprintSetDigest(values(1, 400).map((value) => print(tenantId, value)), values(1, 400).map(inIdSample)).toString('hex'));
+    const matched = await matchTenantIdentifiers(app, tenantId); const entities = await listIdEntities(app, tenantId);
+    // The same set, reversed and with a duplicate: unchanged; no row rewritten, digest and changed-at time kept.
+    const again = [...values(1, 400)].reverse(); again.push(again[0]!);
+    expect(await write(fields.home, again)).toBe('unchanged');
+    expect(await state(fields.home)).toEqual(first);
+    expect(await listIdEntities(app, tenantId)).toEqual(entities);
+    expect((await matchTenantIdentifiers(app, tenantId)).matches).toBe(matched.matches);
+    // One sample flag different: a different set, written.
+    const flipped = values(1, 400)[7]!;
+    expect(await write(fields.home, values(1, 400), flipped)).toBe('replaced');
+    const after = await state(fields.home);
+    expect(after.field.digest).not.toBe(first.field.digest);
+    expect(after.rows.find((row) => row.fingerprint === print(tenantId, flipped).toString('hex'))!.in_sample).toBe(!inIdSample(flipped));
+    // One value different: written, and only that value's rows change.
+    expect(await write(fields.home, [...values(1, 399), 'PZZZZ'])).toBe('replaced');
+    expect((await state(fields.home)).rows.map((row) => row.fingerprint)).toContain(print(tenantId, 'PZZZZ').toString('hex'));
+    // An empty set clears the digest, so the next set is written in full.
+    expect(await write(fields.home, [])).toBe('replaced'); expect((await state(fields.home)).field.digest).toBeNull();
+    expect(await write(fields.home, values(1, 400))).toBe('replaced'); expect((await state(fields.home)).rows).toHaveLength(400);
   });
 });

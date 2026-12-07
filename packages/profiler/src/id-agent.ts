@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { columnScope, ID_SAMPLE_MINIMUM_DISTINCT, ID_SAMPLE_MODULUS, inIdSample, type ConnectorScope } from '@scaleinsyght/connectors';
 import type { Pool, PoolClient } from 'pg';
 import type { ReadOnlyConnector } from '@scaleinsyght/connectors';
@@ -53,15 +54,28 @@ export const ID_AGENT_FIELDS_SQL = `SELECT f.asset_id,f.qualified_name,d.qualifi
  * flag and key version), so every ID match and ID trace reads the same data. Fingerprints keep no history: they were
  * always the current set.
  */
-export async function replaceFieldFingerprints(client: PoolClient, tenantId: string, assetId: string, fieldName: string, fingerprints: Buffer[] | null, inSample: boolean[] | null): Promise<void> {
+/** Decision 86 (2): a digest of a field's fingerprint set, over its sorted (fingerprint, sample flag) pairs and key
+ * version. It reveals nothing a fingerprint does not; equal digests mean the stored rows are already exactly this set. */
+export function fingerprintSetDigest(fingerprints: Buffer[], inSample: boolean[]): Buffer {
+  const pairs = [...new Set(fingerprints.map((fingerprint, index) => `${fingerprint.toString('hex')}:${inSample[index] ? 1 : 0}`))].sort();
+  return createHash('sha256').update(`v1|${pairs.join(',')}`).digest();
+}
+
+export async function replaceFieldFingerprints(client: PoolClient, tenantId: string, assetId: string, fieldName: string, fingerprints: Buffer[] | null, inSample: boolean[] | null): Promise<'unchanged' | 'replaced'> {
   // When the set actually changed, the field says so: matching across connections is skipped when nothing it reads
   // changed since the last match (7 Dec 2026).
   const changed = () => client.query('UPDATE graph.id_fields SET fingerprints_changed_at=clock_timestamp() WHERE tenant_id=$1 AND asset_id=$2 AND field_name=$3', [tenantId, assetId, fieldName]);
+  const digest = (value: Buffer | null) => client.query('UPDATE graph.id_fields SET fingerprint_digest=$4 WHERE tenant_id=$1 AND asset_id=$2 AND field_name=$3', [tenantId, assetId, fieldName, value]);
   if (!fingerprints?.length) {
     const removed = await client.query('DELETE FROM graph.id_fingerprints WHERE tenant_id=$1 AND asset_id=$2 AND field_name=$3', [tenantId, assetId, fieldName]);
     if (removed.rowCount) await changed();
-    return;
+    await digest(null);
+    return 'replaced';
   }
+  // Decision 86 (2): the same set as stored is not staged or replaced; matching and the ID trace read the same rows.
+  const next = fingerprintSetDigest(fingerprints, inSample!);
+  const stored = await client.query<{ fingerprint_digest: Buffer | null }>('SELECT fingerprint_digest FROM graph.id_fields WHERE tenant_id=$1 AND asset_id=$2 AND field_name=$3', [tenantId, assetId, fieldName]);
+  if (stored.rows[0]?.fingerprint_digest?.equals(next)) return 'unchanged';
   await client.query('CREATE TEMPORARY TABLE IF NOT EXISTS id_fingerprints_current(fingerprint bytea NOT NULL, in_sample boolean NOT NULL, PRIMARY KEY (fingerprint, in_sample)) ON COMMIT DROP');
   await client.query('TRUNCATE pg_temp.id_fingerprints_current');
   for (let start = 0; start < fingerprints.length; start += 5_000) {
@@ -73,6 +87,8 @@ export async function replaceFieldFingerprints(client: PoolClient, tenantId: str
   const inserted = await client.query(`INSERT INTO graph.id_fingerprints(tenant_id,asset_id,field_name,fingerprint,in_sample,key_version)
       SELECT $1,$2,$3,c.fingerprint,c.in_sample,1 FROM pg_temp.id_fingerprints_current c ON CONFLICT DO NOTHING`, [tenantId, assetId, fieldName]);
   if ((deleted.rowCount ?? 0) + (inserted.rowCount ?? 0) > 0) await changed();
+  await digest(next);
+  return 'replaced';
 }
 
 export async function runIdAgent(pool: Pool, input: { tenantId: string; connectionId: string; connector: ReadOnlyConnector; masterKey?: Uint8Array; scope?:ConnectorScope;
@@ -105,7 +121,7 @@ export async function runIdAgent(pool: Pool, input: { tenantId: string; connecti
   // transaction at the end, and progress is reported after every step.
   const fields = candidates.filter((candidate) => !columnScope(input.scope, candidate.table, candidate.column));
   // One progress step per field fingerprinted; matching across connections is its own step (matchTenantIdentifiers).
-  const planned = fields.length; let done = 0; let fingerprinted = 0; let skipped = 0; let reused = 0;
+  const planned = fields.length; let done = 0; let fingerprinted = 0; let skipped = 0; let reused = 0; let unchanged = 0;
   // Decision 86 (1): where the time goes, summed over fields (milliseconds only, never values).
   const spent = { read: 0, hash: 0, store: 0 }; const started = performance.now();
   const timed = async <T>(part: keyof typeof spent, work: () => Promise<T>): Promise<T> => { const at = performance.now(); try { return await work(); } finally { spent[part] += performance.now() - at; } };
@@ -160,7 +176,7 @@ export async function runIdAgent(pool: Pool, input: { tenantId: string; connecti
          ON CONFLICT(tenant_id,asset_id,field_name) DO UPDATE SET entity_hint=EXCLUDED.entity_hint,format_pattern=EXCLUDED.format_pattern,detection=EXCLUDED.detection,confidence=EXCLUDED.confidence,active=true,sampled=EXCLUDED.sampled,unbroken_run=EXCLUDED.unbroken_run,detected_at=clock_timestamp()`,
         [input.tenantId, candidate.assetId, candidate.name, candidate.home ?? candidate.table, format, candidate.declared ? 'declared' : 'inferred', candidate.tagged ? 1 : 0.9, sampled, run]);
       // Fingerprints are the field's current value set, never mixed across runs (decision 84 (3): only changed ones are replaced).
-      await replaceFieldFingerprints(client, input.tenantId, candidate.assetId, candidate.name, fingerprints, inSample);
+      if (await replaceFieldFingerprints(client, input.tenantId, candidate.assetId, candidate.name, fingerprints, inSample) === 'unchanged') unchanged++;
       if (fingerprints?.length) fingerprinted++;
     }));
     await step();
@@ -170,7 +186,7 @@ export async function runIdAgent(pool: Pool, input: { tenantId: string; connecti
       [input.tenantId, input.connectionId, candidates.map((candidate) => candidate.assetId)]);
     // Logged against the tenant's ID agent (decision 52): counts only, never identifier values. Matching across
     // connections runs separately, once no profile of the tenant is still running (matchTenantIdentifiers).
-    await recordAgentRun(client, { tenantId: input.tenantId, agentId: await tenantAgent(client, input.tenantId, 'id'), connectionId: input.connectionId, payload: { action: 'detect', fields: candidates.length, fingerprinted, reused, skipped,
+    await recordAgentRun(client, { tenantId: input.tenantId, agentId: await tenantAgent(client, input.tenantId, 'id'), connectionId: input.connectionId, payload: { action: 'detect', fields: candidates.length, fingerprinted, unchanged, reused, skipped,
       read_ms: Math.round(spent.read), hash_ms: Math.round(spent.hash), store_ms: Math.round(spent.store), total_ms: Math.round(performance.now() - started) } });
     return { fields: candidates.length, fingerprinted, reused, skipped, matches: 0 };
   });
