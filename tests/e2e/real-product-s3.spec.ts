@@ -89,10 +89,13 @@ test('s3_empty_tenant_uploads_workbook_profiles_and_answers_with_evidence', asyn
   // Grouped by object (7 Dec 2026): each sheet heads its tagged columns.
   for (const field of Object.keys(truth.sensitiveColumns)) {
     const shown = displayName(field); const sheet = shown.slice(0, shown.indexOf('.')); const column = shown.slice(shown.indexOf('.') + 1);
-    await expect(page.locator('.sensitive-groups > li').filter({ hasText: new RegExp(`^${sheet}\\b`) }).locator('li').filter({ hasText: `${column} ·` }).first()).toBeVisible();
+    await expect(page.locator('.sensitive-groups > li').filter({ has: page.locator('b', { hasText: new RegExp(`^${sheet}$`) }) }).locator('li').filter({ hasText: `${column} ·` }).first()).toBeVisible();
   }
   // The Registrations sheet has no header notes; its sensitive columns are still classified and marked inferred.
-  for (const field of Object.keys(truth.expectedInferredSensitivity)) await expect(page.locator('li').filter({ hasText: `${displayName(field)} ·` }).first()).toContainText('inferred');
+  for (const field of Object.keys(truth.expectedInferredSensitivity)) {
+    const shown = displayName(field); const sheet = shown.slice(0, shown.indexOf('.')); const column = shown.slice(shown.indexOf('.') + 1);
+    await expect(page.locator('.sensitive-groups > li').filter({ has: page.locator('b', { hasText: new RegExp(`^${sheet}$`) }) }).locator('li').filter({ hasText: `${column} ·` }).first()).toContainText('inferred');
+  }
   await page.screenshot({ path: 'docs/acceptance/s3/profile.png', fullPage: true });
 
   // ER: the three sheet relationships, all inferred, with measured confidence.
