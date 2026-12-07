@@ -49,8 +49,16 @@ export async function recordFirstBaseline(client: PoolClient, tenantId: string, 
 export async function alertNewObjects(pool: Pool, input: { tenantId: string; connectionId: string; jobId: string; scope: ConnectorScope | undefined; inventory: Inventory }): Promise<number> {
   const { scope } = input;
   if (!scope?.knownObjects || scope.policy?.newObjects === 'ignore') return 0;
-  const known = scope.knownObjects;
-  const decided = new Set([...(scope.profile ?? []), ...(scope.listOnly ?? []), ...(scope.exclude ?? [])]);
+  // Read again now, not from the scope the profile started with: an alert answered while this profile ran (on 4284,
+  // OK clicked 5 s after the run started) must not be raised again for the same objects (7 Dec 2026).
+  const now = await withTenant(pool, input.tenantId, async (client) => ({
+    known: [...(await client.query<{ name: string }>(
+      `SELECT unnest(known_objects) AS name FROM registry.connection_baselines WHERE tenant_id=$1 AND connection_id=$2
+       UNION SELECT unnest(known_objects) FROM registry.connection_controls WHERE tenant_id=$1 AND connection_id=$2`, [input.tenantId, input.connectionId])).rows.map((row) => row.name)],
+    decided: (await client.query<{ name: string }>('SELECT qualified_name AS name FROM registry.connection_scopes WHERE tenant_id=$1 AND connection_id=$2', [input.tenantId, input.connectionId])).rows.map((row) => row.name),
+  }));
+  const known = new Set([...scope.knownObjects, ...now.known]);
+  const decided = new Set([...(scope.profile ?? []), ...(scope.listOnly ?? []), ...(scope.exclude ?? []), ...now.decided]);
   const fresh = [...new Map(input.inventory.filter((item) => !known.has(item.name) && !decided.has(item.name)).map((item) => [item.name, item])).values()];
   if (!fresh.length) return 0;
   const holding = scope.policy?.newObjects === 'approve';
