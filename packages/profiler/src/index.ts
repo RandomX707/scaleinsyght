@@ -13,7 +13,7 @@ import { detectCopies } from './copies.js';
 import { inferProbableCopies } from './probable-copy.js';
 export { inferProbableCopies, flipProbableCopy, rejectProbableCopy, findProbableCopies, copyDirection, typeFamily, rowCountsAgree, columnsMatch, copyDifferences, copyExplanation, COLLECTOR as PROBABLE_COPY_COLLECTOR, type CopyTable, type CopyDirection } from './probable-copy.js';
 import { claimDiscovery, finishDiscovery, heartbeat, holdDiscovery, reportDiscovery, StaleDiscoveryJobError, type DiscoveryJob } from './discovery-jobs.js';
-import { relinkDbtWarehouseSources, parseStatementLineageNamed, statementHash, writeStatementLineage, SqlParserUnavailable, type LineageDialect, type StatementLineage } from '@scaleinsyght/graph';
+import { relinkDbtWarehouseSources, parseStatementLineageNamed, statementHash, writeStatementLineage, SqlParserUnavailable, SqlParserTimedOut, type LineageDialect, type StatementLineage } from '@scaleinsyght/graph';
 
 export interface ScopeRule {
   qualifiedName: string;
@@ -515,7 +515,7 @@ const LINEAGE_DIALECTS: Partial<Record<string, LineageDialect>> = { postgres: 'p
 
 /** Parses every in-scope view's SQL with the SQLGlot service and writes table and column data flow with parsed evidence.
  * A view whose SQL is hidden, unparseable, or reads something the connection does not expose gets an explicit gap. */
-async function collectViewLineage(pool: Pool, input: { tenantId: string; connectionId: string; connector: ReadOnlyConnector }): Promise<ProfileSummary['lineage']> {
+export async function collectViewLineage(pool: Pool, input: { tenantId: string; connectionId: string; connector: ReadOnlyConnector }): Promise<ProfileSummary['lineage']> {
   const dialect = LINEAGE_DIALECTS[input.connector.type];
   if (!dialect || !input.connector.viewDefinitions) return undefined;
   const known = await withTenant(pool, input.tenantId, (client) => client.query<{ asset_id: string; qualified_name: string; asset_type: 'dataset' | 'field'; data_type: string | null }>(
@@ -536,8 +536,9 @@ async function collectViewLineage(pool: Pool, input: { tenantId: string; connect
     if (!view.definition) { parsed.push({ target: view.qualifiedName, hash: '', failure: 'The view definition is hidden by the source (for example encrypted), so its lineage is unknown' }); continue; }
     try { parsed.push({ target: view.qualifiedName, hash: statementHash(view.definition), lineage: await parseStatementLineageNamed({ sql: view.definition, dialect, tables, default_schema: view.schema }) }); }
     catch (error) {
-      parsed.push({ target: view.qualifiedName, hash: statementHash(view.definition), failure: error instanceof SqlParserUnavailable
-        ? 'The SQL parser was unavailable during profiling, so this view\'s lineage was not collected' : `The view SQL could not be parsed (${error instanceof Error ? error.message.replaceAll('_', ' ') : 'parse failed'})` });
+      parsed.push({ target: view.qualifiedName, hash: statementHash(view.definition), failure: error instanceof SqlParserTimedOut
+        ? 'The SQL parser timed out on this view\'s SQL (over 15 seconds), so its lineage was not collected this time'
+        : error instanceof SqlParserUnavailable ? 'The SQL parser was unavailable during profiling, so this view\'s lineage was not collected' : `The view SQL could not be parsed (${error instanceof Error ? error.message.replaceAll('_', ' ') : 'parse failed'})` });
     }
   }
   if (!parsed.length) return { views: 0, tableEdges: 0, columnEdges: 0, gaps: 0 };
@@ -554,6 +555,15 @@ async function collectViewLineage(pool: Pool, input: { tenantId: string; connect
         assets: { dataset: (name) => datasets.get(name), field: (name) => fields.get(name) },
         evidenceMethod: 'parsed', collector: `${input.connector.type}-view-sql-v1`, evidenceType: 'parsed_view_sql', statementHash: item.hash });
       totals.views++; totals.tableEdges += written.tableEdges; totals.columnEdges += written.columnEdges; totals.gaps += written.gaps;
+      // 7 Dec 2026: an earlier run that could not parse this view left a gap saying its lineage was not collected; now
+      // that it is, that gap is closed by the lineage that answers it (a gap is never deleted, contract 6).
+      await client.query(
+        `UPDATE graph.gaps g SET closed_by_assertion_id=a.assertion_id
+         FROM (SELECT x.assertion_id FROM graph.relationships r JOIN graph.assertions x ON x.tenant_id=r.tenant_id AND x.relationship_id=r.relationship_id AND x.valid_to IS NULL AND x.evidence_method='parsed'
+               WHERE r.tenant_id=$1 AND r.to_asset_id=$2 AND r.family='data_flow' ORDER BY r.granularity='dataset' DESC,x.assertion_id LIMIT 1) a
+         WHERE g.tenant_id=$1 AND g.between_asset_ids=ARRAY[$2]::uuid[] AND g.closed_by_assertion_id IS NULL
+           AND (g.reason LIKE 'The SQL parser was unavailable%' OR g.reason LIKE 'The SQL parser timed out%' OR g.reason LIKE 'The view SQL could not be parsed%' OR g.reason LIKE 'The view definition is hidden%')`,
+        [input.tenantId, datasets.get(item.target)!]);
     }
     return totals;
   });
