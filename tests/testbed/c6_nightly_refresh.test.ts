@@ -60,7 +60,11 @@ describe('S6 nightly refresh, findings and review', () => {
     const first = await findings();
     expect(first.findings.map((item) => [item.kind, item.subject]).sort()).toEqual([['probable_relationship', 'public.shop_orders.customer_id → public.customers.customer_id'], ['sensitive_column', 'public.customers.contact_email']]);
     const schedule = await withTenant(adminPool, tenantId, async (db) => (await db.query<{ hours: number }>('SELECT extract(epoch FROM next_run_at-clock_timestamp())/3600 AS hours FROM profiler.nightly_schedules WHERE tenant_id=$1 AND connection_id=$2', [tenantId, connectionId])).rows[0]);
-    expect(Number(schedule!.hours)).toBeGreaterThan(23); expect(Number(schedule!.hours)).toBeLessThanOrEqual(24);
+    // Decision 87: the first refresh is the connection's first slot in the tenant's night window (default 01:00 to 05:00,
+    // Asia/Kolkata) at least 12 hours after its first profile.
+    expect(Number(schedule!.hours)).toBeGreaterThanOrEqual(12); expect(Number(schedule!.hours)).toBeLessThan(36);
+    const local = await withTenant(adminPool, tenantId, async (db) => (await db.query<{ local: string }>("SELECT to_char(next_run_at AT TIME ZONE 'Asia/Kolkata','HH24:MI') AS local FROM profiler.nightly_schedules WHERE tenant_id=$1", [tenantId])).rows[0]!.local);
+    expect(local >= '01:00' && local < '05:00').toBe(true);
   });
 
   it('s6_the_scheduled_refresh_finds_each_source_change_by_name_and_count', async () => {
@@ -72,7 +76,7 @@ describe('S6 nightly refresh, findings and review', () => {
     await withTenant(adminPool, tenantId, (db) => db.query('UPDATE profiler.nightly_schedules SET next_run_at=clock_timestamp()-interval \'1 minute\' WHERE tenant_id=$1', [tenantId]));
     let due = await claimDueNightly(workerPool);
     while (due && due.tenantId !== tenantId) due = await claimDueNightly(workerPool);
-    expect(due).toEqual({ tenantId, connectionId });
+    expect(due).toMatchObject({ tenantId, connectionId, skipped: false });
     const connector = await connectorForConnection(workerPool, tenantId, connectionId);
     try { await runProfile(workerPool, { tenantId, connectionId, connector, jobType: 'nightly' }); } finally { await connector.close?.(); }
     const result = await findings();

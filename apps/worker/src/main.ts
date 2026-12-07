@@ -33,7 +33,7 @@ for(const signal of ['SIGINT','SIGTERM'] as const)process.on(signal,()=>{stoppin
 /** A due nightly refresh (decision 48) is queued as a background job (K10) and runs like any other profile: leased,
  * fenced and resumable. If the connection already has a profile queued or running, that one stands for tonight. */
 async function dispatchDueNightly():Promise<boolean>{
- try{const job=await queueDueNightly(pool);if(!job)return false;if(!job.queued)console.error(`Nightly refresh for connection ${job.connectionId} skipped: a profile is already ${job.state.toLowerCase()}`);}
+ try{const job=await queueDueNightly(pool);if(!job)return false;if(job.skipped)console.error(`Nightly refresh for connection ${job.connectionId} skipped: the night window had closed before the worker claimed it`);else if(!job.queued)console.error(`Nightly refresh for connection ${job.connectionId} skipped: a profile is already ${job.state.toLowerCase()}`);}
  catch(error){console.error('Nightly refresh could not be queued:',error instanceof Error&&/^[a-z_]+$/.test(error.message)?error.message:'nightly_refresh_failed');}
  return true;
 }
