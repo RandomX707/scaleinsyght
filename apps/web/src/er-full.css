@@ -43,3 +43,9 @@
 .er-full-links marker path, .er-full marker path { fill: var(--good); }
 .er-full-legend { padding: 8px 16px 10px; border-top: 1px solid var(--line); }
 @media (prefers-reduced-motion: no-preference) { .er-full-table.is-dim, .er-full-links .er-link { transition: opacity .15s; } }
+/* What a view is built on (7 Dec 2026): lineage evidence colours (parsed solid blue, declared solid green), thinner than
+   key relationships and with no arrow head, so a data flow is never read as a key. */
+.er-full-builton path { fill:none; stroke-width:1.5px; vector-effect:non-scaling-stroke; opacity:.85; }
+.er-builton--parsed path { stroke:#2563EB; }
+.er-builton--declared path { stroke:var(--good); }
+.er-legend i.er-legend-builton { border-top:2px solid #2563EB; }
