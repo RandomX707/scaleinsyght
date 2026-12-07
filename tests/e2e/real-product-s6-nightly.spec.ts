@@ -67,7 +67,10 @@ test('s6_refresh_from_the_approval_matrix_finds_source_changes_and_a_dismissal_i
   await expect(rows.filter({ hasText: 'public.shop_orders changed: added channel.' })).toContainText('Schema change');
   await expect(rows.filter({ hasText: 'public.legacy_codes was dropped from the source.' })).toContainText('Schema change');
   await expect(rows.filter({ hasText: 'public.customers went from 30 to 60 rows.' })).toContainText('Data anomaly');
-  await expect(rows.filter({ hasText: 'New table public.returns with 1 column and 5 rows.' })).toContainText('New table');
+  // Decision 88: the new table was inside scope, so it was profiled and is reported once, by the new-objects alert.
+  const added = rows.filter({ hasText: /^New objects found in Shop database: 1 table in public, profiled on \d{1,2} [A-Z][a-z]{2}\./ });
+  await expect(added).toContainText('New objects');
+  for (const name of ['Keep', 'List only from now on', 'Exclude from now on']) await expect(added.getByRole('button', { name, exact: true })).toBeVisible();
   await page.screenshot({ path: 'docs/acceptance/s6/approval-matrix.png', fullPage: true });
 
   await page.getByRole('tab', { name: 'All' }).click();
