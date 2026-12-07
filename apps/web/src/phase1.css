@@ -105,3 +105,6 @@
 .held-banner .faint, .cards article .held-banner .faint { color:var(--muted); }
 .cards article .held-choices .ui-button--primary { background:var(--primary); border-color:var(--primary); color:#fff; }
 .cards article .held-choices button { margin-top:0; }
+
+.profile-totals-note,.dict-totals-note { margin:8px 0 0; color:var(--muted); font-size:12px; }
+.new-objects-summary { display:flex; align-items:center; gap:6px; margin:0; font-size:12px; }

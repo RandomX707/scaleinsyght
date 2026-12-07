@@ -224,6 +224,7 @@ export function DictionaryPage(props: { connectionId: string; navigate: Navigate
         </div>}
         <SegmentedControl label="Standard or custom" selected={shownTab ?? 'standard'} onSelect={(id) => setTab(id as Tab)}
           items={(['standard', 'custom'] as Tab[]).map((item) => ({ id: item, label: <>{TAB_LABEL[item]} <span className="dict-seg-count">{number(list?.counts[item] ?? 0)}</span></> }))} />
+        <p className="dict-totals-note">Standard counts base tables. Custom counts views, materialized views, functions, procedures and packages. Objects this login cannot read are counted under Not accessible on the Profile page.</p>
         <Input type="search" aria-label="Search tables, columns or SQL code" placeholder="Search names, columns, SQL" value={query} onChange={(event) => setQuery(event.target.value)} />
         {list && shownTab && list.descriptions && descriptionLine(list.descriptions) && <div className="dict-approve-all">
           <span>Descriptions {debounced ? 'matching this search' : `on ${TAB_LABEL[shownTab]}`}: {descriptionLine(list.descriptions)}</span>

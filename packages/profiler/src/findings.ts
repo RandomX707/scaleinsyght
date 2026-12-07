@@ -107,7 +107,7 @@ export async function recordFindings(pool: Pool, input: { tenantId: string; conn
 export type FindingRow = { findingId: string; connectionId: string; sourceName: string; jobId: string; jobType: string; kind: string; subject: string; detail: Record<string, unknown>; foundAt: string; status: string; decidedAt: string | null };
 
 /** Findings for the Approval matrix with the latest nightly run's summary. */
-export async function listFindings(pool: Pool, tenantId: string): Promise<{ findings: FindingRow[]; lastNight: { jobIds: string[]; scheduled: boolean; startedAt: string | null; connections: number; profiled: number; listed: number; checked: number | null; changed: number | null } }> {
+export async function listFindings(pool: Pool, tenantId: string): Promise<{ findings: FindingRow[]; lastNight: { jobIds: string[]; scheduled: boolean; startedAt: string | null; finishedAt: string | null; connections: number; profiled: number; listed: number; checked: number | null; changed: number | null } }> {
   return withTenant(pool, tenantId, async (client) => {
     const rows = await client.query<{ finding_id: string; connection_id: string; source_name: string; job_id: string; job_type: string | null; kind: string; subject: string; detail: Record<string, unknown>; found_at: Date; status: string; decided_at: Date | null }>(
       `SELECT f.finding_id,f.connection_id,coalesce(nullif(c.display_name,''),c.connector_type) AS source_name,f.job_id,j.job_type,f.kind,f.subject,f.detail ||
@@ -123,15 +123,18 @@ export async function listFindings(pool: Pool, tenantId: string): Promise<{ find
        LEFT JOIN registry.connections fc ON fc.tenant_id=fa.tenant_id AND fc.connection_id=fa.source_id
        LEFT JOIN registry.connections tc ON tc.tenant_id=ta.tenant_id AND tc.connection_id=ta.source_id
        LEFT JOIN profiler.jobs j ON j.tenant_id=f.tenant_id AND j.job_id=f.job_id WHERE f.tenant_id=$1 ORDER BY f.found_at DESC,f.subject LIMIT 500`, [tenantId]);
-    // "Last night" is the most recent nightly run of each connection within a day of the newest one.
-    const nightly = await client.query<{ job_id: string; scheduled: boolean; created_at: Date; listed_count: number | null; profiled_count: number | null; checked_count: number | null; changed_count: number | null }>(
-      `WITH newest AS (SELECT scheduled FROM profiler.jobs WHERE tenant_id=$1 AND job_type='nightly' AND state='COMPLETED' ORDER BY created_at DESC LIMIT 1),
-       latest AS(SELECT DISTINCT ON (connection_id) job_id,scheduled,created_at,listed_count,profiled_count,checked_count,changed_count FROM profiler.jobs WHERE tenant_id=$1 AND job_type='nightly' AND state='COMPLETED' AND scheduled=(SELECT scheduled FROM newest) ORDER BY connection_id,created_at DESC)
+    // The latest refresh: each connection's most recent finished profile of any kind (nightly, "Run profile now",
+    // discovery), within a day of the newest one, so findings and alerts from a profile a person ran show there too
+    // (decision 88 follow-up, 7 Dec 2026; it showed nightly runs only).
+    const nightly = await client.query<{ job_id: string; scheduled: boolean; created_at: Date; updated_at: Date; listed_count: number | null; profiled_count: number | null; checked_count: number | null; changed_count: number | null }>(
+      `WITH latest AS(SELECT DISTINCT ON (connection_id) job_id,scheduled,created_at,updated_at,listed_count,profiled_count,checked_count,changed_count FROM profiler.jobs
+         WHERE tenant_id=$1 AND state IN ('COMPLETED','PARTIAL') ORDER BY connection_id,created_at DESC)
        SELECT * FROM latest WHERE created_at>=(SELECT max(created_at) FROM latest)-interval '1 day' ORDER BY created_at`, [tenantId]);
     return {
       findings: rows.rows.map((row) => ({ findingId: row.finding_id, connectionId: row.connection_id, sourceName: row.source_name, jobId: row.job_id, jobType: row.job_type ?? 'profile', kind: row.kind, subject: row.subject, detail: row.detail,
         foundAt: row.found_at.toISOString(), status: row.status, decidedAt: row.decided_at?.toISOString() ?? null })),
-      lastNight: { scheduled: nightly.rows.at(-1)?.scheduled ?? false, jobIds: nightly.rows.map((row) => row.job_id), startedAt: nightly.rows.at(-1)?.created_at.toISOString() ?? null, connections: nightly.rows.length,
+      lastNight: { scheduled: nightly.rows.length > 0 && nightly.rows.every((row) => row.scheduled), jobIds: nightly.rows.map((row) => row.job_id), startedAt: nightly.rows[0]?.created_at.toISOString() ?? null,
+        finishedAt: nightly.rows.length ? new Date(Math.max(...nightly.rows.map((row) => row.updated_at.getTime()))).toISOString() : null, connections: nightly.rows.length,
         checked: nightly.rows.length && nightly.rows.every(row=>row.checked_count!==null) ? nightly.rows.reduce((sum,row)=>sum+row.checked_count!,0) : null,
         changed: nightly.rows.length && nightly.rows.every(row=>row.changed_count!==null) ? nightly.rows.reduce((sum,row)=>sum+row.changed_count!,0) : null,
         profiled: nightly.rows.reduce((total, row) => total + Number(row.profiled_count ?? 0), 0), listed: nightly.rows.reduce((total, row) => total + Number(row.listed_count ?? 0), 0) },
