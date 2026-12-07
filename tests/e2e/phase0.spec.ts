@@ -34,6 +34,28 @@ test('phase0_login_without_a_tenant_link_uses_the_workspace_field',async({page,b
  finally{await prototype.close();}
 });
 
+test('login_page_makes_no_external_requests_and_stops_all_motion_under_reduced_motion',async({browser})=>{
+ // Decision 90: the redesigned login is frontend only; it requests nothing outside the app, and under
+ // prefers-reduced-motion nothing animates (the finished state is shown).
+ for(const reducedMotion of ['no-preference','reduce'] as const){
+  const context=await browser.newContext({viewport:{width:1440,height:900},reducedMotion});const page=await context.newPage();
+  const external:string[]=[];page.on('request',request=>{const url=new URL(request.url());if(!['127.0.0.1','localhost'].includes(url.hostname)&&url.protocol!=='data:')external.push(url.href);});
+  try{
+   await page.goto('/login');await expect(page.getByRole('heading',{name:'Sign in'})).toBeVisible();
+   await expect(page.getByRole('heading',{name:'Scale Insyght'})).toBeVisible();
+   await expect(page.getByText('Connect your sources. Agents profile them, map how data flows between them, and answer questions with the evidence.',{exact:true})).toBeVisible();
+   await expect(page.getByRole('button',{name:'Sign in',exact:true})).toBeVisible();
+   await expect(page.getByText('New here? Access is by invitation from your workspace admin.',{exact:true})).toBeVisible();
+   // The orbit is decorative: hidden from assistive technology.
+   await expect(page.locator('.login-orbit')).toHaveAttribute('aria-hidden','true');
+   const running=await page.evaluate(()=>document.getAnimations().filter(animation=>animation.playState==='running').length);
+   if(reducedMotion==='reduce')expect(running).toBe(0);else expect(running).toBeGreaterThan(0);
+   if(reducedMotion==='no-preference')await page.screenshot({path:'docs/acceptance/login/login.png'});
+   expect(external).toEqual([]);
+  }finally{await context.close();}
+ }
+});
+
 test('phase0_golden_login_reaches_empty_home_and_tenant_usage',async({page})=>{
  // Decision 67 follow-up: the app serves its own fonts and calls no third-party font host.
  const fontHosts:string[]=[];page.on('request',request=>{const host=new URL(request.url()).hostname;if(/fonts\.(googleapis|gstatic)\.com$/.test(host))fontHosts.push(host);});
