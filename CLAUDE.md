@@ -423,7 +423,7 @@ Open `docs/prototype/index.html` and click through every screen before building 
 - **What to include:** groups, each set to Profile and query, List only, or Exclude, with per-object overrides.
 - **Name rules**, ordered, first match wins.
 - **Column rules:** mask or exclude.
-- **New objects:** send to the Approval matrix (default), apply rules automatically, or ignore.
+- **New objects:** inside scope they are profiled and alerted; outside scope they are recorded by name and type only and alerted, asking whether to add them. "Hold new objects until approved" (off by default) holds them even inside scope (decision 88).
 - **On leaving scope:** keep history marked out of scope (default), or delete.
 - **Approval:** "Changes need approval" is on by default. A sticky bar lists unsaved changes; saving creates an Approval matrix item when approval is on.
 

@@ -3,7 +3,7 @@ import type { Pool, PoolClient } from 'pg';
 import { EncryptedArtifactStore, type StoredArtifact } from '@scaleinsyght/artifacts';
 import { objectScope, type ControlsPolicy, type ConnectorScope, type DiscoveryResult, type ObjectProfile, type ReadOnlyConnector, type ScopeMode, type SkippedReference, type TableKeys } from '@scaleinsyght/connectors';
 import { withTenant } from '@scaleinsyght/db';
-import { askAboutNewObjects, recordFirstBaseline } from './new-objects.js';
+import { alertNewObjects, recordFirstBaseline } from './new-objects.js';
 import { runIdAgent, whenProfilesFinished } from './id-agent.js';
 import { captureDefinitions } from './definitions.js';
 export { analyseDefinition, captureDefinitions, classifyCatalogReferences, type DefinitionCatalog } from './definitions.js';
@@ -91,9 +91,10 @@ export async function readEffectiveScope(pool:Pool, tenantId:string, connectionI
     'SELECT policy,known_objects FROM registry.connection_controls WHERE tenant_id=$1 AND connection_id=$2',
     [tenantId,connectionId],
   )).rows[0]);
-  if (saved) return {...scope,policy:saved.policy,knownObjects:new Set(saved.known_objects)};
-  // Decision 88: without saved Controls, the objects known from the connection's last completed profile.
+  // Decision 88: the objects the connection knew: its baseline (with its functions and procedures) and, once Controls
+  // are saved, their list too.
   const baseline=await readBaseline(pool,tenantId,connectionId);
+  if (saved) return {...scope,policy:saved.policy,knownObjects:new Set([...saved.known_objects,...(baseline??[])])};
   return baseline ? {...scope,knownObjects:new Set(baseline)} : scope;
 }
 
@@ -442,9 +443,16 @@ export async function runProfile(
   // Again after the ID agent rewrote this connection's fingerprints, before matching across connections reads them.
   if (ids && input.refreshStatistics) await input.refreshStatistics();
   const findings: number = await recordFindings(pool, { tenantId: input.tenantId, connectionId: input.connectionId, jobId, before, inventory:new Set([...discovery.objects,...discovery.unchangedObjects,...discovery.excludedObjects,...discovery.listOnlyObjects,...discovery.inaccessibleObjects].map(object=>object.qualifiedName)), checked: discovery.objects.length + discovery.unchangedObjects.length, scannedObjects: new Set(profiles.map(({ object }) => object.qualifiedName)) });
-  // Decision 88: objects outside the known ones were recorded by name and type only; ask about them once per schema.
-  await askAboutNewObjects(pool, { tenantId: input.tenantId, connectionId: input.connectionId, jobId, scope,
-    inventory: [...discovery.objects, ...discovery.unchangedObjects, ...discovery.excludedObjects, ...discovery.listOnlyObjects, ...discovery.inaccessibleObjects].map((object) => ({ name: object.qualifiedName, type: object.type })) });
+  // Decision 88: alert about new objects once per schema: profiled when inside scope, recorded by name and type only
+  // when outside it or held by Controls. Objects this login cannot read are reported elsewhere, not here.
+  await alertNewObjects(pool, { tenantId: input.tenantId, connectionId: input.connectionId, jobId, scope, inventory: [
+    ...[...discovery.objects, ...discovery.unchangedObjects].map((object) => ({ name: object.qualifiedName, type: object.type, mode: 'profile' })),
+    ...discovery.listOnlyObjects.map((object) => ({ name: object.qualifiedName, type: object.type, mode: 'list_only' })),
+    ...discovery.excludedObjects.map((object) => ({ name: object.qualifiedName, type: object.type, mode: 'exclude' })),
+    // Functions and procedures this profile captured: recorded and alerted, no scope of their own.
+    ...(await withTenant(pool, input.tenantId, (client) => client.query<{ qualified_name: string; kind: string }>(
+      "SELECT DISTINCT qualified_name,kind FROM graph.definitions WHERE tenant_id=$1 AND source_id=$2 AND active AND kind IN ('function','procedure')",
+      [input.tenantId, input.connectionId]))).rows.map((row) => ({ name: row.qualified_name, type: row.kind, mode: 'recorded' }))] });
   if (input.jobType === 'nightly' && findings > 0) {
     const summary = { listed: discovery.coverage.listed, profiled: profiles.length, unchanged: discovery.unchanged, findings };
     await withTenant(pool, input.tenantId, (client) => notifyUsers(client, input.tenantId, input.connectionId, jobId, 'nightly', summary));
@@ -749,7 +757,7 @@ export { removeStaleDrafts } from './drafts.js';
 export { connectorForConnection } from './connector-for.js';
 
 export { getControls, saveControls, listControlChanges, decideControlChange } from './controls.js';
-export { decideNewObjects, openNewObjects, schemaOf, NEW_OBJECTS_LISTED, type NewObjectsChoice } from './new-objects.js';
+export { CHOICES as NEW_OBJECTS_CHOICES, decideNewObjects, openNewObjects, schemaOf, NEW_OBJECTS_LISTED, type NewObjectsAlert, type NewObjectsChoice, type NewObjectsStatus } from './new-objects.js';
 
 /**
  * Claims and runs one queued discovery job (decision 57). Returns false when nothing is queued. A failure is recorded on

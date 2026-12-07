@@ -6,6 +6,7 @@ export type ControlsPolicy = {
   groups: Record<string, ScopeMode>;
   nameRules: NameScopeRule[];
   columnRules: ColumnScopeRule[];
+  /** Decision 88: 'rules' (default) profiles new objects inside scope; 'approve' holds them until approved. */
   newObjects: 'approve'|'rules'|'ignore';
   leavingScope: 'keep';
   approval: boolean;
@@ -25,11 +26,11 @@ export function objectScope(scope: ConnectorScope | undefined, name: string, typ
   if (scope?.profile?.includes(name)) return 'profile';
   const policy=scope?.policy;
   const rule=policy?.nameRules.find(entry=>matches(entry.pattern,name));
-  // Decision 88: an object the connection did not know before (saved Controls' list, or else the baseline from its last
-  // completed profile) is held whether or not Controls were ever saved: recorded by name and type, never profiled.
-  // "Apply name rules automatically" lets a matching name rule decide; otherwise only an excluding rule applies.
-  if (scope?.knownObjects && !scope.knownObjects.has(name)) {
-    if ((policy?.newObjects??'approve')==='rules') return rule?.mode??'list_only';
+  // Decision 88 (amended 7 Dec 2026): a new object takes the scope it falls in (profiled if inside scope), unless the
+  // connection's Controls say "Hold new objects until approved" (newObjects 'approve'; 'ignore' holds too, unasked):
+  // then an object the connection did not know (saved Controls' list, or the baseline from its last completed
+  // profile) is recorded by name and type only, unless a name rule excludes it.
+  if (scope?.knownObjects && !scope.knownObjects.has(name) && policy && policy.newObjects!=='rules') {
     return rule?.mode==='exclude'?'exclude':'list_only';
   }
   if (!policy) return scope?.profile?.length ? 'exclude' : 'profile';

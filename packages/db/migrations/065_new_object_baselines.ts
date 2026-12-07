@@ -8,10 +8,39 @@ import type { MigrationBuilder } from 'node-pg-migrate';
 //   profiler.jobs.only_objects: a profile limited to the objects a person chose to profile.
 // The backfill must see every tenant, but these tables force row-level security even for their owner, so this migration's
 // role gets read and write policies for the duration of the migration transaction only (as in 036); they are dropped at the end.
-const touched = ['profiler.jobs', 'profiler.job_objects', 'registry.connection_baselines'];
+const touched = ['profiler.jobs', 'profiler.job_objects', 'graph.definitions', 'registry.connection_baselines'];
 const tenantPolicy = (table: string, name: string) => `
   ALTER TABLE ${table} ENABLE ROW LEVEL SECURITY; ALTER TABLE ${table} FORCE ROW LEVEL SECURITY;
   CREATE POLICY ${name} ON ${table} USING (tenant_id=(SELECT current_setting('app.tenant_id',true))) WITH CHECK (tenant_id=(SELECT current_setting('app.tenant_id',true)));`;
+
+/** Decision 88: each connection's known objects, from its profiles so far (run by up(), and by its contract test). */
+export const BASELINE_BACKFILL_SQL = `
+    -- Each connection's last completed profile (never a failed or partial run): its whole inventory, including list-only,
+    -- excluded and inaccessible objects, is known. One exception, so a schema that appeared just before this change is
+    -- alerted about once: a whole schema first seen after the connection's first completed profile and within the 7 days
+    -- before this migration is left out; a new table in an existing schema stays known (decision 88 names the 4284
+    -- cases). Connections with no completed profile get theirs at the first one.
+    WITH last AS (SELECT DISTINCT ON (tenant_id, connection_id) tenant_id, connection_id, job_id FROM profiler.jobs
+          WHERE state='COMPLETED' AND phase IS NOT NULL ORDER BY tenant_id, connection_id, updated_at DESC),
+     first AS (SELECT DISTINCT ON (tenant_id, connection_id) tenant_id, connection_id, created_at FROM profiler.jobs
+          WHERE state='COMPLETED' AND phase IS NOT NULL ORDER BY tenant_id, connection_id, created_at),
+     seen AS (SELECT tenant_id, connection_id, schema_name, min(first_seen) AS first_seen FROM (
+            SELECT j.tenant_id, j.connection_id, regexp_replace(o.object_name, '[.][^.]*$', '') AS schema_name, j.created_at AS first_seen
+              FROM profiler.job_objects o JOIN profiler.jobs j USING (tenant_id, job_id)
+            UNION ALL SELECT d.tenant_id, d.source_id, regexp_replace(split_part(d.qualified_name, '(', 1), '[.][^.]*$', ''), d.captured_at
+              FROM graph.definitions d WHERE d.kind IN ('function','procedure')) x GROUP BY 1, 2, 3),
+     recent AS (SELECT s.tenant_id, s.connection_id, s.schema_name FROM seen s JOIN first f USING (tenant_id, connection_id)
+          WHERE s.first_seen > f.created_at AND s.first_seen > clock_timestamp() - interval '7 days')
+    INSERT INTO registry.connection_baselines(tenant_id, connection_id, known_objects, from_job_id)
+    SELECT l.tenant_id, l.connection_id,
+      ARRAY(SELECT o.object_name FROM profiler.job_objects o WHERE o.tenant_id=l.tenant_id AND o.job_id=l.job_id
+              AND NOT EXISTS (SELECT 1 FROM recent r WHERE r.tenant_id=l.tenant_id AND r.connection_id=l.connection_id AND r.schema_name=regexp_replace(o.object_name, '[.][^.]*$', ''))
+            UNION
+            -- Its functions and procedures known so far (decision 88: new ones are alerted too).
+            SELECT d.qualified_name FROM graph.definitions d WHERE d.tenant_id=l.tenant_id AND d.source_id=l.connection_id AND d.active AND d.kind IN ('function','procedure')
+              AND NOT EXISTS (SELECT 1 FROM recent r WHERE r.tenant_id=l.tenant_id AND r.connection_id=l.connection_id AND r.schema_name=regexp_replace(split_part(d.qualified_name, '(', 1), '[.][^.]*$', ''))
+            ORDER BY 1), l.job_id
+    FROM last l WHERE EXISTS (SELECT 1 FROM profiler.job_objects o WHERE o.tenant_id=l.tenant_id AND o.job_id=l.job_id);`;
 
 export function up(pgm: MigrationBuilder): void {
   pgm.sql(`
@@ -28,13 +57,7 @@ export function up(pgm: MigrationBuilder): void {
     GRANT SELECT, INSERT, UPDATE ON registry.connection_baselines TO si_app, si_worker;
 
     ${touched.map((table, index) => `CREATE POLICY migration_backfill_${index} ON ${table} FOR ALL TO si_migrate USING (true) WITH CHECK (true);`).join('\n    ')}
-    -- Each connection's last completed profile (a profile job, not a draft test): its whole inventory, including
-    -- list-only, excluded and inaccessible objects. Connections with no completed profile get theirs at the first one.
-    INSERT INTO registry.connection_baselines(tenant_id, connection_id, known_objects, from_job_id)
-    SELECT j.tenant_id, j.connection_id, ARRAY(SELECT DISTINCT o.object_name FROM profiler.job_objects o WHERE o.tenant_id=j.tenant_id AND o.job_id=j.job_id ORDER BY 1), j.job_id
-    FROM (SELECT DISTINCT ON (tenant_id, connection_id) tenant_id, connection_id, job_id FROM profiler.jobs
-          WHERE state='COMPLETED' AND phase IS NOT NULL ORDER BY tenant_id, connection_id, updated_at DESC) j
-    WHERE EXISTS (SELECT 1 FROM profiler.job_objects o WHERE o.tenant_id=j.tenant_id AND o.job_id=j.job_id);
+    ${BASELINE_BACKFILL_SQL}
     ${touched.map((table, index) => `DROP POLICY migration_backfill_${index} ON ${table};`).join('\n    ')}
 
     ALTER TABLE profiler.findings DROP CONSTRAINT findings_kind_check;

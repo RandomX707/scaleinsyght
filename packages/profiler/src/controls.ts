@@ -4,7 +4,8 @@ import { objectScope, type ControlsPolicy } from '@scaleinsyght/connectors';
 import { scopeForConnector, type ScopeRule } from './index.js';
 
 export const defaultControls: ControlsPolicy = {
-  groups:{},nameRules:[],columnRules:[],newObjects:'approve',leavingScope:'keep',approval:true,
+  // Decision 88 (amended 7 Dec 2026): new objects inside scope are profiled by default; holding them is opt-in.
+  groups:{},nameRules:[],columnRules:[],newObjects:'rules',leavingScope:'keep',approval:true,
 };
 
 type CatalogObject = { name:string; type:string; inaccessible:boolean };

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Badge, Button, EmptyState, Table } from '@scaleinsyght/ui';
-import { CHOICE_DONE, HeldChoices, heldQuestion, type NewObjectsChoice } from './new-objects.js';
+import { CHOICE_DONE, NewObjectsChoices, newObjectsText, type NewObjectsChoice, type NewObjectsStatus } from './new-objects.js';
 
 export type Finding = { findingId: string; connectionId: string; sourceName: string; jobId: string; jobType: string; kind: string; subject: string; detail: Record<string, unknown>; foundAt: string; status: string; decidedAt: string | null };
 export type Findings = { findings: Finding[]; lastNight: { jobIds: string[]; scheduled: boolean; startedAt: string | null; connections: number; profiled: number; listed: number; checked?: number | null; changed?: number | null } };
@@ -33,8 +33,8 @@ export function findingText(finding: Finding): string {
     case 'probable_copy': return detail.direction === 'unknown'
       ? `${String(detail.fromTable)} and ${String(detail.toTable)} look like copies of each other (same name, ${count(detail.columns)} matching columns and row counts); which is the source is unknown.`
       : `${String(detail.toTable)} in ${String(detail.toSource)} looks like a copy of ${String(detail.fromTable)} in ${String(detail.fromSource)} (same name, ${count(detail.columns)} matching columns and row counts).`;
-    case 'new_objects': return heldQuestion(finding.sourceName, { schema: String(detail.schema ?? ''), newSchema: detail.newSchema === true,
-      objects: Number(detail.objects ?? 0), tables: Number(detail.tables ?? 0), views: Number(detail.views ?? 0) });
+    case 'new_objects': return newObjectsText(finding.sourceName, { schema: String(detail.schema ?? ''), status: (detail.status as NewObjectsStatus) ?? 'outside', newSchema: detail.newSchema === true,
+      objects: Number(detail.objects ?? 0), tables: Number(detail.tables ?? 0), views: Number(detail.views ?? 0), functions: Number(detail.functions ?? 0), procedures: Number(detail.procedures ?? 0), foundAt: finding.foundAt });
     default: return finding.subject;
   }
 }
@@ -71,7 +71,7 @@ export function FindingsPanel(props: { data: Findings; decide: (findingId: strin
   const shown = group === 'Changes' ? changes : suggestions;
   const open = (items: Finding[]) => items.filter(finding => finding.status === 'open').length;
   const act = async (findingId: string, decision: 'approved' | 'rejected') => { setBusy(findingId); try { await props.decide(findingId, decision); } finally { setBusy(''); } };
-  // Decision 88: held new objects need one of three choices, so "Approve all" leaves them for a person.
+  // Decision 88: a new-object alert is answered with one of its three actions, so "Approve all" leaves it for a person.
   const pending = shown.filter(finding => finding.status === 'open' && finding.kind !== 'new_objects');
   const approveGroup = async () => {
     setBusy('group');
@@ -104,8 +104,8 @@ export function FindingsPanel(props: { data: Findings; decide: (findingId: strin
     {shown.length ? <Table caption="Findings" headers={['Finding', 'Kind', 'When found', 'Affects', '']} rows={shown.map((finding) => [
       <span key="t">{findingText(finding)}</span>, <Badge key="k" tone={KIND[finding.kind]?.tone ?? 'muted'}>{KIND[finding.kind]?.label ?? finding.kind}</Badge>,
       new Date(finding.foundAt).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' }), findingSources(finding),
-      finding.kind === 'new_objects' ? (finding.status === 'open' ? (props.decideNewObjects ? <HeldChoices key="a" findingId={finding.findingId} decide={props.decideNewObjects} disabled={Boolean(busy)} /> : null)
-        : <Badge key="s" tone="good">{CHOICE_DONE[(finding.detail.choice as NewObjectsChoice) ?? 'list_only'] ?? 'Decided'}</Badge>) :
+      finding.kind === 'new_objects' ? (finding.status === 'open' ? (props.decideNewObjects ? <NewObjectsChoices key="a" findingId={finding.findingId} status={(finding.detail.status as NewObjectsStatus) ?? 'outside'} decide={props.decideNewObjects} disabled={Boolean(busy)} /> : null)
+        : <Badge key="s" tone="good">{CHOICE_DONE[finding.detail.choice as NewObjectsChoice] ?? 'Answered'}</Badge>) :
       finding.status === 'open' ? <span key="a" className="findings-actions"><Button size="small" variant="primary" disabled={Boolean(busy)} onClick={() => void act(finding.findingId, 'approved')}>{finding.kind === 'sensitive_column' ? 'Confirm' : 'Approve'}</Button><Button size="small" disabled={Boolean(busy)} onClick={() => void act(finding.findingId, 'rejected')}>{finding.kind === 'sensitive_column' ? 'Dismiss' : 'Reject'}</Button></span>
         : <Badge key="s" tone={finding.status === 'approved' ? 'good' : 'muted'}>{finding.status === 'approved' ? (finding.kind === 'sensitive_column' ? 'Confirmed' : 'Approved') : (finding.kind === 'sensitive_column' ? 'Dismissed' : 'Rejected')}</Badge>])} />
       : <EmptyState title={`No ${group.toLowerCase()}${tab === 'night' ? ' in this refresh' : ''}`} description="Findings appear when a refresh finds a schema change, a large row-count change, a new table, a sensitive column, a probable relationship or an ID match." />}
