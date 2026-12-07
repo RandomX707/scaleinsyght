@@ -76,12 +76,13 @@ test('controls_exclusion_blocks_profile_and_query_after_approval',async({page,br
 
   await page.goto('/approval-matrix');
   await page.getByRole('button',{name:'Run a refresh now'}).click();
-  await expect(page.locator('.nightly-summary')).toContainText('1 source refreshed');
-  const checked=await withTenant(pool,tenantId,db=>db.query(
+  // The Latest refresh summary also counts the earlier profile (any kind of profile, 7 Dec 2026), so wait for the
+  // refresh itself: its nightly profile records the excluded table.
+  await expect.poll(async()=>(await withTenant(pool,tenantId,db=>db.query(
     `SELECT o.scope_mode,o.state,o.asset_id FROM profiler.job_objects o JOIN profiler.jobs j USING(tenant_id,job_id)
-      WHERE o.tenant_id=$1 AND j.connection_id=$2 AND j.job_type='nightly' AND o.object_name='public.patients'
-      ORDER BY j.created_at DESC LIMIT 1`,[tenantId,connectionId]));
-  expect(checked.rows).toEqual([{scope_mode:'exclude',state:'SKIPPED',asset_id:null}]);
+      WHERE o.tenant_id=$1 AND j.connection_id=$2 AND j.job_type='nightly' AND j.state='COMPLETED' AND o.object_name='public.patients'
+      ORDER BY j.created_at DESC LIMIT 1`,[tenantId,connectionId]))).rows,{timeout:60_000}).toEqual([{scope_mode:'exclude',state:'SKIPPED',asset_id:null}]);
+  await expect(page.locator('.nightly-summary')).toContainText('1 source refreshed');
   const assets=await withTenant(pool,tenantId,db=>db.query(
     "SELECT active FROM graph.assets WHERE tenant_id=$1 AND source_id=$2 AND qualified_name='public.patients'",[tenantId,connectionId]));
   expect(assets.rows).toEqual([{active:false}]);
