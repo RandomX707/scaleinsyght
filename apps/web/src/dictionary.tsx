@@ -1,3 +1,4 @@
+import { profiledTiles } from './profiled-tiles.js';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Badge, Button, ConnectorIcon, ConnectorName, FileInput, Input, Modal, PillTabs, SegmentedControl, Select, Tabs, Textarea, connectorLabel } from '@scaleinsyght/ui';
 // One stylesheet for the page and the offline HTML export (item 5).
@@ -39,7 +40,7 @@ type Detail = {
   source: { connectionId: string; name: string; type: string };
   name: string; kind: string; custom: boolean; origin?: Tab; copyOf?: string; copySimilarity?: number; procedureKind: string | null;
   description: { text: string; origin: 'imported' | 'dbt' | 'drafted' | 'approved' | 'edited'; by?: string | null; at?: string | null } | null;
-  stats: { rows: number | null; rowsEstimated?: boolean; lastProfiled: string | null; dependentReports: number; builtBy: string[] } | null;
+  stats: { rows: number | null; rowsEstimated?: boolean; lastProfiled: string | null; lastChecked?: string | null; unchanged?: boolean; dependentReports: number; builtBy: string[] } | null;
   columns: Column[]; keys: Array<{ column: string; references: string; evidence: string }>;
   indexes?: { primaryKey: string[]; indexes: Array<{ name: string; columns: string[]; unique: boolean; primary: boolean }> } | null;
   joins: Array<{ column: string; otherTable: string; otherColumn: string; direction: string; evidenceMethod: string; reviewStatus: string; verification: string | null; confidence: number | null; probable: boolean }>;
@@ -345,7 +346,7 @@ function ObjectView(props: { detail: Detail; base: string; isOpen: (id: string) 
   const back = { label: `Dictionary · ${objectTitle(detail.name)}`, url: `/dictionary?connection=${encodeURIComponent(detail.source.connectionId)}&object=${encodeURIComponent(detail.name)}` };
   const stats: Array<[string, string]> = definition && !['view', 'materialized_view', 'calculated_field'].includes(definition.kind)
     ? [[definition.encrypted ? 'Unknown' : number(definition.reads.length), definition.reads.length === 1 ? 'table it reads' : 'tables it reads'], [definition.encrypted ? 'Unknown' : number(definition.writes.length), definition.writes.length === 1 ? 'table it writes' : 'tables it writes'], [number(definition.calledBy.length), 'called by'], [number(definition.parameters.length), definition.parameters.length === 1 ? 'parameter' : 'parameters']]
-    : detail.stats && !['calculated_field', 'worksheet'].includes(detail.kind) ? [[detail.stats.rows === null ? '—' : `${detail.stats.rowsEstimated ? '≈ ' : ''}${number(detail.stats.rows)}`, detail.stats.rowsEstimated ? 'rows (estimated)' : 'rows'], [detail.stats.lastProfiled ? new Date(detail.stats.lastProfiled).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—', 'last profiled'],
+    : detail.stats && !['calculated_field', 'worksheet'].includes(detail.kind) ? [[detail.stats.rows === null ? '—' : `${detail.stats.rowsEstimated ? '≈ ' : ''}${number(detail.stats.rows)}`, detail.stats.rowsEstimated ? 'rows (estimated)' : 'rows'], ...profiledTiles(detail.stats),
       [number(detail.stats.dependentReports), detail.stats.dependentReports === 1 ? 'report depends on it' : 'reports depend on it'], [detail.stats.builtBy.length ? detail.stats.builtBy.map(objectTitle).join(', ') : detail.source.type === 'dbt' ? 'dbt' : '—', 'built by']] : [];
   const defTabs = definition && definition.kind !== 'calculated_field' ? [
     { id: 'overview', label: 'Overview' }, { id: 'parameters', label: `Parameters ${definition.parameters.length}` }, { id: 'tables', label: `Tables and columns ${definition.tablesAndColumns.length}` }, { id: 'calls', label: 'Calls' }, { id: 'sql', label: 'SQL' },
