@@ -11,17 +11,19 @@ import { queueProfileJob } from './discovery-jobs.js';
  *   - inside scope on a connection whose Controls say "Hold new objects until approved": recorded by name and type
  *     only, and asked ("held");
  *   - new functions and procedures (no scope of their own; they matter for lineage): recorded, and the person is told
- *     ("recorded").
+ *     ("recorded");
+ *   - objects that exist but this login cannot read: listed by name and type, and the person is told to grant access
+ *     ("inaccessible"); once granted, the next profile profiles them like any known object inside scope.
  * One Approval matrix item per schema and status, one notification per profile, and the same alert on the connector
  * card and the Profile page until someone answers it.
  */
 
 /** Objects listed in one alert; a schema with more is still counted in full. */
 export const NEW_OBJECTS_LISTED = 5_000;
-export type NewObjectsStatus = 'profiled' | 'outside' | 'held' | 'recorded';
+export type NewObjectsStatus = 'profiled' | 'outside' | 'held' | 'recorded' | 'inaccessible';
 /** Inside scope: keep, list only from now on, exclude from now on. Outside or held: add to scope and profile, list only, ignore. */
 export type NewObjectsChoice = 'keep' | 'list_only' | 'exclude' | 'profile' | 'ignore';
-export const CHOICES: Record<NewObjectsStatus, readonly NewObjectsChoice[]> = { profiled: ['keep', 'list_only', 'exclude'], outside: ['profile', 'list_only', 'ignore'], held: ['profile', 'list_only', 'ignore'], recorded: ['keep'] };
+export const CHOICES: Record<NewObjectsStatus, readonly NewObjectsChoice[]> = { profiled: ['keep', 'list_only', 'exclude'], outside: ['profile', 'list_only', 'ignore'], held: ['profile', 'list_only', 'ignore'], recorded: ['keep'], inaccessible: ['keep'] };
 const ROUTINES = new Set(['function', 'procedure']);
 type Inventory = Array<{ name: string; type: string; mode: string }>;
 
@@ -52,7 +54,7 @@ export async function alertNewObjects(pool: Pool, input: { tenantId: string; con
   const fresh = [...new Map(input.inventory.filter((item) => !known.has(item.name) && !decided.has(item.name)).map((item) => [item.name, item])).values()];
   if (!fresh.length) return 0;
   const holding = scope.policy?.newObjects === 'approve';
-  const statusOf = (item: Inventory[number]): NewObjectsStatus => ROUTINES.has(item.type) ? 'recorded' : item.mode === 'profile' ? 'profiled' : holding && item.mode === 'list_only' ? 'held' : 'outside';
+  const statusOf = (item: Inventory[number]): NewObjectsStatus => ROUTINES.has(item.type) ? 'recorded' : item.mode === 'inaccessible' ? 'inaccessible' : item.mode === 'profile' ? 'profiled' : holding && item.mode === 'list_only' ? 'held' : 'outside';
   const knownSchemas = new Set([...known].map(schemaOf));
   const groups = new Map<string, { schema: string; status: NewObjectsStatus; objects: Inventory }>();
   for (const item of fresh.sort((a, b) => a.name.localeCompare(b.name))) {

@@ -78,10 +78,16 @@ export class PostgresConnector implements ReadOnlyConnector {
   }
 
   private async tables():Promise<Table[]>{
-    const rows=await this.query<Table>(`SELECT table_schema AS schema_name,table_name,
-      CASE WHEN table_type='VIEW' THEN 'VIEW' ELSE 'BASE TABLE' END AS table_type,
-      has_schema_privilege(current_user,table_schema,'USAGE') AND has_table_privilege(current_user,format('%I.%I',table_schema,table_name),'SELECT') AS readable
-      FROM information_schema.tables WHERE table_schema NOT IN ('pg_catalog','information_schema') AND table_type IN ('BASE TABLE','VIEW') ORDER BY table_schema,table_name LIMIT $1`,[this.maxCatalogRows+1]);
+    // Decision 88 follow-up (7 Dec 2026): listed from the system catalog, names and types only. information_schema.tables
+    // hides every table the login holds no privilege on, so on 4284 test_emr's login never saw 32 tables and views
+    // created by other roles without a grant; they were neither listed nor counted as not accessible. An object the
+    // login cannot read is listed as inaccessible (non-negotiable 11: recorded by name and type, never read).
+    const rows=await this.query<Table>(`SELECT n.nspname AS schema_name,c.relname AS table_name,
+      CASE WHEN c.relkind='v' THEN 'VIEW' ELSE 'BASE TABLE' END AS table_type,
+      has_schema_privilege(current_user,n.oid,'USAGE') AND has_table_privilege(current_user,c.oid,'SELECT') AS readable
+      FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+      WHERE c.relkind IN ('r','p','v') AND n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_toast%' AND n.nspname NOT LIKE 'pg_temp%'
+      ORDER BY n.nspname,c.relname LIMIT $1`,[this.maxCatalogRows+1]);
     if(rows.rows.length>this.maxCatalogRows)throw new Error('postgres_connector_result_limit_exceeded');
     return rows.rows;
   }
