@@ -170,14 +170,22 @@ async function setupOperationalRoles(admin: Client, backupPassword: string): Pro
 
 }
 
+/** Decision 93: a deployment's si_backup, the same role as on a development machine, for its nightly backup only. */
+async function setupDeploymentBackupRole(admin: Client, password: string): Promise<void> {
+  await ensureRole(admin, 'si_backup', password, true);
+  await admin.query('GRANT pg_read_all_data TO si_backup WITH INHERIT TRUE');
+}
+
 export async function setupDatabase(): Promise<void> {
   const envPath = resolve(root, '.env');
   createEnvFile(envPath, resolve(root, '.env.example'));
   loadDotEnv({ path: envPath, override: false });
-  // A deployment (compose.yaml) has no si_admin or si_backup: those are for development and test machines only.
+  // A deployment (compose.yaml) has no si_admin: it is for development and test machines only. It has si_backup only
+  // when SI_BACKUP_PASSWORD is set, for its nightly db-backup (decision 93), with access to scale_insyght alone.
   const deployment = process.env.SI_DEPLOYMENT === 'true';
   if (!deployment) ensureAdminUrl(envPath);
   const backupPassword = deployment ? null : ensureBackupUrl();
+  const deploymentBackupPassword = deployment && process.env.SI_BACKUP_PASSWORD ? process.env.SI_BACKUP_PASSWORD : null;
 
   // Decision 74: this script is the only one that uses the PostgreSQL superuser (DATABASE_URL_SUPERUSER, or the local
   // account that owns the Homebrew service). Everything else uses si_admin, si_backup or the runtime roles.
@@ -202,6 +210,7 @@ export async function setupDatabase(): Promise<void> {
     ]);
     for (const role of roleNames) await ensureRole(admin, role, passwords.get(role)!);
     if (backupPassword !== null) await setupOperationalRoles(admin, backupPassword);
+    if (deploymentBackupPassword !== null) await setupDeploymentBackupRole(admin, deploymentBackupPassword);
 
     for (const database of databaseNames) {
       await ensureDatabase(admin, database);
@@ -209,7 +218,8 @@ export async function setupDatabase(): Promise<void> {
       await admin.query(`REVOKE CONNECT, TEMPORARY ON DATABASE ${quoteIdentifier(database)} FROM PUBLIC`);
       await admin.query(`GRANT TEMPORARY ON DATABASE ${quoteIdentifier(database)} TO ${roleNames.map(quoteIdentifier).join(', ')}`);
       await admin.query(
-        `GRANT CONNECT ON DATABASE ${quoteIdentifier(database)} TO ${[...roleNames, ...(backupPassword === null ? [] : ['si_backup', ...(database === 'scale_insyght' ? [] : ['si_admin'])])].map(quoteIdentifier).join(', ')}`,
+        `GRANT CONNECT ON DATABASE ${quoteIdentifier(database)} TO ${[...roleNames, ...(backupPassword === null ? [] : ['si_backup', ...(database === 'scale_insyght' ? [] : ['si_admin'])]),
+          ...(deploymentBackupPassword !== null && database === 'scale_insyght' ? ['si_backup'] : [])].map(quoteIdentifier).join(', ')}`,
       );
     }
 

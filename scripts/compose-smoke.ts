@@ -8,7 +8,8 @@
 //   5. a workbook is uploaded and profiled (the worker reads it from the shared artifact volume);
 //   6. an invite link uses PUBLIC_APP_URL;
 //   7. one question is asked with the model on replay (zero spend): the worker's gateway, fully configured, builds its
-//      planning request and stops at the replay recordings, so the misses log names a plan request and no live call is made.
+//      planning request and stops at the replay recordings, so the misses log names a plan request and no live call is made;
+//   8. the nightly backup runs as si_backup and its dump restores into a fresh database (decision 93).
 // Every wait is bounded and says why it gave up. Run from the repository root after `docker compose up -d --wait`.
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
@@ -139,5 +140,20 @@ const state = await until('the question run to finish', 180_000, async () => {
 const planMisses = misses().split('\n').filter(Boolean).slice(before).filter((line) => / plan$/.test(line));
 if (!planMisses.length) fail(`the question run ended ${state} without the gateway building a planning request (model settings missing from the worker?)`);
 process.stdout.write(`run ${state}; the gateway built ${planMisses.length} planning request(s) and stopped at replay, with no live call\n`);
+
+// 8. The nightly backup and one restore drill (decision 93; docs/deploy/ec2.md).
+step('Back up as si_backup and restore the dump into a fresh database');
+const compose = (args: string[], input?: Buffer) => execFileSync('docker', ['compose', ...COMPOSE_FILES, ...args], { ...(input ? { input } : {}), maxBuffer: 512 * 1024 * 1024 });
+const dump = compose(['--profile', 'backup', 'run', '--rm', '--no-deps', '-T', 'db-backup']);
+if (dump.subarray(0, 5).toString() !== 'PGDMP') fail('db-backup did not write a custom-format dump');
+const psql = (database: string, sql: string) => compose(['exec', '-T', 'postgres', 'psql', '-U', 'postgres', '-d', database, '-v', 'ON_ERROR_STOP=1', '-tAc', sql]).toString().trim();
+psql('postgres', 'DROP DATABASE IF EXISTS si_restore_check');
+psql('postgres', 'CREATE DATABASE si_restore_check');
+compose(['exec', '-T', 'postgres', 'pg_restore', '-U', 'postgres', '-d', 'si_restore_check', '--exit-on-error'], dump);
+// The tenant's rows are in the dump, so si_backup read past row-level security.
+const restored = psql('si_restore_check', `SELECT (SELECT count(*) FROM core.tenants WHERE tenant_id='${tenantId}')||','||(SELECT count(*) FROM registry.connections WHERE tenant_id='${tenantId}' AND status='active')`);
+if (restored !== '1,2') fail(`the restored copy has tenants,active connections = ${restored}, expected 1,2`);
+psql('postgres', 'DROP DATABASE si_restore_check');
+process.stdout.write(`dump ${dump.length} bytes; restored the tenant and its 2 connections\n`);
 
 process.stdout.write('\nSMOKE PASSED\n');
