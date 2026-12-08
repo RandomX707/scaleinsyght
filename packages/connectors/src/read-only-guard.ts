@@ -31,10 +31,22 @@ const CURSOR_PREFIX = 'DECLARE join_input NO SCROLL CURSOR FOR ';
 const DIALECT: Record<GuardedConnector, string> = { postgres: 'postgres', sql_server: 'sql_server', excel: 'postgres' };
 const NO_LIMIT = { defaultLimit: Number.MAX_SAFE_INTEGER, maxLimit: Number.MAX_SAFE_INTEGER };
 
+// Clauses the pinned parser cannot read, removed from the parse-only copy only in these exact, content-free forms: a row
+// count, a sample percentage, a collation name, a type length or name, a plain column list. None can hold a statement,
+// so removing one cannot hide a write; any other form stays in the copy, fails to parse and is refused.
+const TSQL_TOP = /\bTOP \(\d{1,9}\)\s*/gi;
+const TABLESAMPLE_PERCENT = /\s+TABLESAMPLE SYSTEM \(\d{1,3}(?:\.\d{1,6})? PERCENT\)/gi;
+const MAX_LENGTH = /\b(n?varchar|varbinary)\(max\)/gi;
+// The parser knows no varbinary type: in the copy it is read as nvarchar, a type name only.
+const VARBINARY = /\bAS varbinary\((\d{1,4})\)/gi;
+const WITHIN_GROUP_ORDER = /\s+WITHIN GROUP \(ORDER BY [A-Za-z_][A-Za-z0-9_.]*(?: (?:ASC|DESC))?(?:, ?[A-Za-z_][A-Za-z0-9_.]*(?: (?:ASC|DESC))?)*\)/gi;
+const PG_COLLATE = /\s+COLLATE "[A-Za-z0-9_.-]{1,64}"/g;
+
 /** The copy the guard parses; never sent. */
 export function parseCopy(sql: string, connector: GuardedConnector): string {
-  if (connector === 'sql_server') return sql.replace(/@[A-Za-z_][A-Za-z0-9_]*/g, '1').replace(/\bCOUNT_BIG\s*\(/gi, 'COUNT(');
-  return sql.replace(/\$\d+/g, '1').replace(/::\s*[A-Za-z_][A-Za-z0-9_]*(\s*\[\])?/g, '');
+  if (connector === 'sql_server') return sql.replace(/@[A-Za-z_][A-Za-z0-9_]*/g, '1').replace(/\bCOUNT_BIG\s*\(/gi, 'COUNT(')
+    .replace(TSQL_TOP, '').replace(TABLESAMPLE_PERCENT, '').replace(MAX_LENGTH, '$1(4000)').replace(VARBINARY, 'AS nvarchar($1)').replace(WITHIN_GROUP_ORDER, '');
+  return sql.replace(/\$\d+/g, '1').replace(/::\s*[A-Za-z_][A-Za-z0-9_]*(\s*\[\])?/g, '').replace(PG_COLLATE, '');
 }
 
 /** A statement's shape: quoted identifiers, numbers and bind markers become placeholders; nothing else changes. */
