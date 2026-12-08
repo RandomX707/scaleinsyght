@@ -1,13 +1,16 @@
-/* Decision 90 (7 Dec 2026): the login page. Spacing pass (7 Dec 2026, layout only):
-   - A centred container up to 1440px wide with 72px outer padding; columns 2fr / 2fr / 400px with 64px gaps (48px at
-     1280px wide); the whole layout centred vertically with at least 48px above and below.
+/* Decision 90 (7 Dec 2026): the login page. Spacing pass (7 Dec 2026), then fill-the-screen polish (8 Dec 2026):
+   - The content is about 90% of the window wide (at most 1760px), centred, with the three columns in fixed proportions
+     (2.4 : 2 : the card). The card is 360px to 440px. Gaps, the headline, body text, step chips and the orbit scale with
+     the window through clamp(), so 1920x1080 is clearly larger than 1440x900; the content is centred in the full height.
+   - The five steps stay on one row from 1280px up. Orbit lines and the legend use the evidence colours of the app.
    - The illustration stays inside its own column: the orbit scales to the column, and the two cards and the mode chips
-     sit in the column's flow, 16px clear of its edges and off the tiles' path as the orbit turns.
-   - Below 1100px the illustration is dropped; below 1000px only the wordmark and sentence stay above the card.
+     sit in the column's flow, off the tiles' path as the orbit turns. The hub's text is at least 11px as drawn.
+   - Below 1100px the illustration is dropped and the text and card stay side by side; below 760px they stack.
    The orbit is decorative; all motion stops under prefers-reduced-motion, showing the finished state. */
-.login.login-hero { box-sizing:border-box; min-height:100vh; display:grid; place-items:initial; align-content:center; justify-content:stretch;
-  grid-template-columns:minmax(0,2.4fr) minmax(0,2fr) 400px; column-gap:clamp(48px, calc(48px + (100vw - 1280px) / 10), 64px); align-items:center;
-  padding:48px max(72px, calc((100vw - 1440px) / 2 + 72px));
+.login.login-hero { --ev-declared:var(--good); --ev-parsed:#2563EB; --ev-inferred:#D97706;
+  box-sizing:border-box; min-height:100vh; display:grid; place-items:initial; align-content:center; justify-content:stretch;
+  grid-template-columns:minmax(0,2.4fr) minmax(0,2fr) clamp(360px, 23vw, 440px); column-gap:clamp(36px, 3.4vw, 88px); align-items:center;
+  padding:clamp(24px, 4vh, 72px) max(5vw, calc((100vw - 1760px) / 2));
   background-color:#F8FAFC; background-image:radial-gradient(#D7DEEA 1px, transparent 1px); background-size:18px 18px; }
 .login-hero .login-side { display:grid; gap:24px; justify-items:stretch; }
 .login-hero .login-side form { width:auto; padding:32px; gap:16px; } /* 32px inside, 16px between fields */
@@ -23,65 +26,68 @@
 .login-hero .login-side form h1 { margin:-4px 0 0; }
 .login-hero .login-side form h1 + p { margin-top:-8px; }
 
-.login-intro { display:grid; gap:32px; max-width:460px; }
-.login-eyebrow { display:flex; align-items:center; gap:10px; margin:0; color:#334155; font-size:13px; font-weight:700; letter-spacing:.16em; text-transform:uppercase; }
-.login-eyebrow .ui-logo { height:34px; width:auto; }
-.login-wordmark { display:grid; margin:0; font-size:clamp(56px, 5.2vw, 76px); line-height:.98; font-weight:800; letter-spacing:-.03em; color:var(--ink); }
+.login-intro { display:grid; gap:clamp(24px, 3.2vh, 60px); min-width:0; }
+.login-eyebrow { display:flex; align-items:center; gap:10px; margin:0; color:#334155; font-size:clamp(12px, .8vw, 16px); font-weight:700; letter-spacing:.16em; text-transform:uppercase; }
+.login-eyebrow .ui-logo { height:clamp(30px, 2.1vw, 46px); width:auto; }
+.login-wordmark { display:grid; margin:0; font-size:clamp(52px, 4.6vw, 112px); line-height:.98; font-weight:800; letter-spacing:-.03em; color:var(--ink); }
 .login-wordmark span:last-child { color:var(--primary); }
-.login-sentence { margin:0; color:#334155; font-size:18px; line-height:1.55; }
-.login-steps { display:flex; flex-wrap:wrap; gap:12px; margin:0; padding:16px 18px; list-style:none; background:#fff; border:1px solid var(--line); border-radius:var(--radius-card); }
-.login-steps li { display:flex; align-items:center; gap:7px; color:#1E293B; font-size:12px; font-weight:700; letter-spacing:.08em; text-transform:uppercase; }
-.login-steps svg { width:16px; height:16px; color:var(--primary); }
+.login-sentence { margin:0; max-width:34em; color:#334155; font-size:clamp(16px, 1.15vw, 24px); line-height:1.55; }
+.login-steps { display:flex; flex-wrap:nowrap; justify-content:space-between; gap:clamp(4px, .5vw, 16px); margin:0; padding:clamp(12px, 1vw, 20px) clamp(10px, .8vw, 24px); list-style:none; background:#fff; border:1px solid var(--line); border-radius:var(--radius-card); }
+.login-steps li { display:flex; align-items:center; gap:clamp(4px, .35vw, 8px); white-space:nowrap; color:#1E293B; font-size:clamp(10px, .74vw, 15px); font-weight:700; letter-spacing:clamp(.02em, calc(.4vw - 4.4px), .08em); text-transform:uppercase; }
+.login-steps svg { flex:none; width:clamp(14px, 1vw, 20px); height:clamp(14px, 1vw, 20px); color:var(--primary); }
 .login-pills { display:grid; justify-items:start; gap:10px; margin:0; padding:0; list-style:none; }
-.login-pills li { display:flex; align-items:center; gap:8px; padding:6px 10px; white-space:nowrap; background:#fff; border:1px solid var(--line); border-radius:var(--radius-sm); color:#1E293B; font-size:13px; }
+.login-pills li { display:flex; align-items:center; gap:8px; padding:clamp(6px, .45vw, 9px) clamp(10px, .7vw, 14px); white-space:nowrap; background:#fff; border:1px solid var(--line); border-radius:var(--radius-sm); color:#1E293B; font-size:clamp(13px, .9vw, 18px); }
 .login-pills li::before { content:''; width:7px; height:7px; border-radius:2px; background:var(--primary); }
 
-.login-orbit { display:grid; gap:16px; padding:0 16px; min-width:0; }
-.orbit-fit { position:relative; width:100%; max-width:480px; justify-self:center; }
+.login-orbit { display:grid; gap:clamp(12px, 2.4vh, 48px); padding:0 16px; min-width:0; }
+.orbit-fit { position:relative; width:100%; max-width:min(720px, 56vh); justify-self:center; }
 .orbit-stage { position:absolute; left:0; top:0; width:480px; height:480px; transform-origin:0 0; }
 .orbit-ring { position:absolute; inset:0; animation:orbit-turn 80s linear infinite; }
 .orbit-lines { position:absolute; inset:0; overflow:visible; }
 .orbit-path { fill:none; stroke:#C7CDF5; stroke-width:1.2; stroke-dasharray:3 5; }
 .orbit-line { stroke-width:2.2; }
-.orbit-line--declared { stroke:#16A34A; }
-.orbit-line--parsed { stroke:#2563EB; }
-.orbit-line--inferred { stroke:#D97706; stroke-dasharray:7 5; }
+.orbit-line--declared { stroke:var(--ev-declared); }
+.orbit-line--parsed { stroke:var(--ev-parsed); }
+.orbit-line--inferred { stroke:var(--ev-inferred); stroke-dasharray:7 5; }
 .orbit-flow { stroke:#fff; stroke-width:2.2; stroke-dasharray:4 22; opacity:.85; animation:orbit-flow 1.6s linear infinite; }
 .orbit-slot { position:absolute; left:calc(50% - 28px); top:calc(50% - 28px); width:56px; height:56px; }
 .orbit-tile { position:relative; display:grid; place-items:center; width:56px; height:56px; background:#fff; border-radius:12px; box-shadow:0 6px 18px rgba(15,23,42,.10); animation:orbit-turn 80s linear infinite reverse; }
 .orbit-tile .ui-connector-icon { transform:scale(1.35); }
 .orbit-tick { position:absolute; top:-6px; right:-6px; display:grid; place-items:center; width:16px; height:16px; border-radius:50%; background:#16A34A; color:#fff; font-size:10px; font-weight:800; border:2px solid #fff; }
 .login-orbit:hover .orbit-ring, .login-orbit:hover .orbit-tile { animation-play-state:paused; }
-.orbit-hub { position:absolute; left:calc(50% - 60px); top:calc(50% - 60px); width:120px; height:120px; display:grid; place-content:center; justify-items:center; gap:2px;
+/* The hub is at least 108px across as drawn, so its text (at least 11px as drawn) fits on two lines at every scale. */
+.orbit-hub { --hub:max(132px, calc(108px / var(--orbit-scale, 1))); position:absolute; left:calc(50% - var(--hub) / 2); top:calc(50% - var(--hub) / 2); width:var(--hub); height:var(--hub); white-space:nowrap; display:grid; place-content:center; justify-items:center; gap:2px;
   background:#fff; border:2px solid var(--primary); border-radius:50%; text-align:center; animation:orbit-glow 3.2s ease-in-out infinite; box-shadow:0 0 0 14px rgba(90,103,216,.10), 0 0 0 30px rgba(90,103,216,.06); }
 .orbit-hub .ui-logo { height:30px; width:auto; }
-.orbit-hub strong { color:#3D4AA8; font-size:12px; }
-.orbit-hub small { color:var(--muted); font-size:10px; }
+.orbit-hub strong { color:#3D4AA8; font-size:max(13px, calc(12.5px / var(--orbit-scale, 1))); line-height:1.15; }
+.orbit-hub small { color:#475569; font-size:max(11px, calc(11.5px / var(--orbit-scale, 1))); line-height:1.15; }
 .orbit-modes { display:flex; justify-content:center; flex-wrap:wrap; gap:12px; }
-.orbit-chip { display:flex; align-items:center; gap:7px; padding:5px 12px; background:#fff; border:1px solid var(--line); border-radius:999px; font-size:12px; font-weight:700; }
+.orbit-chip { display:flex; align-items:center; gap:7px; padding:clamp(5px, .4vw, 8px) clamp(12px, .9vw, 18px); background:#fff; border:1px solid var(--line); border-radius:999px; font-size:clamp(12px, .8vw, 16px); font-weight:700; }
 .orbit-chip i { width:8px; height:8px; border-radius:50%; }
 .orbit-chip--profiler { color:#9A3412; border-color:#FED7AA; }
 .orbit-chip--profiler i { background:#16A34A; animation:orbit-profiler 6s ease-in-out infinite; }
 .orbit-chip--analytic { color:#3D4AA8; border-color:#C7CDF5; }
 .orbit-chip--analytic i { background:var(--primary); }
-.orbit-card { box-sizing:border-box; width:min(260px, 100%); padding:12px 14px; background:#fff; border:1px solid var(--line); border-radius:12px; box-shadow:0 10px 28px rgba(15,23,42,.10); font-size:13px; }
+.orbit-card { box-sizing:border-box; width:min(clamp(240px, 17vw, 420px), 100%); padding:clamp(12px, .8vw, 18px) clamp(14px, .95vw, 20px); background:#fff; border:1px solid var(--line); border-radius:12px; box-shadow:0 10px 28px rgba(15,23,42,.10); font-size:clamp(13px, .85vw, 17px); }
 .orbit-card p { margin:0 0 4px; }
-.orbit-card small { color:var(--muted); font-size:11px; }
+.orbit-card small { color:var(--muted); font-size:clamp(11px, .72vw, 14px); }
 .orbit-card--nightly { justify-self:end; }
 .orbit-card--answer { justify-self:start; }
-.orbit-card-eyebrow { display:flex; align-items:center; gap:6px; color:#9A3412; font-size:10px; font-weight:800; letter-spacing:.1em; text-transform:uppercase; }
+.orbit-card-eyebrow { display:flex; align-items:center; gap:6px; color:#9A3412; font-size:clamp(10px, .66vw, 13px); font-weight:800; letter-spacing:.1em; text-transform:uppercase; }
 .orbit-card-eyebrow i { width:7px; height:7px; border-radius:50%; background:#16A34A; }
 .orbit-card-eyebrow span { margin-left:auto; color:#15803D; letter-spacing:0; text-transform:none; font-weight:700; }
 .orbit-card-eyebrow--answer { color:#3D4AA8; }
-.orbit-badge { display:inline-block; margin:4px 6px 0 0; padding:2px 8px; border-radius:6px; background:#F1F5F9; color:#334155; font-size:10px; font-weight:700; }
+.orbit-badge { display:inline-block; margin:4px 6px 0 0; padding:2px 8px; border-radius:6px; background:#F1F5F9; color:#334155; font-size:clamp(10px, .66vw, 13px); font-weight:700; }
 .orbit-badge--good { background:var(--good-tint); color:var(--good); }
-.orbit-legend { display:flex; flex-wrap:wrap; justify-content:center; gap:8px 18px; margin:0; padding:0; list-style:none; color:#334155; font-size:12px; }
+.orbit-legend { display:flex; flex-wrap:wrap; justify-content:center; gap:8px 18px; margin:0; padding:0; list-style:none; color:#334155; font-size:clamp(12px, .8vw, 16px); }
 .orbit-legend li { display:flex; align-items:center; gap:6px; }
-.orbit-legend i { width:22px; border-top:3px solid; }
-.legend-declared { border-color:#16A34A; }
-.legend-parsed { border-color:#2563EB; }
-.legend-inferred { border-color:#D97706; border-top-style:dashed !important; }
-.legend-agent { width:9px !important; height:9px; border:0 !important; border-radius:50%; background:#16A34A; }
+/* Each legend line is drawn like its orbit line: declared solid green, parsed solid blue, inferred dashed amber. (Until
+   8 Dec 2026 `.orbit-legend i` outranked `.legend-*`, so every line took the text colour.) */
+.orbit-legend i { width:24px; border-top:3px solid currentColor; }
+.orbit-legend i.legend-declared { border-top-color:var(--ev-declared); }
+.orbit-legend i.legend-parsed { border-top-color:var(--ev-parsed); }
+.orbit-legend i.legend-inferred { border-top-color:var(--ev-inferred); border-top-style:dashed; }
+.orbit-legend i.legend-agent { width:9px; height:9px; border:0; border-radius:50%; background:#16A34A; }
 
 @keyframes orbit-turn { to { transform:rotate(360deg); } }
 @keyframes orbit-flow { to { stroke-dashoffset:-26; } }
@@ -92,8 +98,9 @@
   .orbit-ring, .orbit-tile, .orbit-flow, .orbit-hub, .orbit-chip--profiler i { animation:none !important; }
   .orbit-flow { display:none; }
 }
-@media (max-width: 1099px) { .login.login-hero { grid-template-columns:minmax(0,1fr) 400px; } .login-orbit { display:none; } }
-@media (max-width: 1000px) {
+@media (max-width: 1279px) { .login-steps { flex-wrap:wrap; justify-content:flex-start; } }
+@media (max-width: 1099px) { .login.login-hero { grid-template-columns:minmax(0,1fr) 360px; } .login-orbit { display:none; } .login-pills li { white-space:normal; } }
+@media (max-width: 759px) {
   .login.login-hero { grid-template-columns:minmax(0,400px); justify-content:center; row-gap:32px; padding:48px 16px; }
   .login-intro { gap:16px; }
   .login-eyebrow, .login-steps, .login-pills { display:none; }
