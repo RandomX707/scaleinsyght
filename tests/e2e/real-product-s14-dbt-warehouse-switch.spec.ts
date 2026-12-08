@@ -6,17 +6,17 @@ import { Pool } from 'pg';
 import { createTenant } from '../../scripts/tenant-create.js';
 import { activateAndWait } from '../support/e2e-profile.js';
 
-// S14 (decision 89): a dbt project imported against the PostgreSQL testbed moves to a second PostgreSQL warehouse (the
-// synthetic sample source, which holds the same four public tables but no billing.claims) from the Manage panel, with no
-// re-upload. Checked against testbed/lineage-truth.json: every source the new warehouse has is relinked to it, declared and
+// S14 (decision 89): a dbt project imported against the PostgreSQL testbed moves to another warehouse connection from the
+// Manage panel, with no re-upload. The new warehouse is a second connection to the testbed database ("Harbor copy"), so its
+// profile replays recorded description requests: a different database's would need a live model call (decision 69). It
+// holds the project's four public sources and, like the first, no billing.claims. Checked against testbed/lineage-truth.json: every source the new warehouse has is relinked to it, declared and
 // never verified; billing.claims stays an open gap; the steps the stored import cannot rebuild (column lineage and
 // model-to-model steps, read from compiled SQL) are named, never guessed; nothing still points at the old warehouse.
 config({ path: '.env' });
 const migrateUrl = () => { const value = process.env.DATABASE_URL_MIGRATE; if (!value) throw new Error('DATABASE_URL_MIGRATE is required for the warehouse-switch walkthrough.'); const url = new URL(value); url.pathname = `/${process.env.SI_TEST_DATABASE ?? 'si_test'}`; return url.toString(); };
 const adminPool = new Pool({ connectionString: migrateUrl() });
 const testbed = new URL(process.env.DATABASE_URL_TESTBED ?? '');
-const sample = new URL(process.env.DATABASE_URL_SAMPLE_SOURCE ?? '');
-if (!testbed.hostname || !sample.hostname) throw new Error('The PostgreSQL testbed (DATABASE_URL_TESTBED) and the sample source (DATABASE_URL_SAMPLE_SOURCE; pnpm db:setup:sample) are required.');
+if (!testbed.hostname) throw new Error('The PostgreSQL testbed (DATABASE_URL_TESTBED) is required.');
 type Truth = { dbt: { models: Record<string, { declaredReads: string[] }>; gaps: Array<{ asset: string; reasonIncludes: string }> } };
 const truth = JSON.parse(readFileSync('testbed/lineage-truth.json', 'utf8')) as Truth;
 const models = Object.keys(truth.dbt.models);
@@ -49,7 +49,7 @@ test('s14_dbt_warehouse_switch_relinks_from_the_stored_import_and_keeps_missing_
   await page.goto(`/login?tenant=${tenantId}`); await page.getByLabel('Email').fill(email); await page.getByLabel('Password').fill(password); await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await expect(page.getByRole('heading', { name: /^Good (morning|afternoon|evening), Test Analyst$/ })).toBeVisible();
   const oldWarehouse = await connect(page, 'PostgreSQL testbed', testbed);
-  const newWarehouse = await connect(page, 'Sample source', sample);
+  const newWarehouse = await connect(page, 'Harbor copy', testbed);
 
   // The dbt project, imported once against the PostgreSQL testbed.
   await page.goto('/connectors');
@@ -73,12 +73,16 @@ test('s14_dbt_warehouse_switch_relinks_from_the_stored_import_and_keeps_missing_
   const section = panel.getByRole('region', { name: 'Warehouse' });
   await expect(section).toContainText('Built on PostgreSQL testbed.');
   await expect(section.getByLabel('manifest.json')).toHaveCount(0);
-  await section.getByLabel('New warehouse').selectOption({ label: 'Sample source' });
+  await section.getByLabel('New warehouse').selectOption({ label: 'Harbor copy' });
   await section.getByRole('button', { name: 'Change warehouse' }).click();
-  // Every model had column lineage from compiled SQL, which the stored import cannot rebuild for the new warehouse.
-  await expect(panel.getByRole('status').filter({ hasText: 'Now built on Sample source.' })).toHaveText(
-    `Now built on Sample source. Lineage against the previous warehouse is kept as history. 1 source wasn't found in the new warehouse; it stays a gap until the warehouse has it. Column lineage for ${models.length} models needs a manifest built for Sample source.`);
-  await expect(section).toContainText('Built on Sample source.');
+  const status = panel.getByRole('status').filter({ hasText: 'Now built on Harbor copy.' });
+  await expect(status).toBeVisible();
+  // Every model had column lineage from compiled SQL (truth), which the stored import cannot rebuild: each gets a gap.
+  const manifestGaps = (await dbtLinks(page)).gaps.filter((gap) => gap.reason.startsWith('Column lineage and steps from other models')).map((gap) => gap.asset).sort();
+  expect(manifestGaps).toEqual([...models].sort());
+  await expect(status).toHaveText(
+    `Now built on Harbor copy. Lineage against the previous warehouse is kept as history. 1 source wasn't found in the new warehouse; it stays a gap until the warehouse has it. Column lineage for ${models.length} models needs a manifest built for Harbor copy.`);
+  await expect(section).toContainText('Built on Harbor copy.');
   await page.screenshot({ path: 'docs/acceptance/s14/warehouse-changed.png', animations: 'disabled' });
   await panel.getByRole('button', { name: 'Close dialog' }).click();
   const card = page.locator('.connector-card').filter({ has: page.getByRole('heading', { name: 'Hospital dbt project' }) });
@@ -95,7 +99,6 @@ test('s14_dbt_warehouse_switch_relinks_from_the_stored_import_and_keeps_missing_
   expect(after.links.filter((link) => link.fromSource === oldWarehouse)).toEqual([]);
   // Model-to-model steps came from compiled SQL: not guessed, each model asks for a manifest instead.
   expect(after.links.filter((link) => models.includes(link.from))).toEqual([]);
-  for (const model of models) expect(after.gaps).toContainEqual(expect.objectContaining({ asset: model, reason: expect.stringContaining('Sample source') }));
   // billing.claims is in neither warehouse: still an open gap, never a link.
   expect(after.gaps).toContainEqual(expect.objectContaining({ asset: 'analytics.mart_order_claims', reason: expect.stringContaining('billing.claims') }));
   expect(after.links.filter((link) => link.from === 'billing.claims')).toEqual([]);
