@@ -34,12 +34,13 @@ const TILES: Array<{ type: string; evidence: 'declared' | 'parsed' | 'inferred' 
 ];
 const RADIUS = 186; const CENTRE = 240;
 
-/** The stage is drawn at 480 units and scaled to its column (7 Dec 2026 spacing pass): it never overflows the column. */
+/** The stage is drawn at 480 units and scaled to its column (7 Dec 2026 spacing pass): it never overflows the column.
+ * From 8 Dec 2026 it also grows with a wider column (up to 1.5x), so larger screens show a larger orbit. */
 function useFit(size: number) {
   const ref = useRef<HTMLDivElement>(null); const [scale, setScale] = useState(1);
   useEffect(() => {
     const element = ref.current; if (!element || typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(([entry]) => { const width = entry?.contentRect.width ?? size; setScale(Math.min(1, width / size)); });
+    const observer = new ResizeObserver(([entry]) => { const width = entry?.contentRect.width ?? size; setScale(Math.min(1.5, width / size)); });
     observer.observe(element); return () => observer.disconnect();
   }, [size]);
   return { ref, scale };
@@ -53,7 +54,7 @@ export function LoginOrbit() {
     <div className="orbit-card orbit-card--nightly"><p className="orbit-card-eyebrow"><i/>Nightly profile<span>Done</span></p>
       <p><b>3 tables changed, 1 new schema</b></p><small>Sent to the Approval matrix</small></div>
     <div className="orbit-fit" ref={ref} style={{ height: 480 * scale }}>
-      <div className="orbit-stage" style={{ transform: `scale(${scale})` }}>
+      <div className="orbit-stage" style={{ transform: `scale(${scale})`, '--orbit-scale': scale } as React.CSSProperties}>
         <div className="orbit-ring">
           <svg className="orbit-lines" viewBox="0 0 480 480" width="480" height="480">
             <circle cx={CENTRE} cy={CENTRE} r={RADIUS} className="orbit-path"/>

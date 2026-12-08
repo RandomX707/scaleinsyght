@@ -56,23 +56,27 @@ test('login_page_makes_no_external_requests_and_stops_all_motion_under_reduced_m
  }
 });
 
-test('login_layout_keeps_each_column_clear_and_the_illustration_inside_its_column_at_1280_1440_and_1920',async({browser})=>{
- // Spacing pass (7 Dec 2026): a centred container up to 1440px with 72px padding, 64px column gaps (48px at 1280px), the
- // illustration's cards and chips inside its column and off the orbit, and the layout centred with 48px above and below.
- for(const [width,height,gap] of [[1280,800,48],[1440,900,64],[1920,1080,64]] as const){
+test('login_layout_fills_the_screen_and_keeps_each_column_clear_at_1280_1440_1920_and_2560',async({browser})=>{
+ // Fill-the-screen polish (8 Dec 2026, replacing the fixed 1440px container of the 7 Dec spacing pass): the content is
+ // about 90% of the window (at most 1760px) and centred both ways, the card is 360 to 440px, headline and orbit grow
+ // with the window, the five steps stay on one row, the legend uses the evidence colours and the hub's text is at least
+ // 11px as drawn. The illustration's cards and chips stay inside its column and off the orbit.
+ const sizes:Record<number,{fit:number;wordmark:number}>={};
+ for(const [width,height] of [[1280,800],[1440,900],[1920,1080],[2560,1440]] as const){
   const context=await browser.newContext({viewport:{width,height},reducedMotion:'reduce'});const page=await context.newPage();
   try{
    await page.goto('/login');await expect(page.getByRole('heading',{name:'Sign in'})).toBeVisible();
    const box=async(selector:string)=>(await page.locator(selector).first().boundingBox())!;
    const [intro,orbit,side,form,fit,powered]=[await box('.login-intro'),await box('.login-orbit'),await box('.login-side'),await box('.login-side form'),await box('.orbit-fit'),await box('.login-side .ui-powered-by, .login-side .powered-by')];
-   // Columns: in order, never overlapping, with the gap; the container is at most 1440px wide with 72px padding.
-   expect(Math.round(orbit.x-(intro.x+Math.max(intro.width,0)))).toBeGreaterThanOrEqual(gap-1);
-   expect(Math.round(side.x-(orbit.x+orbit.width))).toBeGreaterThanOrEqual(gap-1);
-   const left=Math.max(72,(width-1440)/2+72);expect(Math.round(intro.x)).toBeGreaterThanOrEqual(Math.floor(left)-1);expect(Math.round(side.x+side.width)).toBeLessThanOrEqual(Math.ceil(width-left)+1);
-   expect(side.width).toBeGreaterThanOrEqual(399);expect(intro.width).toBeLessThanOrEqual(461);
-   // Vertically centred, at least 48px clear above and below.
+   // Width: about 90% of the window, at most 1760px, centred; columns in order with a gap; the card 360 to 440px.
+   const content=Math.min(width*.9,1760);const left=(width-content)/2;
+   expect(Math.abs(intro.x-left),`left edge at ${width}`).toBeLessThanOrEqual(2);expect(Math.abs(side.x+side.width-(width-left)),`right edge at ${width}`).toBeLessThanOrEqual(2);
+   expect(orbit.x-(intro.x+intro.width)).toBeGreaterThanOrEqual(35);expect(side.x-(orbit.x+orbit.width)).toBeGreaterThanOrEqual(35);
+   expect(side.width).toBeGreaterThanOrEqual(359);expect(side.width).toBeLessThanOrEqual(441);
+   // Height: centred, the two empty bands equal and neither more than a fifth of the window.
    const top=Math.min(intro.y,orbit.y,side.y);const bottom=Math.max(intro.y+intro.height,orbit.y+orbit.height,side.y+side.height);
-   expect(top).toBeGreaterThanOrEqual(47);expect(height-bottom).toBeGreaterThanOrEqual(47);expect(Math.abs(top-(height-bottom))).toBeLessThanOrEqual(40);
+   expect(top).toBeGreaterThanOrEqual(23);expect(Math.abs(top-(height-bottom))).toBeLessThanOrEqual(4);expect(top,`empty band at ${width}x${height}`).toBeLessThanOrEqual(height*.2);
+   sizes[width]={fit:fit.width,wordmark:await page.locator('.login-wordmark').evaluate(element=>parseFloat(getComputedStyle(element).fontSize))};
    // The orbit fits its column; cards, chips and legend are inside the column 16px from its edges and never over the orbit.
    expect(fit.x).toBeGreaterThanOrEqual(orbit.x+15);expect(fit.x+fit.width).toBeLessThanOrEqual(orbit.x+orbit.width-15);
    for(const selector of ['.orbit-card--nightly','.orbit-card--answer','.orbit-chip--profiler','.orbit-chip--analytic','.orbit-legend']){
@@ -80,17 +84,48 @@ test('login_layout_keeps_each_column_clear_and_the_illustration_inside_its_colum
     expect(item.x,selector).toBeGreaterThanOrEqual(orbit.x+15);expect(item.x+item.width,selector).toBeLessThanOrEqual(orbit.x+orbit.width-15);
     expect(item.y+item.height<=fit.y+1||item.y>=fit.y+fit.height-1,selector).toBe(true);
    }
-   // Nothing in the left column wraps: each pill and each step chip is one line.
+   // The five steps are one row inside the column; no step chip or pill wraps.
+   const steps=await page.locator('.login-steps li').all();expect(steps).toHaveLength(5);
+   expect(new Set(await Promise.all(steps.map(async step=>Math.round((await step.boundingBox())!.y)))).size,`steps on one row at ${width}px`).toBe(1);
+   const row=await box('.login-steps');expect(row.x+row.width,`steps inside the column at ${width}px`).toBeLessThanOrEqual(intro.x+intro.width+1);
+   // Lines are counted on the label's text only: an icon centred beside it has its own top, which is not a second line.
    for(const item of await page.locator('.login-pills li, .login-steps li').all()){
-    const lines=await item.evaluate(element=>{const range=document.createRange();range.selectNodeContents(element);return new Set([...range.getClientRects()].map(rect=>Math.round(rect.top))).size;});
+    const lines=await item.evaluate(element=>{const tops=new Set<number>();for(const node of element.childNodes){if(node.nodeType!==Node.TEXT_NODE||!node.textContent?.trim())continue;const range=document.createRange();range.selectNodeContents(node);for(const rect of range.getClientRects())tops.add(Math.round(rect.top));}return tops.size;});
     expect(lines,`${await item.innerText()} at ${width}px`).toBe(1);
-    const box=(await item.boundingBox())!;const column=(await page.locator('.login-intro').boundingBox())!;expect(box.x+box.width,`${await item.innerText()} inside the column at ${width}px`).toBeLessThanOrEqual(column.x+column.width+1);}
+    const item_=(await item.boundingBox())!;expect(item_.x+item_.width,`${await item.innerText()} inside the column at ${width}px`).toBeLessThanOrEqual(intro.x+intro.width+1);}
+   // Legend lines are drawn like the orbit's: declared solid green, parsed solid blue, inferred dashed amber.
+   const drawn=await page.evaluate(()=>{const css=(selector:string)=>getComputedStyle(document.querySelector(selector)!);
+    return (['declared','parsed','inferred'] as const).map(kind=>({kind,legend:css(`.orbit-legend .legend-${kind}`).borderTopColor,style:css(`.orbit-legend .legend-${kind}`).borderTopStyle,line:css(`.orbit-line--${kind}`).stroke,dashed:css(`.orbit-line--${kind}`).strokeDasharray!=='none'}));});
+   expect(drawn.map(item=>[item.kind,item.legend,item.style])).toEqual([['declared','rgb(21, 128, 61)','solid'],['parsed','rgb(37, 99, 235)','solid'],['inferred','rgb(217, 119, 6)','dashed']]);
+   for(const item of drawn){expect(item.legend,item.kind).toBe(item.line);expect(item.dashed,item.kind).toBe(item.kind==='inferred');}
+   // The hub's text is at least 11px as drawn (the stage is scaled to its column) and each line is one line.
+   for(const text of await page.locator('.orbit-hub strong, .orbit-hub small').all()){
+    const drawnSize=await text.evaluate(element=>parseFloat(getComputedStyle(element).fontSize)*element.getBoundingClientRect().height/(element as HTMLElement).offsetHeight);
+    expect(drawnSize,`hub text at ${width}px`).toBeGreaterThanOrEqual(11);
+    expect(await text.evaluate(element=>{const range=document.createRange();range.selectNodeContents(element);return new Set([...range.getClientRects()].map(rect=>Math.round(rect.top))).size;})).toBe(1);
+   }
    // Sign-in card: 32px padding, 24px above "or", Powered by 24px below the card.
    expect(await page.locator('.login-side form').evaluate(element=>getComputedStyle(element).padding)).toBe('32px');
    const divider=await box('.login-divider');const signIn=await box('.login-side form button[type="submit"]');
    expect(Math.round(divider.y-(signIn.y+signIn.height))).toBe(24);
    expect(Math.round(powered.y-(form.y+form.height))).toBe(24);
    await page.screenshot({path:`docs/acceptance/login/login-${width}.png`});
+  }finally{await context.close();}
+ }
+ // A larger screen shows a larger orbit and headline, not more empty space.
+ expect(sizes[1920]!.fit).toBeGreaterThanOrEqual(sizes[1440]!.fit*1.25);expect(sizes[1920]!.wordmark).toBeGreaterThan(sizes[1440]!.wordmark*1.2);
+});
+
+test('login_drops_the_illustration_below_1100px_and_stacks_below_760px',async({browser})=>{
+ for(const [width,height,layout] of [[1099,800,'side by side'],[800,800,'side by side'],[759,900,'stacked']] as const){
+  const context=await browser.newContext({viewport:{width,height},reducedMotion:'reduce'});const page=await context.newPage();
+  try{
+   await page.goto('/login');await expect(page.getByRole('heading',{name:'Sign in'})).toBeVisible();
+   await expect(page.locator('.login-orbit')).toBeHidden();
+   const intro=(await page.locator('.login-intro').boundingBox())!;const side=(await page.locator('.login-side').boundingBox())!;
+   if(layout==='side by side'){expect(intro.x+intro.width,`${width}px`).toBeLessThan(side.x);expect(intro.y<side.y+side.height&&side.y<intro.y+intro.height,`${width}px`).toBe(true);}
+   else expect(side.y,`${width}px`).toBeGreaterThanOrEqual(intro.y+intro.height);
+   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),`no sideways scroll at ${width}px`).toBe(true);
   }finally{await context.close();}
  }
 });
