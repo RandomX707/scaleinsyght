@@ -86,7 +86,7 @@ test('s14_dbt_warehouse_switch_relinks_from_the_stored_import_and_keeps_missing_
   await expect(status).toHaveText(
     `Now built on Harbor copy. Lineage against the previous warehouse is kept as history. 1 source wasn't found in the new warehouse; it stays a gap until the warehouse has it. Column lineage for ${readsTheWarehouse.length} models needs a manifest built for Harbor copy.`);
   await expect(section).toContainText('Built on Harbor copy.');
-  await page.screenshot({ path: 'docs/acceptance/s14/warehouse-changed.png', animations: 'disabled' });
+  await status.scrollIntoViewIfNeeded(); await panel.screenshot({ path: 'docs/acceptance/s14/warehouse-changed.png', animations: 'disabled' });
   await panel.getByRole('button', { name: 'Close dialog' }).click();
   const card = page.locator('.connector-card').filter({ has: page.getByRole('heading', { name: 'Hospital dbt project' }) });
   await expect(card).toContainText('1 source wasn’t found in the new warehouse.');
