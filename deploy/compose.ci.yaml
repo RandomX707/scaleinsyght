@@ -9,6 +9,8 @@ x-replay: &replay
   MODEL_CHEAP: ci-replay-cheap
   MODEL_REPLAY_DIR: /app/tests/fixtures/model-replay
   MODEL_REPLAY_MISSES_FILE: /tmp/model-replay-misses.log
+  # Every call is priced before it is sent; these placeholder models are never called, so they cost nothing.
+  MODEL_PRICING_JSON: '{"ci-replay-default":{"inputPerMillionUsd":0,"outputPerMillionUsd":0},"ci-replay-cheap":{"inputPerMillionUsd":0,"outputPerMillionUsd":0}}'
 services:
   api:
     extra_hosts: ["host.docker.internal:host-gateway"]

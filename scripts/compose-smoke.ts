@@ -133,9 +133,8 @@ const before = misses().split('\n').filter(Boolean).length;
 const asked = await api<{ runId: string }>('POST', '/api/runs', { question: 'How many encounters are there per department?', sourceIds: [pgId] });
 if (![200, 201, 202].includes(asked.status)) fail(`ask a question: HTTP ${asked.status} ${JSON.stringify(asked.json)}`);
 const state = await until('the question run to finish', 180_000, async () => {
-  const run = (await api<{ state?: string; run?: { state: string } }>('GET', `/api/runs/${asked.json.runId}`)).json;
-  const value = run.state ?? run.run?.state;
-  return value && ['COMPLETED', 'FAILED', 'PARTIAL', 'POLICY_BLOCKED'].includes(value) ? value : undefined;
+  const run = (await api<{ state?: string; terminal?: { reason?: string } | null }>('GET', `/api/runs/${asked.json.runId}`)).json;
+  return run.state && ['COMPLETED', 'FAILED', 'PARTIAL', 'POLICY_BLOCKED'].includes(run.state) ? `${run.state}${run.terminal?.reason ? ` (${run.terminal.reason})` : ''}` : undefined;
 });
 const planMisses = misses().split('\n').filter(Boolean).slice(before).filter((line) => / plan$/.test(line));
 if (!planMisses.length) fail(`the question run ended ${state} without the gateway building a planning request (model settings missing from the worker?)`);
