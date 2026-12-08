@@ -1,0 +1,18 @@
+# CI only, on top of compose.yaml (scripts/compose-smoke.ts). Never used by a deployment.
+# - The api and worker reach the CI PostgreSQL service on the runner as host.docker.internal (the sample source).
+# - The model runs on replay (decision 69): recordings only, never a live call, zero spend. The key and model names are
+#   placeholders that are never sent; a replay miss is written to the misses file the smoke test reads.
+x-replay: &replay
+  MODEL_REPLAY: replay
+  OPENAI_API_KEY: replay-only-never-sent
+  MODEL_DEFAULT: ci-replay-default
+  MODEL_CHEAP: ci-replay-cheap
+  MODEL_REPLAY_DIR: /app/tests/fixtures/model-replay
+  MODEL_REPLAY_MISSES_FILE: /tmp/model-replay-misses.log
+services:
+  api:
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    environment: *replay
+  worker:
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    environment: *replay

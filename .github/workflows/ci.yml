@@ -162,7 +162,24 @@ jobs:
           CONNECTION_SECRET_KEY: BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=
           IDENTIFIER_FINGERPRINT_KEY: ci-compose-fingerprint-key-with-more-than-thirty-two-bytes
           SI_DOMAIN: localhost
-        run: docker compose up -d --wait api web worker sqlparse caddy
+        run: docker compose -f compose.yaml -f deploy/compose.ci.yaml up -d --wait api web worker sqlparse caddy
+      - name: Deployment smoke test (sign in, profile a source and a workbook, lineage, invite, one replayed question)
+        env:
+          CONNECTION_SECRET_KEY: BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=
+          IDENTIFIER_FINGERPRINT_KEY: ci-compose-fingerprint-key-with-more-than-thirty-two-bytes
+          SI_DOMAIN: localhost
+        run: |
+          # Caddy: HTTPS on 443 (its local CA for localhost) proxies to the app; HTTP redirects to HTTPS.
+          test "$(curl -sk -o /dev/null -w '%{http_code}' https://localhost/api/health)" = 200
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost/)" = 308
+          pnpm exec tsx scripts/compose-smoke.ts
+      - name: Deployment stack logs (on failure)
+        if: failure()
+        env:
+          CONNECTION_SECRET_KEY: BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=
+          IDENTIFIER_FINGERPRINT_KEY: ci-compose-fingerprint-key-with-more-than-thirty-two-bytes
+          SI_DOMAIN: localhost
+        run: docker compose -f compose.yaml -f deploy/compose.ci.yaml logs --no-color --tail 300 api worker web sqlparse caddy
       - name: Stop deployment reference stack
         if: always()
         env:
@@ -170,4 +187,4 @@ jobs:
           CONNECTION_SECRET_KEY: BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=
           IDENTIFIER_FINGERPRINT_KEY: ci-compose-fingerprint-key-with-more-than-thirty-two-bytes
           SI_DOMAIN: localhost
-        run: docker compose down --volumes --remove-orphans
+        run: docker compose -f compose.yaml -f deploy/compose.ci.yaml down --volumes --remove-orphans
