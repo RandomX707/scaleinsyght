@@ -23,8 +23,8 @@ services:
       PGPORT: 5432
       PGUSER: postgres
       PGPASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the deployment environment}
-      # Decision 74: db:setup is the only step that uses the superuser; a deployment creates no si_admin or si_backup
-      # (production backups use managed database snapshots).
+      # Decision 74: db:setup is the only step that uses the superuser; a deployment creates no si_admin. It creates
+      # si_backup only for the nightly db-backup, when SI_BACKUP_PASSWORD is set (decision 93).
       SI_DEPLOYMENT: "true"
       DATABASE_URL_SUPERUSER: postgresql://postgres:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the deployment environment}@postgres:5432/postgres
       DATABASE_URL: postgresql://si_app:${SI_APP_PASSWORD:?Set SI_APP_PASSWORD in the deployment environment}@postgres:5432/scale_insyght
