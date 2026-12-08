@@ -11,7 +11,7 @@ describe('gap audit structure', () => {
     const items = rows.map((row) => row[0]!.toLowerCase());
     const duplicates = items.filter((item, index) => items.indexOf(item) !== index);
     expect(duplicates).toEqual([]);
-    for (const row of rows) expect(['Real', 'Missing', 'Missing — untested', 'Built — to be verified by Yashaswi on a live account'], row[0]).toContain(row[1]);
+    for (const row of rows) expect(['Real', 'Real (tested on seeded warehouses)', 'Missing', 'Missing — untested', 'Built — to be verified by Yashaswi on a live account'], row[0]).toContain(row[1]);
   });
 
   it('gap_audit_has_one_header_note_and_one_table', () => {
@@ -20,7 +20,7 @@ describe('gap audit structure', () => {
   });
 
   it('gap_audit_real_rows_name_an_existing_test', () => {
-    for (const row of rows.filter((item) => item[1] === 'Real')) {
+    for (const row of rows.filter((item) => item[1]!.startsWith('Real'))) {
       const tests = [...row[2]!.matchAll(/`(tests\/[^`]+\.ts)`/g)].map((match) => match[1]!);
       expect(tests.length, row[0]).toBeGreaterThan(0);
       for (const path of tests) expect(existsSync(path), `${row[0]}: ${path}`).toBe(true);

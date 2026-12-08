@@ -102,7 +102,7 @@ export async function importDbtArtifacts(pool: Pool, input: { tenantId: string; 
       const written = await writeStatementLineage(client, { tenantId: input.tenantId, target: model.relation, lineage: usable,
         assets: { dataset: (name) => datasets.get(name), field: (name) => fields.get(name) }, declaredReads: model.declaredReads,
         evidenceMethod: 'declared', collector: IMPORT_COLLECTOR, evidenceType: 'dbt_manifest', statementHash: model.sql ? statementHash(model.sql) : '',
-        missingReason: sourceGapReason });
+        missingReason: sourceGapReason, connectionId: input.dbtConnectionId });
       totals.tableEdges += written.tableEdges; totals.columnEdges += written.columnEdges; totals.gaps += written.gaps;
       if (typeof lineage === 'string') {
         const targetId = datasets.get(model.relation)!;
@@ -110,6 +110,21 @@ export async function importDbtArtifacts(pool: Pool, input: { tenantId: string; 
         if (!open.rowCount) await client.query('INSERT INTO graph.gaps(tenant_id,between_asset_ids,reason) VALUES($1,$2,$3)', [input.tenantId, [targetId], lineage]);
         totals.gaps++;
       }
+    }
+    // Decision 89: after a warehouse change, a model's column lineage waited for a manifest built for the new warehouse.
+    // This upload answers it for every model it now traces: the gap is closed by one of the model's new assertions.
+    // Matched by model name: the gap may sit on the project's own asset while this upload resolves the model in the warehouse.
+    const waiting = await client.query<{ gap_id: string; model: string }>(
+      `SELECT g.gap_id,m.qualified_name AS model FROM graph.gaps g JOIN graph.assets m ON m.tenant_id=g.tenant_id AND m.asset_id=g.between_asset_ids[1]
+       WHERE g.tenant_id=$1 AND g.closed_by_assertion_id IS NULL AND m.source_id=ANY($2::uuid[]) AND m.qualified_name=ANY($3::text[])
+         AND g.reason LIKE 'Column lineage and steps from other models were read from a manifest built for %'`,
+      [input.tenantId, [input.warehouseConnectionId, input.dbtConnectionId], artifacts.models.map((model) => model.relation)]);
+    for (const row of waiting.rows) {
+      const answer = await client.query<{ assertion_id: string }>(
+        `SELECT a.assertion_id FROM graph.relationships r JOIN graph.assertions a ON a.tenant_id=r.tenant_id AND a.relationship_id=r.relationship_id
+         WHERE r.tenant_id=$1 AND r.to_asset_id=$2 AND r.family='data_flow' AND a.valid_to IS NULL AND a.collector_version=$3 ORDER BY a.captured_at DESC LIMIT 1`,
+        [input.tenantId, datasets.get(row.model), IMPORT_COLLECTOR]);
+      if (answer.rows[0]) await client.query('UPDATE graph.gaps SET closed_by_assertion_id=$3 WHERE tenant_id=$1 AND gap_id=$2', [input.tenantId, row.gap_id, answer.rows[0].assertion_id]);
     }
     // The project's descriptions and tests replace the previous upload's (decision 53, Dictionary).
     await client.query(`DELETE FROM graph.dictionary_descriptions WHERE tenant_id=$1 AND source_id=$2 AND origin='dbt'`, [input.tenantId, input.dbtConnectionId]);
@@ -184,7 +199,9 @@ export async function relinkDbtWarehouseSources(
        LEFT JOIN graph.assertions closing ON closing.tenant_id=g.tenant_id AND closing.assertion_id=g.closed_by_assertion_id
        LEFT JOIN graph.relationships closed_flow ON closed_flow.tenant_id=closing.tenant_id AND closed_flow.relationship_id=closing.relationship_id
        WHERE g.tenant_id=$1 AND (
-         g.closed_by_assertion_id IS NULL OR (
+         -- Decision 89: a gap whose closing assertion is no longer current (its warehouse was changed) is open again
+         -- in effect; its row keeps the historic closing assertion, and the new hop gets its own assertion.
+         g.closed_by_assertion_id IS NULL OR closing.valid_to IS NOT NULL OR (
            current_model.asset_id IS DISTINCT FROM m.asset_id AND current_model.asset_id IS NOT NULL
            AND closing.collector_version=$3 AND closing.valid_to IS NULL
            AND closed_flow.to_asset_id=m.asset_id AND closed_flow.from_asset_id=s.asset_id
