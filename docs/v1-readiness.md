@@ -5,7 +5,8 @@ This list is built from main. It covers:
 - every known issue that is not closed;
 - every decision that is not decided.
 
-It also lists the pull requests in flight for the EC2 deployment. Each item says whether it **blocks the v1 deploy**,
+The EC2 pull requests (#178 compose fixes and Caddy, #179 smoke test, #180 runbook and backups) merged on 9 Dec 2026, and
+the deployment smoke test passes on main (run 48169768495 at 148b877). Each item says whether it **blocks the v1 deploy**,
 meaning the first start of the EC2 instance in `docs/deploy/ec2.md` for internal use on synthetic or approved data. If
 it doesn't, it says why.
 
@@ -13,7 +14,6 @@ it doesn't, it says why.
 
 | Item | Why it blocks | What closes it |
 |---|---|---|
-| EC2 PRs #178 (compose fixes, Caddy), #179 (smoke test), #180 (runbook, backups) | Today's compose.yaml on main gives the api and worker no connection or artifact keys, no sqlparse address and no public URL. A deployment from main would fail to connect sources | Merged with green CI; the smoke test passing on main |
 | AWS: instance, security group, Elastic IP, DNS record, Data Lifecycle Manager policy | Nothing to deploy onto (Yashaswi provisions; no script calls AWS) | `docs/deploy/ec2.md` sections 1–3 and 10 |
 | Decision 92 (Caddy for HTTPS), assumed | The deployment's only entry point | Yashaswi accepts or picks an alternative |
 | Decision 93 (nightly pg_dump as si_backup, restore as an operator step; amends 74), assumed | v1 has no backup without it | Yashaswi accepts; the restore drill is run once on the instance and recorded in the runbook |
@@ -25,7 +25,6 @@ it doesn't, it says why.
 
 | Row | Status | Why it doesn't block |
 |---|---|---|
-| SQL guard on the PostgreSQL, SQL Server and Excel connectors | Missing on main; #177 in the ship queue | The read-only login is the real boundary; the guard is a second check. Decision 91 (assumed) applies once #177 merges |
 | Snowflake connector | Built, to be verified on a live account | Only if the first deployment's sources include Snowflake. Then verify it first |
 | Databricks connector | Built, to be verified on a live account | Same as Snowflake |
 | Power BI templates | Missing | No real export exists yet; Power BI lineage is not part of the v1 demo path |
@@ -58,7 +57,7 @@ it doesn't, it says why.
 | 14 Portfolio wording | Open, before external use | Blocks external use, not an internal deploy |
 | 19 Pricing by connector type | Open, before launch | Usage counts by type either way |
 | 46–52, 54, 55, 63, 72 (S4–S8 walkthrough behaviour, large catalogs, agents at run time, conditions, Controls, sampled inference, cross-source limits) | Assumed, pending Yashaswi | Each records behaviour already built and tested; sign-off can follow the deploy |
-| 91 SQL guard (option 1; the conditions never arrived) | Assumed, pending Yashaswi | Applies once #177 merges; a stricter guard can follow |
+| 91 SQL guard (option 1; the conditions never arrived) | Assumed, pending Yashaswi | Merged in #177 and Real in the gap audit; a stricter guard can follow |
 
 ### Held or after v1
 
