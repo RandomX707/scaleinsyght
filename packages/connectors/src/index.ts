@@ -155,3 +155,5 @@ export { SnowflakeConnector, createSnowflakeConnector, snowflakeCredentialProble
 export { DatabricksConnector, createDatabricksConnector, databricksCredentialProblem, classifyQueryError as classifyDatabricksQueryError, sanitizeReason as sanitizeDatabricksReason, isWarehouseStarting as isDatabricksWarehouseStarting, buildConnectionOptions as buildDatabricksConnectionOptions, UNGUARDED_STATEMENTS as DATABRICKS_UNGUARDED_STATEMENTS, type DatabricksCredential, type DatabricksSdk, type DatabricksConnectorInput, type FetchLike as DatabricksFetch } from './databricks.js';
 export { encryptConnectionSecret, decryptConnectionSecret, type EncryptedConnectionSecret } from './connection-secrets.js';
 export { ExcelConnector, createExcelConnector, parseWorkbook, normaliseIdentifier, type WorkbookSheet, type WorkbookColumn } from './excel.js';
+export { assertReadOnlyStatement, statementShape, SESSION_STATEMENTS, type GuardedConnector } from './read-only-guard.js';
+export { PINNED_SHAPES } from './pinned-statements.js';

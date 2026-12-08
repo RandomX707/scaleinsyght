@@ -4,10 +4,16 @@ import { CATALOG_ROW_LIMIT, sourceTimeouts, type SourceTimeoutOptions } from './
 import { inIdSample, postgresIdSampleCondition } from './id-sample.js';
 import { DEFAULT_SAMPLING, SENSITIVITY_MIN_VALUES, SENSITIVITY_VALUES, type SamplingLimits, catalogEstimate, distinctFromCatalog, samplePercent } from './sampling.js';
 import { createHash } from 'node:crypto';
-import { Pool, type QueryResultRow } from 'pg';
+import { Pool, type PoolClient, type QueryResultRow } from 'pg';
+import { assertReadOnlyStatement } from './read-only-guard.js';
 import { classifyColumn } from '@scaleinsyght/classification';
 import { POSSIBLE_REFERENCE_COVERAGE, REFERENCE_CHECK_SAMPLE, isSkippableCheckError, isSourceQueryTimeout, withSkippedChecks, type SkippedReference, UNMEASURED, type ColumnStatistics, type ConnectorScope, type DiscoveryResult, type Routine, type ObjectProfile, type ReadOnlyConnector, type ObjectOrigin, type TableKeys } from './index.js';
 
+/** decision 91: every statement on a session of its own passes the read-only guard before it is sent. */
+function sendOn<T extends QueryResultRow = QueryResultRow>(client: PoolClient, text: string, values?: unknown[]) {
+  assertReadOnlyStatement(text, 'postgres');
+  return client.query<T>(text, values);
+}
 export type Table = { schema_name: string; table_name: string; table_type: 'BASE TABLE' | 'VIEW'; readable?: boolean };
 type Column = { column_name: string; data_type: string; is_nullable: 'YES' | 'NO'; comment: string | null };
 type RoleSafety = {
@@ -52,6 +58,7 @@ export class PostgresConnector implements ReadOnlyConnector {
 
   private async query<T extends QueryResultRow = QueryResultRow>(text: string, values?: unknown[]) {
     try {
+      assertReadOnlyStatement(text, 'postgres');
       return await this.pool.query<T>(text, values);
     } catch (error) {
       if (isClientTimeout(error)) throw postgresClientTimeout(error);
@@ -317,17 +324,17 @@ export class PostgresConnector implements ReadOnlyConnector {
     signal.addEventListener('abort', discard, { once: true });
     try {
       signal.throwIfAborted();
-      await client.query('BEGIN READ ONLY');
-      await client.query(`DECLARE join_input NO SCROLL CURSOR FOR ${sql}`,binds);
+      await sendOn(client,'BEGIN READ ONLY');
+      await sendOn(client,`DECLARE join_input NO SCROLL CURSOR FOR ${sql}`,binds);
       for (;;) {
-        const page = await client.query<JoinedProjectionRow>('FETCH FORWARD 1024 FROM join_input');
+        const page = await sendOn<JoinedProjectionRow>(client,'FETCH FORWARD 1024 FROM join_input');
         for (const row of page.rows) {
           signal.throwIfAborted();
           yield projectionGroup(row, input.inputRows);
         }
         if (page.rows.length < 1024) break;
       }
-      await client.query('COMMIT');
+      await sendOn(client,'COMMIT');
       if (!released) { released = true; client.release(); }
     } catch (error) {
       if (isClientTimeout(error)) throw postgresClientTimeout(error);
@@ -345,10 +352,10 @@ export class PostgresConnector implements ReadOnlyConnector {
     // With an empty search path, pg_get_viewdef qualifies every table with its schema, so lineage never guesses one.
     const client=await this.pool.connect();let result;
     try{
-      await client.query('BEGIN READ ONLY');await client.query("SET LOCAL search_path TO ''");
-      result=await client.query<{qualified_name:string;schema_name:string;definition:string|null}>(`SELECT schemaname||'.'||viewname AS qualified_name,schemaname AS schema_name,definition FROM pg_catalog.pg_views WHERE schemaname NOT IN ('pg_catalog','information_schema')
+      await sendOn(client,'BEGIN READ ONLY');await sendOn(client,"SET LOCAL search_path TO ''");
+      result=await sendOn<{qualified_name:string;schema_name:string;definition:string|null}>(client,`SELECT schemaname||'.'||viewname AS qualified_name,schemaname AS schema_name,definition FROM pg_catalog.pg_views WHERE schemaname NOT IN ('pg_catalog','information_schema')
         UNION ALL SELECT schemaname||'.'||matviewname,schemaname,definition FROM pg_catalog.pg_matviews ORDER BY 1 LIMIT $1`,[this.maxCatalogRows+1]);
-      await client.query('COMMIT');
+      await sendOn(client,'COMMIT');
     }catch(error){
       // A timed-out read leaves protocol state unknown. Discard the session instead of queuing rollback.
       client.release(true);
@@ -375,12 +382,13 @@ export class PostgresConnector implements ReadOnlyConnector {
 
   async keysAndIndexes():Promise<TableKeys[]>{
     // Catalog only. Expression parts of an index have no column and are shown as "(expression)".
-    const result=await this.pool.query<{table_name:string;index_name:string;is_primary:boolean;is_unique:boolean;columns:string[]}>(`SELECT n.nspname||'.'||t.relname AS table_name,i.relname AS index_name,ix.indisprimary AS is_primary,ix.indisunique AS is_unique,
+    const keysSql=`SELECT n.nspname||'.'||t.relname AS table_name,i.relname AS index_name,ix.indisprimary AS is_primary,ix.indisunique AS is_unique,
         array_agg(coalesce(a.attname::text,'(expression)') ORDER BY k.ord) AS columns
       FROM pg_index ix JOIN pg_class t ON t.oid=ix.indrelid JOIN pg_class i ON i.oid=ix.indexrelid JOIN pg_namespace n ON n.oid=t.relnamespace
       CROSS JOIN LATERAL unnest(ix.indkey::int2[]) WITH ORDINALITY AS k(attnum,ord) LEFT JOIN pg_attribute a ON a.attrelid=t.oid AND a.attnum=k.attnum AND k.attnum>0
       WHERE n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_toast%' AND t.relkind IN ('r','p','m') AND k.ord<=ix.indnkeyatts
-      GROUP BY 1,2,3,4 ORDER BY 1,2 LIMIT $1`,[this.maxCatalogRows+1]);
+      GROUP BY 1,2,3,4 ORDER BY 1,2 LIMIT $1`;assertReadOnlyStatement(keysSql,'postgres');
+    const result=await this.pool.query<{table_name:string;index_name:string;is_primary:boolean;is_unique:boolean;columns:string[]}>(keysSql,[this.maxCatalogRows+1]);
     if(result.rows.length>this.maxCatalogRows)throw new Error('postgres_connector_result_limit_exceeded');
     return groupTableKeys(result.rows.map(row=>({table:row.table_name,name:row.index_name,columns:row.columns,unique:row.is_unique,primary:row.is_primary})));
   }

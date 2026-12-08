@@ -3,6 +3,7 @@ import { compileJoinProjection, projectionGroup, type JoinedProjectionRow, type 
 import { columnScope, objectScope } from './scope.js';
 import { CATALOG_ROW_LIMIT, sourceTimeouts, withSourceDeadline, type SourceTimeoutOptions } from './limits.js';
 import { inIdSample, sqlServerIdSampleCondition } from './id-sample.js';
+import { assertReadOnlyStatement } from './read-only-guard.js';
 import { DEFAULT_SAMPLING, SENSITIVITY_MIN_VALUES, SENSITIVITY_VALUES, type SamplingLimits, catalogEstimate, samplePercent } from './sampling.js';
 import { createHash } from 'node:crypto';
 import sql from 'mssql';
@@ -75,18 +76,21 @@ export class SqlServerConnector implements ReadOnlyConnector {
     return pool;
   }
 
+  /** decision 91: the statement is checked by the read-only guard before the pool is even opened, so a refused statement
+   * makes no source call at all; the inputs are applied to the request once it exists. */
   private async request() {
-    const request = (await this.connectedPool()).request();
-    const query = request.query.bind(request);
+    const inputs: Array<[string, unknown, unknown[]]> = [];
     return {
-      input(name: string, typeOrValue: unknown, ...values: unknown[]) {
-        if (values.length === 0) request.input(name, typeOrValue);
-        else request.input(name, typeOrValue as Parameters<sql.Request['input']>[1], values[0]);
-        return this;
+      input(name: string, typeOrValue: unknown, ...values: unknown[]) { inputs.push([name, typeOrValue, values]); return this; },
+      query: async <T>(text: string) => {
+        assertReadOnlyStatement(text, 'sql_server');
+        const request = (await this.connectedPool()).request();
+        for (const [name, typeOrValue, values] of inputs) {
+          if (values.length === 0) request.input(name, typeOrValue);
+          else request.input(name, typeOrValue as Parameters<sql.Request['input']>[1], values[0]);
+        }
+        return withSourceDeadline(request.query<T>(text), this.timeouts.query, 'source_query_timeout', () => request.cancel());
       },
-      query: <T>(text: string) => withSourceDeadline(
-        query<T>(text), this.timeouts.query, 'source_query_timeout', () => request.cancel(),
-      ),
     };
   }
 
@@ -260,6 +264,7 @@ export class SqlServerConnector implements ReadOnlyConnector {
     const columns = new Set((await this.columns(object)).map(column => column.column_name));
     const {sql,binds} = compileJoinProjection(input, `${quote(object.schema_name)}.${quote(object.object_name)}`,
       columns, object.object_type === 'V' ? 'view' : 'table', scope, 'sql_server');
+    assertReadOnlyStatement(sql, 'sql_server');
     const request = (await this.connectedPool()).request();
     signal.throwIfAborted();
     binds.forEach((value,index)=>request.input('join_p'+(index+1),value));

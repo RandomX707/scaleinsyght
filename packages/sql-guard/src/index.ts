@@ -4,6 +4,8 @@
  *   Changes: TypeScript types and an ES module export only. Rules, messages and limits are unchanged. One adaptation,
  *   30 Nov 2026: the dialect map gains `databricks: 'Hive'`, the same entry INSYGHT added at main e9279e0 with its
  *   Databricks connector (before it, a Databricks statement fell through to the MySQL dialect).
+ *   9 Dec 2026 (decision 91): the map gains `sqlserver` and `sql_server: 'TransactSQL'` for the SQL Server connector (before
+ *   it, a T-SQL statement fell through to the MySQL dialect). Rules, messages and limits are still unchanged.
  *   Its tests (backend/tests/agents/sqlGuard.test.js at 56669ee) are ported to tests/unit/sql-guard.test.ts.
  *
  * Decision-13 security and licence review (30 Nov 2026)
@@ -19,8 +21,8 @@
  *     parses no window function, no TABLESAMPLE clause and no bind marker; the function allowlist applies to PostgreSQL only; for dialects other than governed PostgreSQL, LIMIT is appended
  *     as text. Callers that must not have their statement rewritten run their original text after a safe result
  *     (as INSYGHT's Snowflake connector does).
- *   - Used by: the Snowflake and Databricks connectors only, for now (decision 73). PostgreSQL, SQL Server and Excel are
- *     open items in docs/gap-audit.md.
+ *   - Used by: the Snowflake and Databricks connectors (decision 73), and the PostgreSQL, SQL Server and Excel connectors
+ *     through packages/connectors/src/read-only-guard.ts (decision 91), which checks a parse-only copy and runs the original.
  *
  * SQL Guard — deterministic SQL safety layer.
  * Uses node-sql-parser for proper AST analysis (not regex).
@@ -67,6 +69,8 @@ const DIALECT_MAP: Record<string, string> = {
   postgresql: 'PostgresQL',
   snowflake: 'Snowflake',
   databricks: 'Hive',
+  sqlserver: 'TransactSQL',
+  sql_server: 'TransactSQL',
 };
 
 const BLOCKED_STATEMENT_TYPES = new Set([
