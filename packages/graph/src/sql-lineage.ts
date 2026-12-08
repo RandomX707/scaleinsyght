@@ -10,15 +10,18 @@ export type StatementLineage = {
 };
 export type LineageDialect = 'postgres' | 'sql_server' | 'snowflake' | 'databricks';
 
-export class SqlParserUnavailable extends Error { constructor() { super('sql_parser_unavailable'); } }
+export class SqlParserUnavailable extends Error { constructor(code = 'sql_parser_unavailable') { super(code); } }
+/** The parser did not answer within the client's limit (15 s, SQLPARSE_TIMEOUT_MS): the statement may be too large to parse in time. */
+export class SqlParserTimedOut extends SqlParserUnavailable { constructor() { super('sql_parser_timed_out'); } }
+const unreachable = (error: unknown) => error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError') ? new SqlParserTimedOut() : new SqlParserUnavailable();
 
 /** Calls the SQL parser service. Only names come back; literals and SQL text are not returned or stored. */
 export async function parseStatementLineage(input: { sql: string; dialect: LineageDialect; tables: Record<string, Record<string, string>>; default_schema?: string },
   url = process.env.SQLPARSE_URL ?? 'http://127.0.0.1:8011'): Promise<StatementLineage> {
   let response: Response;
   try {
-    response = await fetch(new URL('/lineage', url), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input), signal: AbortSignal.timeout(15_000) });
-  } catch { throw new SqlParserUnavailable(); }
+    response = await fetch(new URL('/lineage', url), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input), signal: AbortSignal.timeout(Number(process.env.SQLPARSE_TIMEOUT_MS ?? 15_000)) });
+  } catch (error) { throw unreachable(error); }
   if (response.status === 400) {
     const detail = ((await response.json().catch(() => ({}))) as { detail?: unknown }).detail;
     throw new Error(typeof detail === 'string' && /^[a-z_]+$/.test(detail) ? detail : 'sql_parse_failed');
@@ -33,8 +36,8 @@ export async function statementTables(input: { sql: string; dialect: LineageDial
   url = process.env.SQLPARSE_URL ?? 'http://127.0.0.1:8011'): Promise<string[]> {
   let response: Response;
   try {
-    response = await fetch(new URL('/tables', url), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input), signal: AbortSignal.timeout(15_000) });
-  } catch { throw new SqlParserUnavailable(); }
+    response = await fetch(new URL('/tables', url), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input), signal: AbortSignal.timeout(Number(process.env.SQLPARSE_TIMEOUT_MS ?? 15_000)) });
+  } catch (error) { throw unreachable(error); }
   if (response.status === 400) {
     const detail = ((await response.json().catch(() => ({}))) as { detail?: unknown }).detail;
     throw new Error(typeof detail === 'string' && /^[a-z_]+$/.test(detail) ? detail : 'sql_parse_failed');
