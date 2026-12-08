@@ -77,17 +77,20 @@ test('s14_dbt_warehouse_switch_relinks_from_the_stored_import_and_keeps_missing_
   await section.getByRole('button', { name: 'Change warehouse' }).click();
   const status = panel.getByRole('status').filter({ hasText: 'Now built on Harbor copy.' });
   await expect(status).toBeVisible();
-  // Every model had column lineage from compiled SQL (truth), which the stored import cannot rebuild: each gets a gap.
+  // The read-only login cannot see the analytics schema (scripts/testbed-dbt.ts), so the models are the project's own
+  // assets. A model that reads a warehouse source had column lineage from it, read from compiled SQL, which the stored
+  // import cannot rebuild: it gets a gap. One that reads only other models (mart_order_claims) lost nothing.
+  const readsTheWarehouse = models.filter((model) => sourceReads(model).length > 0);
   const manifestGaps = (await dbtLinks(page)).gaps.filter((gap) => gap.reason.startsWith('Column lineage and steps from other models')).map((gap) => gap.asset).sort();
-  expect(manifestGaps).toEqual([...models].sort());
+  expect(manifestGaps).toEqual([...readsTheWarehouse].sort());
   await expect(status).toHaveText(
-    `Now built on Harbor copy. Lineage against the previous warehouse is kept as history. 1 source wasn't found in the new warehouse; it stays a gap until the warehouse has it. Column lineage for ${models.length} models needs a manifest built for Harbor copy.`);
+    `Now built on Harbor copy. Lineage against the previous warehouse is kept as history. 1 source wasn't found in the new warehouse; it stays a gap until the warehouse has it. Column lineage for ${readsTheWarehouse.length} models needs a manifest built for Harbor copy.`);
   await expect(section).toContainText('Built on Harbor copy.');
   await page.screenshot({ path: 'docs/acceptance/s14/warehouse-changed.png', animations: 'disabled' });
   await panel.getByRole('button', { name: 'Close dialog' }).click();
   const card = page.locator('.connector-card').filter({ has: page.getByRole('heading', { name: 'Hospital dbt project' }) });
   await expect(card).toContainText('1 source wasn’t found in the new warehouse.');
-  await expect(card).toContainText(`Column lineage for ${models.length} models needs a manifest built for it.`);
+  await expect(card).toContainText(`Column lineage for ${readsTheWarehouse.length} models needs a manifest built for it.`);
   await expect(card.getByRole('button', { name: 'Upload a manifest built for it' })).toBeVisible();
   await card.screenshot({ path: 'docs/acceptance/s14/card.png', animations: 'disabled' });
 
@@ -97,8 +100,10 @@ test('s14_dbt_warehouse_switch_relinks_from_the_stored_import_and_keeps_missing_
   expect(after.links.filter((link) => link.fromSource === newWarehouse).sort((a, b) => `${a.to}${a.from}`.localeCompare(`${b.to}${b.from}`)))
     .toEqual(expected.sort((a, b) => `${a.to}${a.from}`.localeCompare(`${b.to}${b.from}`)));
   expect(after.links.filter((link) => link.fromSource === oldWarehouse)).toEqual([]);
-  // Model-to-model steps came from compiled SQL: not guessed, each model asks for a manifest instead.
-  expect(after.links.filter((link) => models.includes(link.from))).toEqual([]);
+  // Steps between the project's own models do not touch a warehouse, so they stay as they were.
+  const modelSteps = (links: typeof after.links) => links.filter((link) => models.includes(link.from)).map((link) => `${link.from} -> ${link.to} ${link.method}`).sort();
+  expect(modelSteps(after.links)).toEqual(modelSteps(before.links));
+  expect(after.links.some((link) => link.from === 'analytics.stg_orders' && link.to === 'analytics.mart_order_claims')).toBe(true);
   // billing.claims is in neither warehouse: still an open gap, never a link.
   expect(after.gaps).toContainEqual(expect.objectContaining({ asset: 'analytics.mart_order_claims', reason: expect.stringContaining('billing.claims') }));
   expect(after.links.filter((link) => link.from === 'billing.claims')).toEqual([]);
