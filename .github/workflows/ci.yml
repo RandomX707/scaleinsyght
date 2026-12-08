@@ -36,6 +36,7 @@ jobs:
       SI_APP_PASSWORD: ci-compose-app
       SI_WORKER_PASSWORD: ci-compose-worker
       SI_MIGRATE_PASSWORD: ci-compose-migrate
+      SI_BACKUP_PASSWORD: ci-compose-backup
       SESSION_SECRET: ci-compose-session-secret-with-more-than-thirty-two-bytes
       CONTROL_PLANE_URL: https://control.synthetic.invalid
       GATEWAY_CREDENTIAL: synthetic-ci-gateway-credential-only
