@@ -86,11 +86,13 @@ sed -i "s|^SESSION_SECRET=\$|SESSION_SECRET=$(openssl rand -base64 48 | tr -d '\
 for name in CONNECTION_SECRET_KEY ARTIFACT_MASTER_KEY IDENTIFIER_FINGERPRINT_KEY; do
   sed -i "s|^$name=\$|$name=$(openssl rand -base64 32)|" .env
 done
-nano .env   # set SI_DOMAIN (no https://) and, if a model is used, OPENAI_API_KEY, MODEL_BASE_URL and the model names
+nano .env   # set SI_DOMAIN (no https://) and, if a model is used, OPENAI_API_KEY, MODEL_BASE_URL, the model names and MODEL_PRICING_JSON
 ```
 
 - **What `.env.production.example` covers.** It names every setting, with what each is for.
 - **Model is optional.** With `OPENAI_API_KEY` blank, the app runs with no model; questions that need one say so.
+- **Every model needs a price.** With a model set, `MODEL_PRICING_JSON` must price each model named. A model with no
+  price is never called, so every question would fail with `model_pricing_not_configured`.
 - **Daily caps.** They default to USD 5 per tenant and USD 1 per person.
 - **Keep two keys in the team's password manager.** Copy `CONNECTION_SECRET_KEY` and `ARTIFACT_MASTER_KEY` there by
   hand from your SSH session. Without them, stored connection credentials and uploaded files cannot be read, even
