@@ -69,15 +69,30 @@ export async function askHiddenPassword(prompt = 'First user password (hidden): 
   } finally { hidden.close(); }
 }
 
+/** The value after --flag, for the non-interactive form. */
+function flag(name: string): string | undefined {
+  const at = process.argv.indexOf(`--${name}`);
+  return at >= 0 ? process.argv[at + 1] : undefined;
+}
+
+/** --password-stdin: the password is the first line of standard input, as `docker login` takes it, so a deployment can
+ * create its first tenant without a terminal and without the password in the process list or shell history. */
+async function passwordFromStdin(): Promise<string> {
+  let text = '';
+  for await (const chunk of stdin) text += String(chunk);
+  return text.split(/\r?\n/)[0] ?? '';
+}
+
 async function runCli(): Promise<void> {
   config({ path: resolve('.env') });
-  const rl = createInterface({ input: stdin, output: stdout });
+  const scripted = process.argv.includes('--password-stdin');
+  const rl = scripted ? null : createInterface({ input: stdin, output: stdout });
   try {
-    const name = (await rl.question('Workspace name: ')).trim();
-    const email = normalizeUserEmail(await rl.question('First user email: '));
-    const displayName = (await rl.question('First user display name: ')).trim();
-    rl.close();
-    const password = await askHiddenPassword();
+    const name = (scripted ? flag('name') ?? '' : await rl!.question('Workspace name: ')).trim();
+    const email = normalizeUserEmail(scripted ? flag('email') ?? '' : await rl!.question('First user email: '));
+    const displayName = (scripted ? flag('display-name') ?? '' : await rl!.question('First user display name: ')).trim();
+    rl?.close();
+    const password = scripted ? await passwordFromStdin() : await askHiddenPassword();
     const tenantId = normalizeTenantSlug(name);
     const configuredDatabaseUrl = process.env.DATABASE_URL_MIGRATE;
     const databaseUrl = configuredDatabaseUrl ? new URL(configuredDatabaseUrl) : null;
@@ -92,7 +107,7 @@ async function runCli(): Promise<void> {
       appUrl.searchParams.set('tenant', created.tenantId);
       process.stdout.write(`First user: ${email}\nSign-in link: ${appUrl.toString()}\n`);
     } finally { await pool.end(); }
-  } finally { rl.close(); }
+  } finally { rl?.close(); }
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {

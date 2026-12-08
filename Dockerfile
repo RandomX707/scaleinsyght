@@ -5,7 +5,9 @@ WORKDIR /app
 RUN corepack enable
 COPY . .
 RUN pnpm install --frozen-lockfile
-RUN chown -R node:node /app /pnpm
+# The artifact volume's mount point exists in the image, owned by node, so Docker gives a new artifact_data volume the
+# same owner; otherwise the volume is created root-owned and uploads fail with EACCES (found by scripts/compose-smoke.ts).
+RUN mkdir -p /app/.local/artifacts && chown -R node:node /app /pnpm
 USER node
 
 FROM runtime AS api

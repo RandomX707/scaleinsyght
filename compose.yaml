@@ -42,6 +42,8 @@ services:
     command: ["pnpm","db:migrate"]
     environment:
       DATABASE_URL_MIGRATE: postgresql://si_migrate:${SI_MIGRATE_PASSWORD:?Set SI_MIGRATE_PASSWORD in the deployment environment}@postgres:5432/scale_insyght
+      # tenant:create runs in this container (docs/deploy/ec2.md) and prints the sign-in link on the public address.
+      PUBLIC_APP_URL: https://${SI_DOMAIN:?Set SI_DOMAIN in the deployment environment}
     depends_on:
       db-setup:
         condition: service_completed_successfully
