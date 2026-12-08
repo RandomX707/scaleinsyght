@@ -1,0 +1,16 @@
+# Decision 92 (assumed 9 Dec 2026, pending Yashaswi): the one public entry point of a v1 deployment. Caddy serves HTTPS for
+# SI_DOMAIN with a certificate it obtains and renews itself (Let's Encrypt; for "localhost" its own local CA, as in CI), and
+# redirects HTTP to HTTPS. Everything is proxied to the web container, which serves the app and forwards /api to the api.
+{$SI_DOMAIN} {
+	encode zstd gzip
+	reverse_proxy web:4173 {
+		# Run streams (server-sent events) are passed through as they arrive.
+		flush_interval -1
+	}
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "same-origin"
+		-Server
+	}
+}

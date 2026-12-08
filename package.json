@@ -86,6 +86,7 @@
     "concurrently": "^9.2.1",
     "eslint": "^9.39.0",
     "globals": "^16.5.0",
+    "js-yaml": "4.3.2",
     "jszip": "3.10.2",
     "mssql": "^12.8.1",
     "node-pg-migrate": "^9.0.0",
