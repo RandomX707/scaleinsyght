@@ -2,6 +2,7 @@ import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 import { sourceTimeouts, withSourceDeadline, type SourceTimeoutOptions } from './limits.js';
 import { columnScope, objectScope } from './scope.js';
 import { inIdSample } from './id-sample.js';
+import { assertReadOnlyStatement } from './read-only-guard.js';
 // Read-only connector for an uploaded .xlsx workbook. Each worksheet with a header row is a table.
 // The workbook bytes come from the tenant's encrypted artifact store and are never modified.
 // Questions run as SQL compiled from a validated typed intent against an in-memory DuckDB copy that is
@@ -283,6 +284,9 @@ export class ExcelConnector implements ReadOnlyConnector {
   }
 
   private async readQuery(sql: string, values?: never) {
+    // decision 91: every query against the workbook's copy passes the read-only guard first. (The CREATE TABLE and
+    // appender in openDatabase build that in-memory copy from the parsed workbook; the workbook itself is only read.)
+    assertReadOnlyStatement(sql, 'excel');
     const connection = await this.database();
     return withSourceDeadline(
       connection.runAndReadAll(sql, values), this.timeouts.query, 'source_query_timeout', () => connection.interrupt(),
