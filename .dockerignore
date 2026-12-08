@@ -14,3 +14,5 @@ __pycache__
 *.log
 *.tsbuildinfo
 .DS_Store
+# Local uploads and testbed state (encrypted workbooks, dbt targets) never go into an image.
+.local
