@@ -38,7 +38,7 @@ const DICTIONARY_SQL=`SELECT dataset.asset_id,dataset.qualified_name,
        WHERE dataset.tenant_id=$1 AND dataset.source_id=$2 AND dataset.asset_type='dataset' AND dataset.active=true
        GROUP BY dataset.asset_id,dataset.qualified_name ORDER BY dataset.qualified_name`;
 
-export interface ServerOptions { pool: Pool; sessionSecret: string; testAccounts?: Array<{ tenantId: string; email: string }>; testAnalyticPlanner?: (question:string,sourceCount:number)=>Promise<Array<{sourceIndex:number;intent:QueryIntent}>|null>; artifactStore?: EncryptedArtifactStore; oidcFetch?: typeof fetch; testSources?: TestSource[]; testConnectorFor?: (sourceId: string) => ReadOnlyConnector | null; hubAdapters?: { semantics: SemanticsAdapter; dataStudio: DataStudioAdapter }; }
+export interface ServerOptions { pool: Pool; sessionSecret: string; /** A deployment behind TLS marks the password-login session cookie Secure (SESSION_COOKIE_SECURE=true). */ secureCookies?: boolean; testAccounts?: Array<{ tenantId: string; email: string }>; testAnalyticPlanner?: (question:string,sourceCount:number)=>Promise<Array<{sourceIndex:number;intent:QueryIntent}>|null>; artifactStore?: EncryptedArtifactStore; oidcFetch?: typeof fetch; testSources?: TestSource[]; testConnectorFor?: (sourceId: string) => ReadOnlyConnector | null; hubAdapters?: { semantics: SemanticsAdapter; dataStudio: DataStudioAdapter }; }
 const sessionLifetimeMs = 8 * 60 * 60 * 1000;
 export function hashPassword(password: string, salt = randomBytes(16).toString('hex')): string {
   return `${salt}:${scryptSync(password,salt,64).toString('hex')}`;
@@ -622,7 +622,7 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
     if(!user)return reply.code(401).send({error:'invalid_credentials'});
     const payload=Buffer.from(JSON.stringify({tenantId:scopedTenantId,userId:user.user_id,sessionId,token})).toString('base64url');
     const cookie=`${payload}.${sign(payload,options.sessionSecret)}`;
-    reply.header('set-cookie',`si_session=${cookie}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${sessionLifetimeMs/1000}`);
+    reply.header('set-cookie',`si_session=${cookie}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${sessionLifetimeMs/1000}${options.secureCookies?'; Secure':''}`);
     return reply.send({user:{email,displayName:user.display_name}});
   });
   async function session(request: {headers:Record<string,string|string[]|undefined>}):Promise<{tenantId:string;userId:string;sessionId:string;token:string}|null>{
@@ -789,7 +789,7 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
     const current=await session(request);if(current)await withTenant(options.pool,current.tenantId,async(client)=>{
       await client.query('UPDATE core.sessions SET revoked_at=clock_timestamp() WHERE session_id=$1 AND user_id=$2',[current.sessionId,current.userId]);
     });
-    reply.header('set-cookie','si_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0');return reply.code(204).send();
+    reply.header('set-cookie',`si_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${options.secureCookies?'; Secure':''}`);return reply.code(204).send();
   });
   app.get('/api/usage',async(request,reply)=>{
     const current=await authenticatedSession(request);if(!current)return reply.code(401).send({error:'unauthorized'});

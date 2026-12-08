@@ -12,6 +12,7 @@ services:
       interval: 5s
       timeout: 5s
       retries: 20
+    restart: unless-stopped
 
   db-setup:
     build:
@@ -54,9 +55,31 @@ services:
       API_HOST: 0.0.0.0
       DATABASE_URL: postgresql://si_app:${SI_APP_PASSWORD:?Set SI_APP_PASSWORD in the deployment environment}@postgres:5432/scale_insyght
       SESSION_SECRET: ${SESSION_SECRET:?Set SESSION_SECRET in the deployment environment}
+      # Served only over HTTPS through Caddy, so the session cookie is Secure.
+      SESSION_COOKIE_SECURE: "true"
+      # Invite links and sign-in redirects use the public address.
+      PUBLIC_APP_URL: https://${SI_DOMAIN:?Set SI_DOMAIN in the deployment environment}
+      OIDC_REDIRECT_URI: ${OIDC_REDIRECT_URI:-}
+      # v1 answers each question within one source group; joining across groups stays off unless set to true.
+      CROSS_SOURCE_JOIN_ENABLED: ${CROSS_SOURCE_JOIN_ENABLED:-false}
+      CONNECTION_SECRET_KEY: ${CONNECTION_SECRET_KEY:?Set CONNECTION_SECRET_KEY in the deployment environment}
+      IDENTIFIER_FINGERPRINT_KEY: ${IDENTIFIER_FINGERPRINT_KEY:?Set IDENTIFIER_FINGERPRINT_KEY in the deployment environment}
       ARTIFACT_MASTER_KEY: ${ARTIFACT_MASTER_KEY:?Set ARTIFACT_MASTER_KEY in the deployment environment}
       ARTIFACT_VOLUME_PATH: /app/.local/artifacts
-      OIDC_REDIRECT_URI: ${OIDC_REDIRECT_URI:-}
+      SQLPARSE_URL: http://sqlparse:8011
+      # Deployment mode: no local spend tally is ever written.
+      SI_DEPLOYMENT: "true"
+      # Model settings (decision 4): read by the model gateway in the api and the worker. Blank means "not configured":
+      # questions and drafted descriptions that need a model then say so; nothing falls back to another provider.
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      MODEL_BASE_URL: ${MODEL_BASE_URL:-}
+      MODEL_DEFAULT: ${MODEL_DEFAULT:-}
+      MODEL_CHEAP: ${MODEL_CHEAP:-}
+      MODEL_PLANNING: ${MODEL_PLANNING:-}
+      MODEL_DAILY_COST_CAP_USD: ${MODEL_DAILY_COST_CAP_USD:-}
+      MODEL_DAILY_USER_COST_CAP_USD: ${MODEL_DAILY_USER_COST_CAP_USD:-}
+      MODEL_PRICING_JSON: ${MODEL_PRICING_JSON:-}
+      MODEL_REPLAY: ${MODEL_REPLAY:-off}
     volumes:
       - artifact_data:/app/.local/artifacts
     ports:
@@ -66,9 +89,12 @@ services:
       interval: 5s
       timeout: 3s
       retries: 20
+    restart: unless-stopped
     depends_on:
       db-migrate:
         condition: service_completed_successfully
+      sqlparse:
+        condition: service_healthy
 
   worker:
     build:
@@ -77,14 +103,38 @@ services:
     environment:
       WORKER_HEALTH_HOST: 0.0.0.0
       DATABASE_URL_WORKER: postgresql://si_worker:${SI_WORKER_PASSWORD:?Set SI_WORKER_PASSWORD in the deployment environment}@postgres:5432/scale_insyght
+      CONNECTION_SECRET_KEY: ${CONNECTION_SECRET_KEY:?Set CONNECTION_SECRET_KEY in the deployment environment}
+      IDENTIFIER_FINGERPRINT_KEY: ${IDENTIFIER_FINGERPRINT_KEY:?Set IDENTIFIER_FINGERPRINT_KEY in the deployment environment}
+      ARTIFACT_MASTER_KEY: ${ARTIFACT_MASTER_KEY:?Set ARTIFACT_MASTER_KEY in the deployment environment}
+      ARTIFACT_VOLUME_PATH: /app/.local/artifacts
+      SQLPARSE_URL: http://sqlparse:8011
+      # Deployment mode: no local spend tally is ever written.
+      SI_DEPLOYMENT: "true"
+      # Model settings (decision 4): read by the model gateway in the api and the worker. Blank means "not configured":
+      # questions and drafted descriptions that need a model then say so; nothing falls back to another provider.
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      MODEL_BASE_URL: ${MODEL_BASE_URL:-}
+      MODEL_DEFAULT: ${MODEL_DEFAULT:-}
+      MODEL_CHEAP: ${MODEL_CHEAP:-}
+      MODEL_PLANNING: ${MODEL_PLANNING:-}
+      MODEL_DAILY_COST_CAP_USD: ${MODEL_DAILY_COST_CAP_USD:-}
+      MODEL_DAILY_USER_COST_CAP_USD: ${MODEL_DAILY_USER_COST_CAP_USD:-}
+      MODEL_PRICING_JSON: ${MODEL_PRICING_JSON:-}
+      MODEL_REPLAY: ${MODEL_REPLAY:-off}
+    volumes:
+      # The same artifact volume as the api: the worker profiles uploaded workbooks and dbt and Tableau files from it.
+      - artifact_data:/app/.local/artifacts
     healthcheck:
       test: ["CMD","node","-e","fetch('http://127.0.0.1:3001/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 5s
       timeout: 3s
       retries: 20
+    restart: unless-stopped
     depends_on:
       db-migrate:
         condition: service_completed_successfully
+      sqlparse:
+        condition: service_healthy
 
   web:
     build:
@@ -99,8 +149,26 @@ services:
       interval: 5s
       timeout: 3s
       retries: 20
+    restart: unless-stopped
     depends_on:
       api:
+        condition: service_healthy
+
+  # Decision 92: HTTPS for SI_DOMAIN in front of web (deploy/Caddyfile). The only service on public ports.
+  caddy:
+    image: caddy:2.8
+    environment:
+      SI_DOMAIN: ${SI_DOMAIN:?Set SI_DOMAIN in the deployment environment}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    restart: unless-stopped
+    depends_on:
+      web:
         condition: service_healthy
 
   sqlparse:
@@ -114,6 +182,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 20
+    restart: unless-stopped
 
   customer-gateway:
     profiles: ["private-gateway"]
@@ -132,3 +201,5 @@ services:
 volumes:
   postgres_data:
   artifact_data:
+  caddy_data:
+  caddy_config:

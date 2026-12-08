@@ -148,11 +148,26 @@ jobs:
           key: ${{ steps.playwright-cache.outputs.cache-primary-key }}
       - run: pnpm test:e2e
       - name: Build deployment images and check Compose config
+        env:
+          # Synthetic values for the deployment stack only; set per step so no other test sees them.
+          CONNECTION_SECRET_KEY: BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=
+          IDENTIFIER_FINGERPRINT_KEY: ci-compose-fingerprint-key-with-more-than-thirty-two-bytes
+          SI_DOMAIN: localhost
         run: |
           docker compose config --quiet
           docker compose build api worker web sqlparse customer-gateway
       - name: Cold start deployment reference stack
-        run: docker compose up -d --wait api web worker sqlparse
+        env:
+          # Synthetic values for the deployment stack only; set per step so no other test sees them.
+          CONNECTION_SECRET_KEY: BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=
+          IDENTIFIER_FINGERPRINT_KEY: ci-compose-fingerprint-key-with-more-than-thirty-two-bytes
+          SI_DOMAIN: localhost
+        run: docker compose up -d --wait api web worker sqlparse caddy
       - name: Stop deployment reference stack
         if: always()
+        env:
+          # Synthetic values for the deployment stack only; set per step so no other test sees them.
+          CONNECTION_SECRET_KEY: BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=
+          IDENTIFIER_FINGERPRINT_KEY: ci-compose-fingerprint-key-with-more-than-thirty-two-bytes
+          SI_DOMAIN: localhost
         run: docker compose down --volumes --remove-orphans
