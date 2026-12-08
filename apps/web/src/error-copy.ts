@@ -4,6 +4,16 @@
  * logs and tests.
  */
 const COPY: Record<string, string> = {
+  // Decision 89 amended: changing a dbt or Tableau connection's warehouse.
+  warehouse_required: 'Choose the warehouse to build on.',
+  warehouse_unchanged: 'That is the warehouse this connection is already built on.',
+  warehouse_changed_meanwhile: "Someone changed this connection's warehouse at the same time. Close Manage and open it again to see which warehouse it is built on.",
+  warehouse_not_usable: 'That connection cannot be used as a warehouse here. Choose an active PostgreSQL, SQL Server, Snowflake or Databricks connection.',
+  dbt_import_has_no_dependencies: 'This project was imported before its source dependencies were kept. Upload its manifest once with Upload new manifest, then change the warehouse.',
+  dbt_manifest_invalid: 'This manifest.json could not be read. Use the file dbt writes to its target folder.',
+  dbt_catalog_invalid: 'This catalog.json could not be read. Use the file dbt docs generate writes to its target folder.',
+  tableau_workbook_required: 'Choose the Tableau workbook (.twb).',
+  tableau_workbook_invalid: 'This file is not a Tableau workbook (.twb) that could be read.',
   connection_not_found: 'This connection no longer exists. Refresh the page and add it again.',
   connection_draft_not_found: 'This connection no longer exists. Refresh the page and add it again.',
   connection_retired: 'This connection was removed. Add it again to profile it.',

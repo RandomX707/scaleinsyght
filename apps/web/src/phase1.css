@@ -134,3 +134,8 @@
 .night-window-slots caption { text-align:left; font-weight:600; padding:6px 0; }
 .night-window > .ui-button { justify-self:start; }
 .night-window-slots th, .night-window-slots td { text-align:left; padding:4px 12px 4px 0; }
+/* Decision 89 amended: the files a warehouse change needs, each with its name above it. */
+/* Decision 89: what a dbt warehouse change could not link, with the optional upload. */
+.warehouse-change-note { display:grid; gap:6px; justify-items:start; margin:4px 0 8px; padding:8px 10px; border:1px solid var(--line); border-left:3px solid var(--warn, #D97706); border-radius:8px; }
+.warehouse-change-note p { margin:0; }
+.manage-connection .manage-file { display:grid; gap:4px; grid-column:1 / -1; font-size:12px; font-weight:600; }

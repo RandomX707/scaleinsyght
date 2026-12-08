@@ -6,7 +6,7 @@ import { createHash, createHmac, randomBytes, randomUUID, scryptSync, timingSafe
 import Fastify, { type FastifyInstance, type FastifyReply } from 'fastify';
 import { dailyBudgetCaps } from '@scaleinsyght/model-gateway';
 import type { Pool } from 'pg';
-import { withTenant, getUsage } from '@scaleinsyght/db';
+import { withTenant, getUsage, type PoolClient } from '@scaleinsyght/db';
 import { recordAgentRun, tenantAgent } from '@scaleinsyght/registry';
 import { declineFinding, declineMessage, type DeclineSource } from './decline-finding.js';
 import { activateConnection, approveGovernedVersion, createConnectionDraft, createGovernedDraft, deletePersonalMemory, getApprovedGovernedVersion, getPersonalMemory, moveConnectionToGroup, putPersonalMemory, type ConnectorType, type PersonalMemoryData } from '@scaleinsyght/registry';
@@ -16,7 +16,7 @@ import { readNightWindow, saveNightWindow, flipProbableCopy, rejectProbableCopy,
 import { applyPersonalContext, createAnalyticPlan, parseLineageRequest, startAnalyticRun, submitFeedback, type StructuredAnswer } from '@scaleinsyght/analytic';
 import { eventsAfter, retryPartialRun } from '@scaleinsyght/runner';
 import { AnalyticPlanSchema, FlowSpecSchema, hashPlan, parseQueryIntent, type QueryIntent } from '@scaleinsyght/contracts';
-import { compareGraphSnapshots, getIdentifierPath, getImpactRadius, getLineageGraph, listIdEntities, lookupIdentifierValue, importDbtArtifacts, readDbtArtifacts, importTableauWorkbook, importDbtManifest, listGraphAssertions, listGraphAssets, listGraphSnapshots, listIdentifierFields, listReports, queryLineage, reconcileAssertion, reviewGraphAssertion, traceIdentifier, verifyAssertionFromRun } from '@scaleinsyght/graph';
+import { compareGraphSnapshots, getIdentifierPath, getImpactRadius, getLineageGraph, listIdEntities, lookupIdentifierValue, importDbtArtifacts, readDbtArtifacts, retireWarehouseLineage, relinkDbtProjectToWarehouse, importTableauWorkbook, importDbtManifest, listGraphAssertions, listGraphAssets, listGraphSnapshots, listIdentifierFields, listReports, queryLineage, reconcileAssertion, reviewGraphAssertion, traceIdentifier, verifyAssertionFromRun } from '@scaleinsyght/graph';
 import { type DataStudioAdapter, type SemanticsAdapter } from '@scaleinsyght/hub-adapters';
 import { nextScheduleInstant, renderDictionary, renderEvidencePack, safeEvidencePack, type ExportFormat, type SafeEvidencePack } from '@scaleinsyght/reports';
 import { ClaimSchema, EvidenceRefSchema } from '@scaleinsyght/contracts';
@@ -1283,6 +1283,9 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
        WHERE c.tenant_id=$1 ORDER BY c.created_at DESC`,[current.tenantId]));
     // Decision 88: each connection's open new-object alerts, for the connector card and the Profile page.
     const held=await openNewObjects(options.pool,current.tenantId);
+    // Decision 89: after a dbt project's warehouse changed, its card says how many sources the new warehouse does not expose.
+    const changed=result.rows.filter(row=>row.connector_type==='dbt'&&row.dbt_import?.warehouseChangedAt).map(row=>row.connection_id as string);
+    const notFound=changed.length?await dbtSourcesNotFound(current.tenantId,changed):new Map<string,string[]>();
     return reply.send({connections:result.rows.map((row)=>({
       connectionId:row.connection_id,
       connectorType:row.connector_type,
@@ -1292,6 +1295,7 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
       agentId:row.connector_agent_id,
       lastJobState:row.last_job_state,lastJobAt:row.last_job_at,lastJobFailure:row.last_job_failure,lastJobFailed:row.last_job_failed,lastJobLimited:row.last_job_limited,lastCompletedAt:row.last_completed_at,nightlySkippedAt:row.nightly_skipped_at??null,
       dbtImport:row.dbt_import,warehouseName:row.warehouse_name,tableauImport:row.tableau_import??null,
+      warehouseChange:changed.includes(row.connection_id)?{changedAt:row.dbt_import.warehouseChangedAt,sourcesNotFound:(notFound.get(row.connection_id)??[]).length,modelsNeedingManifest:Number(row.dbt_import.modelsNeedingManifest??0)}:null,
       newObjects:held.filter(item=>item.connectionId===row.connection_id).map(item=>({findingId:item.findingId,schema:item.schema,status:item.status,newSchema:item.newSchema,objects:item.objects,tables:item.tables,views:item.views,functions:item.functions,procedures:item.procedures,foundAt:item.foundAt})),
     }))});
   });
@@ -1439,6 +1443,18 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
       ?decryptConnectionSecret<Record<string,unknown>>({version:1,ciphertext:row.ciphertext.toString('base64'),nonce:row.nonce.toString('base64'),authTag:row.auth_tag.toString('base64')}):null;
     return {...row,secret};
   };
+  // Decision 89 amended (7 Dec 2026): the warehouse a dbt or Tableau connection is built on, and the warehouses it could
+  // move to (active connections of a type it can read).
+  const WAREHOUSE_TYPES:Record<'dbt'|'tableau',string[]>={dbt:['postgres','sql_server','snowflake','databricks'],tableau:['postgres','sql_server','snowflake','databricks']};
+  async function manageWarehouse(client:PoolClient,tenantId:string,connectionId:string,type:'dbt'|'tableau'){
+    const current=(await client.query<{id:string|null;name:string|null;type:string|null}>(
+      `SELECT w.connection_id AS id,coalesce(nullif(w.display_name,''),w.connector_type) AS name,w.connector_type AS type FROM registry.connections c
+       LEFT JOIN registry.connections w ON w.tenant_id=c.tenant_id AND 'warehouse:'||w.connection_id::text=c.source_ref WHERE c.tenant_id=$1 AND c.connection_id=$2`,[tenantId,connectionId])).rows[0];
+    const choices=(await client.query<{id:string;name:string;type:string}>(
+      `SELECT connection_id AS id,coalesce(nullif(display_name,''),connector_type) AS name,connector_type AS type FROM registry.connections
+       WHERE tenant_id=$1 AND status='active' AND connector_type=ANY($2::text[]) ORDER BY 2`,[tenantId,WAREHOUSE_TYPES[type]])).rows;
+    return {current:current?.id?{id:current.id,name:current.name,type:current.type}:null,choices:choices.filter(choice=>choice.id!==current?.id)};
+  }
   app.get<{Params:{connectionId:string}}>('/api/connections/:connectionId/manage',async(request,reply)=>{
     const current=await authenticatedSession(request);if(!current)return reply.code(401).send({error:'unauthorized'});
     if(!/^[0-9a-f-]{36}$/i.test(request.params.connectionId))return reply.code(404).send({error:'connection_not_found'});
@@ -1455,7 +1471,8 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
       return {profiled:counts?.profiled??0,listOnly:counts?.list_only??0,excluded:counts?.excluded??0,inaccessible:counts?.inaccessible??0,holdNewObjects:(policy?.newObjects??'rules')!=='rules'};
     });
     return reply.send({connectionId:request.params.connectionId,displayName:found.display_name,connectorType:found.connector_type,identity,
-      credentialFields:found.secret?CREDENTIAL_FIELDS[found.connector_type]:[],admin:await tenantAdmin(current.tenantId,current.userId),scope});
+      credentialFields:found.secret?CREDENTIAL_FIELDS[found.connector_type]:[],admin:await tenantAdmin(current.tenantId,current.userId),scope,
+      warehouse:['dbt','tableau'].includes(found.connector_type)?await withTenant(options.pool,current.tenantId,client=>manageWarehouse(client,current.tenantId,request.params.connectionId,found.connector_type as 'dbt'|'tableau')):null});
   });
   app.patch<{Params:{connectionId:string};Body:{displayName?:string}}>('/api/connections/:connectionId',async(request,reply)=>{
     const current=await authenticatedSession(request);if(!current)return reply.code(401).send({error:'unauthorized'});
@@ -1698,6 +1715,71 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
     await saveConnectionScope(options.pool,current.tenantId,request.params.connectionId,request.body?.rules??[]);
     return reply.send({saved:true});
   });
+  // Decision 89 (second PR, as approved by Yashaswi on 8 Dec 2026): change a dbt or Tableau connection's warehouse. In one
+  // write transaction the connection points at the new warehouse, its lineage against the old one becomes inactive (never
+  // deleted) and the change is audited. dbt relinks from its stored import with the existing relink step, no upload: a
+  // source the new warehouse does not expose stays an open gap. Tableau needs the workbook in the same step, because a
+  // data source's connection type, database and tables are recorded only in the .twb (the graph keeps edges only for
+  // tables the old warehouse had). If anything fails, nothing changes.
+  app.post<{Params:{connectionId:string};Body:{warehouseConnectionId?:unknown;workbook?:unknown}}>('/api/connections/:connectionId/warehouse',{bodyLimit:60*1024*1024},async(request,reply)=>{
+    const current=await authenticatedSession(request);if(!current)return reply.code(401).send({error:'unauthorized'});
+    if(!await tenantAdmin(current.tenantId,current.userId))return reply.code(403).send({error:'admin_required'});
+    const target=request.body?.warehouseConnectionId;
+    if(typeof target!=='string'||!/^[0-9a-f-]{36}$/i.test(target))return reply.code(400).send({error:'warehouse_required'});
+    const row=(await withTenant(options.pool,current.tenantId,client=>client.query<{connector_type:'dbt'|'tableau';source_ref:string|null;display_name:string}>(
+      "SELECT connector_type,source_ref,display_name FROM registry.connections WHERE tenant_id=$1 AND connection_id=$2 AND status='active' AND connector_type IN ('dbt','tableau')",[current.tenantId,request.params.connectionId]))).rows[0];
+    if(!row||!row.source_ref?.startsWith('warehouse:'))return reply.code(404).send({error:'connection_not_found'});
+    const oldWarehouse=row.source_ref.slice('warehouse:'.length);
+    if(target===oldWarehouse)return reply.code(400).send({error:'warehouse_unchanged'});
+    const names=(await withTenant(options.pool,current.tenantId,client=>client.query<{connection_id:string;connector_type:string;status:string;name:string}>(
+      "SELECT connection_id,connector_type,status,coalesce(nullif(display_name,''),connector_type) AS name FROM registry.connections WHERE tenant_id=$1 AND connection_id=ANY($2::uuid[])",[current.tenantId,[target,oldWarehouse]]))).rows;
+    const next=names.find(item=>item.connection_id===target&&item.status==='active');
+    if(!next||!WAREHOUSE_TYPES[row.connector_type].includes(next.connector_type))return reply.code(400).send({error:'warehouse_not_usable'});
+    const previousName=names.find(item=>item.connection_id===oldWarehouse)?.name??'the previous warehouse';
+    // The switch happens only while the connection is still built on the warehouse read above: its row lock makes a
+    // second change at the same time wait, find the warehouse already changed, and roll back with nothing changed.
+    const switchOver=async(client:PoolClient)=>{
+      const moved=await client.query("UPDATE registry.connections SET source_ref='warehouse:'||$3::text WHERE tenant_id=$1 AND connection_id=$2 AND status='active' AND source_ref='warehouse:'||$4::text",[current.tenantId,request.params.connectionId,target,oldWarehouse]);
+      if(moved.rowCount!==1)throw new Error('warehouse_changed_meanwhile');
+      await client.query("INSERT INTO core.activity_events(tenant_id,event_type,principal_id,connector_id,safe_details) VALUES($1,'connection_warehouse_changed',$2,$3,$4::jsonb)",
+        [current.tenantId,current.userId,request.params.connectionId,JSON.stringify({from:oldWarehouse,to:target})]);
+    };
+    try{
+      if(row.connector_type==='dbt'){
+        const relinked=await withTenant(options.pool,current.tenantId,async client=>{await switchOver(client);
+          return relinkDbtProjectToWarehouse(client,{tenantId:current.tenantId,connectionId:request.params.connectionId,oldWarehouseId:oldWarehouse,newWarehouseId:target,previousName,nextName:next.name});});
+        const sourcesNotFound=(await dbtSourcesNotFound(current.tenantId,[request.params.connectionId])).get(request.params.connectionId)??[];
+        return reply.send({connectionId:request.params.connectionId,warehouseConnectionId:target,relinked:{dependencies:relinked.dependencies,sourcesNotFound,modelsNeedingManifest:relinked.modelsNeedingManifest}});
+      }
+      const workbook=request.body?.workbook;
+      if(typeof workbook!=='string'||!workbook.length)return reply.code(400).send({error:'tableau_workbook_required'});
+      readTableauWorkbook(workbook);
+      const secret=(await withTenant(options.pool,current.tenantId,client=>client.query<{ciphertext:Buffer;nonce:Buffer;auth_tag:Buffer}>('SELECT ciphertext,nonce,auth_tag FROM registry.connection_secrets WHERE tenant_id=$1 AND connection_id=$2 ORDER BY secret_version DESC LIMIT 1',[current.tenantId,target]))).rows[0];
+      const warehouseDatabase=secret?decryptConnectionSecret<{database?:string}>({version:1,ciphertext:secret.ciphertext.toString('base64'),nonce:secret.nonce.toString('base64'),authTag:secret.auth_tag.toString('base64')}).database??null:null;
+      const imported=await importTableauWorkbook(options.pool,{tenantId:current.tenantId,tableauConnectionId:request.params.connectionId,warehouseConnectionId:target,warehouseType:next.connector_type,workbookName:row.display_name,workbook,warehouseDatabase,
+        inTransaction:async client=>{await switchOver(client);await retireWarehouseLineage(client,{tenantId:current.tenantId,connectionId:request.params.connectionId,connectorType:'tableau',oldWarehouseId:oldWarehouse});}});
+      return reply.send({connectionId:request.params.connectionId,warehouseConnectionId:target,imported});
+    }catch(error){
+      const code=error instanceof Error?error.message:'warehouse_change_failed';
+      if(code==='warehouse_changed_meanwhile')return reply.code(409).send({error:code});
+      if(['dbt_import_has_no_dependencies','tableau_workbook_invalid','tableau_workbook_too_large','tableau_twbx_unsupported','tableau_workbook_has_no_datasources','tableau_warehouse_unsupported'].includes(code))return reply.code(400).send({error:code});
+      throw error;
+    }
+  });
+  /** Decision 89: per dbt project, the declared sources that no current lineage links to the model they feed in the
+   * warehouse the project is built on (they stay open gaps until that warehouse exposes them). */
+  async function dbtSourcesNotFound(tenantId:string,connectionIds:string[]):Promise<Map<string,string[]>>{
+    const result=await withTenant(options.pool,tenantId,client=>client.query<{connection_id:string;sources:string[]}>(
+      `SELECT c.connection_id,array_agg(DISTINCT d->>'source' ORDER BY d->>'source') AS sources
+       FROM registry.connections c CROSS JOIN LATERAL jsonb_array_elements(coalesce(c.dbt_import->'sourceDependencies','[]'::jsonb)) d
+       WHERE c.tenant_id=$1 AND c.connection_id=ANY($2::uuid[]) AND c.connector_type='dbt' AND c.source_ref LIKE 'warehouse:%'
+         AND NOT EXISTS (SELECT 1 FROM graph.assets s JOIN graph.relationships r ON r.tenant_id=s.tenant_id AND r.from_asset_id=s.asset_id AND r.family='data_flow' AND r.granularity='dataset'
+           JOIN graph.assertions a ON a.tenant_id=r.tenant_id AND a.relationship_id=r.relationship_id AND a.valid_to IS NULL
+           JOIN graph.assets m ON m.tenant_id=r.tenant_id AND m.asset_id=r.to_asset_id AND m.qualified_name=d->>'model' AND m.source_id IN (c.connection_id,substr(c.source_ref,11)::uuid)
+           WHERE s.tenant_id=c.tenant_id AND s.source_id=substr(c.source_ref,11)::uuid AND s.qualified_name=d->>'source')
+       GROUP BY c.connection_id`,[tenantId,connectionIds]));
+    return new Map(result.rows.map(item=>[item.connection_id,item.sources]));
+  }
   app.post<{Params:{connectionId:string};Body:{manifest?:unknown;catalog?:unknown}}>('/api/connections/:connectionId/dbt-artifacts',{bodyLimit:60*1024*1024},async(request,reply)=>{
     const current=await authenticatedSession(request);if(!current)return reply.code(401).send({error:'unauthorized'});
     const row=(await withTenant(options.pool,current.tenantId,client=>client.query<{status:string;source_ref:string|null;warehouse_type:string|null}>(

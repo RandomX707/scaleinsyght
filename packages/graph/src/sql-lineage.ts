@@ -62,12 +62,14 @@ export async function writeStatementLineage(client: PoolClient, input: {
   evidenceMethod: 'parsed' | 'declared'; collector: string; evidenceType: string; statementHash: string;
   /** Table-level dependencies declared outside the SQL (dbt depends_on); when absent, the parsed reads are used. */
   declaredReads?: string[]; missingReason?: (table: string) => string;
+  /** The connection whose import wrote this lineage (dbt), so a warehouse change can retire exactly its lineage. */
+  connectionId?: string;
 }): Promise<{ tableEdges: number; columnEdges: number; gaps: number }> {
   const targetId = input.assets.dataset(input.target);
   if (!targetId) throw new Error('lineage_target_not_found');
   const evidence = await client.query<{ evidence_id: string }>(
     `INSERT INTO graph.evidence(tenant_id,evidence_type,safe_metadata) VALUES($1,$2,$3::jsonb) RETURNING evidence_id`,
-    [input.tenantId, input.evidenceType, JSON.stringify({ collector: input.collector, statement_hash: input.statementHash, target: input.target })]);
+    [input.tenantId, input.evidenceType, JSON.stringify({ collector: input.collector, statement_hash: input.statementHash, target: input.target, ...(input.connectionId ? { connection_id: input.connectionId } : {}) })]);
   const evidenceId = evidence.rows[0]!.evidence_id;
   const written = new Set<string>();
   const edge = async (fromId: string, toId: string, granularity: 'dataset' | 'field', method: 'parsed' | 'declared', explanation: string, transformation: Record<string, unknown> | null) => {

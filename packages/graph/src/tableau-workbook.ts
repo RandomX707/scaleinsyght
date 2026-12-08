@@ -32,6 +32,8 @@ export async function importTableauWorkbook(pool: Pool, input: {
   tenantId: string; tableauConnectionId: string; warehouseConnectionId: string; warehouseType: string; workbookName: string; workbook: string | Buffer;
   /** The warehouse connection's database name, compared in memory with each data source's; never stored. */
   warehouseDatabase?: string | null;
+  /** Runs first inside the import's write transaction (decision 89 amended: a warehouse change commits with its import or not at all). */
+  inTransaction?: (client: PoolClient) => Promise<void>;
 }): Promise<TableauImportSummary> {
   const workbook = readTableauWorkbook(input.workbook);
   const dialect = DIALECTS[input.warehouseType];
@@ -73,6 +75,7 @@ export async function importTableauWorkbook(pool: Pool, input: {
   }
 
   return withTenant(pool, input.tenantId, async (client) => {
+    await input.inTransaction?.(client);
     const evidence = await client.query<{ evidence_id: string }>(
       `INSERT INTO graph.evidence(tenant_id,evidence_type,safe_metadata) VALUES($1,'tableau_workbook',$2::jsonb) RETURNING evidence_id`,
       [input.tenantId, JSON.stringify({ collector: COLLECTOR, connection_id: input.tableauConnectionId, workbook_hash: workbookHash, datasources: workbook.datasources.length, worksheets: workbook.worksheets.length })]);

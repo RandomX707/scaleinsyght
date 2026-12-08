@@ -1,7 +1,7 @@
 import { ConnectorGrantsPanel } from './connector-grants-panel.js';
 import type { GrantsType } from './connector-grants.js';
 import React, { useEffect, useState } from 'react';
-import { Button, Input, Modal, Select, Textarea } from '@scaleinsyght/ui';
+import { Button, FileInput, Input, Modal, Select, Textarea } from '@scaleinsyght/ui';
 
 /**
  * Decision 89 (7 Dec 2026): one Manage panel per connection: its name, its credentials (only the password, key, user
@@ -10,7 +10,8 @@ import { Button, Input, Modal, Select, Textarea } from '@scaleinsyght/ui';
  */
 type Api = <T>(url: string, init?: RequestInit) => Promise<T>;
 type Manage = { connectionId: string; displayName: string; connectorType: string; identity: Record<string, unknown> | null; credentialFields: string[]; admin: boolean;
-  scope: { profiled: number; listOnly: number; excluded: number; inaccessible: number; holdNewObjects: boolean } };
+  scope: { profiled: number; listOnly: number; excluded: number; inaccessible: number; holdNewObjects: boolean };
+  warehouse?: { current: { id: string; name: string; type: string } | null; choices: Array<{ id: string; name: string; type: string }> } | null };
 type Limits = { connectMs: number | null; profileMs: number | null; analyticMs: number | null; effectiveConnectMs?: number; effectiveProfileMs?: number; effectiveAnalyticMs?: number };
 type Collections = { collections: Array<{ id: string; name: string; connectionIds: string[] }> };
 
@@ -27,6 +28,9 @@ export function ManageConnectionPanel(props: { connectionId: string; api: Api; o
   const [name, setName] = useState(''); const [change, setChange] = useState<Record<string, string>>({}); const [writeWarning, setWriteWarning] = useState(false);
   const [limits, setLimits] = useState<{ connect: string; profile: string; analytic: string } | null>(null); const [defaults, setDefaults] = useState<Record<string, string>>({});
   const [collections, setCollections] = useState<Collections['collections']>([]); const [busy, setBusy] = useState('');
+  // Decision 89 (8 Dec 2026): dbt moves from its stored import; a Tableau workbook is needed in the same step.
+  const [move, setMove] = useState<{ target: string; workbook: File | null; round: number }>({ target: '', workbook: null, round: 0 });
+  const [moveError, setMoveError] = useState('');
   const load = async () => {
     const found = await api<Manage>(`/api/connections/${connectionId}/manage`); setManage(found); setName(found.displayName);
     setChange(found.connectorType === 'snowflake' ? { authMethod: String(found.identity?.authMethod ?? 'key_pair') } : found.connectorType === 'databricks' ? { authMethod: String(found.identity?.authMethod ?? 'pat') } : {});
@@ -36,6 +40,22 @@ export function ManageConnectionPanel(props: { connectionId: string; api: Api; o
       setDefaults({ connect: seconds(loaded.effectiveConnectMs), profile: seconds(loaded.effectiveProfileMs), analytic: seconds(loaded.effectiveAnalyticMs) });
     }
     setCollections((await api<Collections>('/api/collections')).collections);
+  };
+  const changeWarehouse = async () => {
+    if (!manage) return; setMoveError(''); setMessage('');
+    const body: Record<string, unknown> = manage.connectorType === 'dbt' ? { warehouseConnectionId: move.target } : { warehouseConnectionId: move.target, workbook: await move.workbook!.text() };
+    setBusy('warehouse');
+    try {
+      const done = await api<{ relinked?: { sourcesNotFound: string[]; modelsNeedingManifest: string[] } }>(`/api/connections/${connectionId}/warehouse`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      const name = manage.warehouse?.choices.find((choice) => choice.id === move.target)?.name ?? 'the new warehouse';
+      setMove({ target: '', workbook: null, round: move.round + 1 });
+      await load(); await props.onChanged();
+      const missing = done.relinked?.sourcesNotFound.length ?? 0; const models = done.relinked?.modelsNeedingManifest.length ?? 0;
+      setMessage([`Now built on ${name}. Lineage against the previous warehouse is kept as history.`,
+        missing ? (missing === 1 ? '1 source wasn\'t found in the new warehouse; it stays a gap until the warehouse has it.' : `${missing.toLocaleString()} sources weren't found in the new warehouse; they stay gaps until the warehouse has them.`) : '',
+        models ? `Column lineage for ${models === 1 ? '1 model' : `${models.toLocaleString()} models`} needs a manifest built for ${name}.` : ''].filter(Boolean).join(' '));
+    } catch (reason: unknown) { setMoveError(`${props.errorText(reason instanceof Error ? reason.message : 'warehouse_change_failed')} Nothing was changed.`); }
+    finally { setBusy(''); }
   };
   useEffect(() => { void load().catch((reason: unknown) => setError(reason instanceof Error ? reason.message : 'The connection could not be loaded.')); }, [connectionId]);
   const act = async (label: string, work: () => Promise<string>) => {
@@ -94,6 +114,20 @@ export function ManageConnectionPanel(props: { connectionId: string; api: Api; o
             warehouse: String(manage.identity.warehouse ?? ''), catalog: String(manage.identity.catalog ?? '') }}/>}
         <div className="manage-row"><Button size="small" variant="primary" disabled={!manage.admin || busy !== '' || !Object.entries(change).some(([key, value]) => key !== 'authMethod' && value !== '') && change.authMethod === (manage.identity.authMethod ?? change.authMethod)} onClick={() => void saveCredentials(false)}>{busy === 'credentials' ? 'Testing…' : 'Test and save'}</Button>
           {writeWarning && <Button size="small" disabled={busy !== ''} onClick={() => void saveCredentials(true)}>Save anyway</Button>}</div></section>}
+
+      {manage.warehouse && <section aria-labelledby="manage-warehouse"><h3 id="manage-warehouse">Warehouse</h3>
+        <p>Built on <b>{manage.warehouse.current?.name ?? 'no active warehouse'}</b>.</p>
+        <p className="faint">{type === 'dbt'
+          ? 'To build on another warehouse, choose it. The project is relinked from its last import: sources the new warehouse does not have stay as gaps, and lineage against the current warehouse is kept as history.'
+          : 'To build on another warehouse, choose it and give the workbook for that warehouse: which tables each data source reads is recorded only in the workbook. Lineage against the current warehouse is kept as history.'}</p>
+        <div className="manage-fields" key={move.round}>
+          <label>New warehouse<Select aria-label="New warehouse" value={move.target} disabled={!manage.admin || busy !== ''} onChange={(event) => setMove({ ...move, target: event.target.value })}>
+            <option value="">Choose a warehouse</option>{manage.warehouse.choices.map((choice) => <option key={choice.id} value={choice.id}>{choice.name}</option>)}</Select></label>
+          {type === 'tableau' && <div className="manage-file"><span aria-hidden="true">Tableau workbook (.twb)</span><FileInput label="Tableau workbook (.twb)" accept=".twb" onChange={(event) => setMove({ ...move, workbook: event.target.files?.[0] ?? null })}/></div>}
+        </div>
+        {moveError && <p role="alert" className="error">{moveError}</p>}
+        <div className="manage-row"><Button size="small" variant="primary" disabled={!manage.admin || busy !== '' || !move.target || (type === 'tableau' && !move.workbook)} onClick={() => void changeWarehouse()}>{busy === 'warehouse' ? 'Importing…' : 'Change warehouse'}</Button>
+          <Button size="small" disabled={busy !== ''} onClick={() => { setMove({ target: '', workbook: null, round: move.round + 1 }); setMoveError(''); }}>Cancel</Button></div></section>}
 
       <section aria-labelledby="manage-scope"><h3 id="manage-scope">Scope</h3>
         <p>{count(manage.scope.profiled)} profiled · {count(manage.scope.listOnly)} listed only · {count(manage.scope.excluded)} excluded{manage.scope.inaccessible ? ` · ${count(manage.scope.inaccessible)} not accessible` : ''}</p>
