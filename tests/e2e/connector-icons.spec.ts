@@ -116,6 +116,27 @@ test('the_chat_source_selector_shows_each_sources_type', async ({ page }) => {
   await capture(page, 'chat-sources');
 });
 
+// K33: the selector's label says how many sources a question will be planned over, not "All sources" for a subset.
+test('k33_the_chat_source_selector_counts_the_ticked_sources', async ({ page }) => {
+  await signIn(page);
+  await page.goto('/');
+  const summary = page.locator('.source-picker summary');
+  const total = fixture.length;
+  await expect(summary).toHaveText('All sources');
+  await summary.click();
+  await page.getByLabel(fixture[0]!.name, { exact: true }).uncheck();
+  await expect(summary).toHaveText(`${total - 1} of ${total} sources`);
+  await page.getByLabel(fixture[1]!.name, { exact: true }).uncheck();
+  await expect(summary).toHaveText(`${total - 2} of ${total} sources`);
+  for (const { name } of fixture.slice(2)) await page.getByLabel(name, { exact: true }).uncheck();
+  await expect(summary).toHaveText('No sources');
+  for (const { name } of fixture) await page.getByLabel(name, { exact: true }).check();
+  await expect(summary).toHaveText('All sources');
+  await page.getByLabel(fixture[0]!.name, { exact: true }).uncheck();
+  await page.getByLabel(fixture[1]!.name, { exact: true }).uncheck();
+  await capture(page, 'chat-sources-counted');
+});
+
 // Part (c): every other surface that shows a connection shows its connector's logo.
 test('agents_controls_profile_dictionary_er_and_my_agent_show_the_connection_logo', async ({ page }) => {
   const outside = sameOriginOnly(page); const logos = logoResponses(page);
