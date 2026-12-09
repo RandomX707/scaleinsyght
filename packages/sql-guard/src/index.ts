@@ -6,6 +6,10 @@
  *   Databricks connector (before it, a Databricks statement fell through to the MySQL dialect).
  *   9 Dec 2026 (decision 91): the map gains `sqlserver` and `sql_server: 'TransactSQL'` for the SQL Server connector (before
  *   it, a T-SQL statement fell through to the MySQL dialect). Rules, messages and limits are still unchanged.
+ *   10 Dec 2026 (decision 100, K45): the injection and multiple-statement scans read the text with quoted identifiers and
+ *   string literals emptied (./quoted.ts), so a name such as "semi;colon" or "dash--dash" is not read as SQL. The parse
+ *   still reads the original text. Where quoting is ambiguous (comments, backslashes, dollar quoting) the whole text is
+ *   scanned as before.
  *   Its tests (backend/tests/agents/sqlGuard.test.js at 56669ee) are ported to tests/unit/sql-guard.test.ts.
  *
  * Decision-13 security and licence review (30 Nov 2026)
@@ -35,6 +39,8 @@
  */
 
 import sqlParser from 'node-sql-parser';
+import { maskQuoted } from './quoted.js';
+export { splitQuoted, maskQuoted, mapOutsideQuoted, parseableQuoted, parseableName, type Segment } from './quoted.js';
 
 const { Parser } = sqlParser as unknown as { Parser: new () => SqlParser };
 
@@ -107,15 +113,19 @@ export function guardSql(sql: unknown, allowedTables: string[] = [], connType: G
   // Strip trailing semicolons before parsing (some LLMs add them)
   const clean = sql.trim().replace(/;+$/, '');
 
+  // Decision 100: the scans read the SQL around quoted names and values; ; or -- inside quotes is text. The split is
+  // conservative (comments, backslashes, dollar quoting or an open quote leave the whole text scanned, as before).
+  const scanned = maskQuoted(clean, connType ?? '');
+
   // Reject injection patterns before AST parse
   for (const pattern of INJECTION_PATTERNS) {
-    if (pattern.test(clean)) {
+    if (pattern.test(scanned)) {
       return unsafe('SQL injection pattern detected.');
     }
   }
 
   // Reject if there's still a semicolon (multiple statements)
-  if (clean.includes(';')) {
+  if (scanned.includes(';')) {
     return unsafe('Multiple SQL statements are not allowed.');
   }
 
@@ -361,4 +371,14 @@ function injectLimit(sql: string, ast: AstNode, defaultRows: number, maxCap: num
     }
     return sql;
   }
+}
+
+/**
+ * Decision 100: how many statements the pinned parser reads in `sql` for this connection type, or null when it cannot
+ * parse it. Used by the contract tests to show the masked scans never see fewer statements than the parser does.
+ */
+export function parsedStatementCount(sql: string, connType: GuardConnectionType): number | null {
+  const database = DIALECT_MAP[connType?.toLowerCase()] || 'MySQL';
+  try { const ast = new Parser().astify(sql.trim().replace(/;+$/, ''), { database }); return Array.isArray(ast) ? ast.length : 1; }
+  catch { return null; }
 }

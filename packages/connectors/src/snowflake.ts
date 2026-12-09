@@ -34,7 +34,7 @@
  */
 import { createHash, createPrivateKey } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { guardSql } from '@scaleinsyght/sql-guard';
+import { guardSql, mapOutsideQuoted, maskQuoted, parseableName, parseableQuoted } from '@scaleinsyght/sql-guard';
 import { classifyColumn } from '@scaleinsyght/classification';
 import { columnScope, objectScope } from './scope.js';
 import { CATALOG_ROW_LIMIT, sourceTimeouts, withSourceDeadline, type SourceTimeoutOptions } from './limits.js';
@@ -305,11 +305,13 @@ export class SnowflakeConnector implements ReadOnlyConnector {
   /** The guard's check (decision 73). Bind markers become a literal for parsing only; the original text runs. */
   private check(statement: Statement): void {
     const binds = statement.binds ?? [];
-    if ((statement.sql.match(/\?/g) ?? []).length !== binds.length) throw typedError('snowflake_query_denied', 'Bind markers and values do not match.');
-    if (/--|\/\*|\/\//.test(statement.sql)) throw typedError('snowflake_query_denied', 'SQL comments are not permitted in Snowflake statements.');
+    // Decision 100: markers and comments are looked for around quoted names and values only ("intraop?" is a name).
+    const code = maskQuoted(statement.sql, 'snowflake');
+    if ((code.match(/\?/g) ?? []).length !== binds.length) throw typedError('snowflake_query_denied', 'Bind markers and values do not match.');
+    if (/--|\/\*|\/\//.test(code)) throw typedError('snowflake_query_denied', 'SQL comments are not permitted in Snowflake statements.');
     if (DENIED_SQL.test(statement.sql) || (statement.data && DENIED_IN_DATA.test(statement.sql))) throw typedError('snowflake_query_denied', 'This Snowflake feature is not approved.');
     const limit = this.maxCatalogRows + 1;
-    const checked = guardSql(statement.sql.replace(/\?/g, "'bind'"), statement.allow, 'snowflake', { requireAllowlist: statement.allow.length > 0, defaultLimit: limit, maxLimit: limit });
+    const checked = guardSql(parseableQuoted(mapOutsideQuoted(statement.sql, 'snowflake', (part) => part.replace(/\?/g, "'bind'")), 'snowflake'), statement.allow.map((name) => parseableName(name, 'snowflake')), 'snowflake', { requireAllowlist: statement.allow.length > 0, defaultLimit: limit, maxLimit: limit });
     if (!checked.safe) throw typedError('snowflake_query_denied', checked.error);
   }
 
