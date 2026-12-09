@@ -40,9 +40,11 @@ async function api<T>(method: string, path: string, body?: unknown): Promise<{ s
   return { status: response.status, json: json as T };
 }
 /** One value from a drill tenant's rows, read (or written) as si_app with app.tenant_id set for the transaction. */
-function value(sql: string, tenant = tenantId): string {
+function value(sql: string, tenant = tenantId): string { return statement(`SELECT 'n=' || (${sql})`, tenant); }
+/** Runs one statement whose single row is 'n=<value>' (a write uses WITH ... RETURNING) and returns the value. */
+function statement(sql: string, tenant = tenantId): string {
   const out = compose(['exec', '-T', 'postgres', 'psql', `postgresql://si_app:${encodeURIComponent(appPassword)}@127.0.0.1:5432/scale_insyght`, '-At', '-v', 'ON_ERROR_STOP=1'], FILES,
-    `BEGIN;\nSELECT set_config('app.tenant_id','${tenant}',true) \\g /dev/null\nSELECT 'n=' || (${sql});\nCOMMIT;\n`);
+    `BEGIN;\nSELECT set_config('app.tenant_id','${tenant}',true) \\g /dev/null\n${sql};\nCOMMIT;\n`);
   const line = out.split('\n').find((text) => text.startsWith('n=')) ?? fail(`no value in psql output: ${out}`);
   return line.slice(2);
 }
@@ -133,8 +135,9 @@ await healthy();
 step('5. A stuck queue: the oldest job was claimed three times by workers that died (K46)');
 // The worker claims the oldest due job across every tenant. Before K46's fix, failing a job claimed three times was
 // refused by row-level security, so every claim threw on that same job and no tenant's profile ever ran again.
-const stuck = value(`(INSERT INTO profiler.jobs(tenant_id,connection_id,job_type,state,phase,claim_token,lease_expires_at,created_at,updated_at)
-  VALUES('${tenantId}','${direct}','discovery','RUNNING','profiling',3,clock_timestamp()-interval '1 minute',clock_timestamp()-interval '1 hour',clock_timestamp()-interval '1 hour') RETURNING job_id)::text`);
+const stuck = statement(`WITH stuck AS (INSERT INTO profiler.jobs(tenant_id,connection_id,job_type,state,phase,claim_token,lease_expires_at,created_at,updated_at)
+  VALUES('${tenantId}','${direct}','discovery','RUNNING','profiling',3,clock_timestamp()-interval '1 minute',clock_timestamp()-interval '1 hour',clock_timestamp()-interval '1 hour') RETURNING job_id)
+  SELECT 'n=' || job_id FROM stuck`);
 const second = { tenantId: 'drill-second', email: 'admin@drill-second.example', password: randomBytes(18).toString('base64url') };
 compose(['run', '--rm', '--no-deps', '-T', 'db-migrate', 'pnpm', '-s', 'tenant:create', '--name', 'Drill second', '--email', second.email, '--display-name', 'Second Admin', '--password-stdin'], FILES, `${second.password}\n`);
 await signIn(second);
