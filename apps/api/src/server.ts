@@ -1,4 +1,5 @@
 import { LoginLimiter, type LoginLimitOptions } from './login-limit.js';
+import { notYetAvailable } from './availability.js';
 import { registerCollectionRoutes } from './collections.js';
 
 import { registerControlsRoutes } from './controls.js';
@@ -39,7 +40,7 @@ const DICTIONARY_SQL=`SELECT dataset.asset_id,dataset.qualified_name,
        WHERE dataset.tenant_id=$1 AND dataset.source_id=$2 AND dataset.asset_type='dataset' AND dataset.active=true
        GROUP BY dataset.asset_id,dataset.qualified_name ORDER BY dataset.qualified_name`;
 
-export interface ServerOptions { pool: Pool; sessionSecret: string; /** Decision 96: sign-in limits per account and per client address (a clock for tests). */ loginLimits?: LoginLimitOptions; /** Addresses of proxies whose X-Forwarded-For is trusted, in Fastify's trustProxy string form (compose: 'uniquelocal', the web container on the private network; Caddy sets the header to the client's address). Unset ignores the header. */ trustedProxies?: string; /** A deployment behind TLS marks the password-login session cookie Secure (SESSION_COOKIE_SECURE=true). */ secureCookies?: boolean; testAccounts?: Array<{ tenantId: string; email: string }>; testAnalyticPlanner?: (question:string,sourceCount:number)=>Promise<Array<{sourceIndex:number;intent:QueryIntent}>|null>; artifactStore?: EncryptedArtifactStore; oidcFetch?: typeof fetch; testSources?: TestSource[]; testConnectorFor?: (sourceId: string) => ReadOnlyConnector | null; hubAdapters?: { semantics: SemanticsAdapter; dataStudio: DataStudioAdapter }; }
+export interface ServerOptions { pool: Pool; sessionSecret: string; /** Decision 97: features not yet available in v1 that this deployment enables (comma-separated; default SI_ENABLE_NOT_YET_AVAILABLE). */ notYetAvailableEnabled?: string; /** Decision 96: sign-in limits per account and per client address (a clock for tests). */ loginLimits?: LoginLimitOptions; /** Addresses of proxies whose X-Forwarded-For is trusted, in Fastify's trustProxy string form (compose: 'uniquelocal', the web container on the private network; Caddy sets the header to the client's address). Unset ignores the header. */ trustedProxies?: string; /** A deployment behind TLS marks the password-login session cookie Secure (SESSION_COOKIE_SECURE=true). */ secureCookies?: boolean; testAccounts?: Array<{ tenantId: string; email: string }>; testAnalyticPlanner?: (question:string,sourceCount:number)=>Promise<Array<{sourceIndex:number;intent:QueryIntent}>|null>; artifactStore?: EncryptedArtifactStore; oidcFetch?: typeof fetch; testSources?: TestSource[]; testConnectorFor?: (sourceId: string) => ReadOnlyConnector | null; hubAdapters?: { semantics: SemanticsAdapter; dataStudio: DataStudioAdapter }; }
 const sessionLifetimeMs = 8 * 60 * 60 * 1000;
 export function hashPassword(password: string, salt = randomBytes(16).toString('hex')): string {
   return `${salt}:${scryptSync(password,salt,64).toString('hex')}`;
@@ -95,6 +96,7 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
   if(options.sessionSecret.length<32)throw new Error('SESSION_SECRET must contain at least 32 characters');
   const app=Fastify({logger:false,bodyLimit:25*1024*1024,...(options.trustedProxies?{trustProxy:options.trustedProxies}:{})});
   const loginLimiter=new LoginLimiter(options.loginLimits);
+  const unavailable=new Set<string>(notYetAvailable(options.notYetAvailableEnabled??process.env.SI_ENABLE_NOT_YET_AVAILABLE));
   const oidcFetch=options.oidcFetch??fetch;
   const postgresConnectors=new Map<string,{connector:ReadOnlyConnector;timeout:number;connectTimeout:number}>();
   /** Stores a database connection's draft. A retry after a failed test passes the draft it already made
@@ -693,6 +695,10 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
     if(!accepted)return reply.code(400).send({error:'invite_invalid_or_expired'});
     return reply.code(201).send({user:accepted});
   });
+  app.get('/api/availability',async(request,reply)=>{
+    const current=await authenticatedSession(request);if(!current)return reply.code(401).send({error:'unauthorized'});
+    return reply.send({notYetAvailable:[...unavailable]});
+  });
   app.get('/api/tenant/sso',async(request,reply)=>{
     const current=await authenticatedSession(request);if(!current)return reply.code(401).send({error:'unauthorized'});
     const result=await withTenant(options.pool,current.tenantId,client=>client.query<{issuer:string;client_id:string;client_secret_ref:string;allowed_email_domains:string[];enabled:boolean}>(
@@ -704,6 +710,7 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
     const admin=await withTenant(options.pool,current.tenantId,client=>client.query(
       "SELECT 1 FROM core.entitlements WHERE tenant_id=$1 AND principal_id=$2 AND capability_id='tenant.sso.configure' AND allowed AND resource_id IS NULL LIMIT 1",[current.tenantId,current.userId]));
     if(!admin.rowCount)return reply.code(403).send({error:'tenant_admin_required'});
+    if(unavailable.has('sso_setup'))return reply.code(403).send({error:'not_available_yet'});
     const body=request.body;
     if(typeof body.issuer!=='string'||typeof body.clientId!=='string'||typeof body.clientSecretRef!=='string'||!Array.isArray(body.allowedEmailDomains)||body.allowedEmailDomains.some(domain=>typeof domain!=='string')||(body.enabled!==undefined&&typeof body.enabled!=='boolean'))return reply.code(400).send({error:'invalid_sso_configuration'});
     let issuer:string;try{const parsed=new URL(body.issuer);if(parsed.protocol!=='https:'||parsed.search||parsed.hash)throw new Error();issuer=parsed.toString();}catch{return reply.code(400).send({error:'invalid_sso_issuer'});}
@@ -1380,6 +1387,7 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
     if(request.body?.sourceId&&!source)return reply.code(400).send({error:'connector_source_not_found'});
     const connectorType=source?.type??request.body?.connectorType;
     if(connectorType!=='postgres'&&connectorType!=='sql_server'&&connectorType!=='snowflake'&&connectorType!=='databricks'&&connectorType!=='excel'&&connectorType!=='dbt'&&connectorType!=='tableau')return reply.code(400).send({error:'connector_type_unsupported'});
+    if(unavailable.has(connectorType))return reply.code(403).send({error:'not_available_yet'});
     const displayName=(request.body?.displayName??source?.name??'').trim();if(displayName.length<1||displayName.length>120)return reply.code(400).send({error:'connection_name_invalid'});
     if(source){const draft=await createConnectionDraft(options.pool,{tenantId:current.tenantId,connectorType:source.type as ConnectorType,sourceRef:source.id});await withTenant(options.pool,current.tenantId,client=>client.query('UPDATE registry.connections SET display_name=$3 WHERE tenant_id=$1 AND connection_id=$2',[current.tenantId,draft.connectionId,displayName]));return reply.code(201).send({connectionId:draft.connectionId,status:'draft',connectorType:source.type,sourceName:displayName});}
     if(connectorType==='dbt'){

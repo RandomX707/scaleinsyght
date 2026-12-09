@@ -43,6 +43,8 @@ export function buildTestServer(options: ServerOptions) {
     { id: 'synthetic-crm', type: 'crm' as const, name: 'CRM connector test source' },
   ];
   return buildServer({
+    // Decision 97: the built-but-unverified features stay testable here; tests that prove the v1 default pass ''.
+    notYetAvailableEnabled: 'snowflake,databricks,sso_setup',
     ...options,
     testAnalyticPlanner: options.testAnalyticPlanner ?? (async () => null),
     testAccounts: options.testAccounts ?? fixtureAccounts(),
