@@ -147,7 +147,7 @@ class ParseRequest(BaseModel):
     dialect: Literal["postgres", "sql_server", "snowflake", "databricks"]
 
 
-app = FastAPI(title="Scale Insyght SQL parser", docs_url=None, redoc_url=None)
+app = FastAPI(title="Scale Insyght SQL parser", docs_url=None, redoc_url=None, openapi_url=None)
 
 
 @app.get("/health")
