@@ -189,3 +189,94 @@ jobs:
           IDENTIFIER_FINGERPRINT_KEY: ci-compose-fingerprint-key-with-more-than-thirty-two-bytes
           SI_DOMAIN: localhost
         run: docker compose -f compose.yaml -f deploy/compose.ci.yaml down --volumes --remove-orphans
+
+  # v1 readiness B7: install the previous release, update to this commit with the runbook's steps, roll back.
+  upgrade:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      CI: true
+      DATABASE_URL: postgresql://si_app:ci-app@127.0.0.1:5432/scale_insyght
+      DATABASE_URL_WORKER: postgresql://si_worker:ci-worker@127.0.0.1:5432/scale_insyght
+      DATABASE_URL_MIGRATE: postgresql://si_migrate:ci-migrate@127.0.0.1:5432/scale_insyght
+      # Decision 74: only pnpm db:setup and the diagnostics below use the superuser; everything else uses si_admin.
+      DATABASE_URL_SUPERUSER: postgresql://postgres:postgres@127.0.0.1:5432/postgres
+      DATABASE_URL_ADMIN: postgresql://si_admin:ci-compose-admin@127.0.0.1:5432/postgres
+      ARTIFACT_MASTER_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+      ARTIFACT_VOLUME_PATH: ${{ github.workspace }}/.local/artifacts
+      POSTGRES_PASSWORD: ci-compose-superuser
+      SI_APP_PASSWORD: ci-compose-app
+      SI_WORKER_PASSWORD: ci-compose-worker
+      SI_MIGRATE_PASSWORD: ci-compose-migrate
+      SI_BACKUP_PASSWORD: ci-compose-backup
+      SESSION_SECRET: ci-compose-session-secret-with-more-than-thirty-two-bytes
+      CONTROL_PLANE_URL: https://control.synthetic.invalid
+      GATEWAY_CREDENTIAL: synthetic-ci-gateway-credential-only
+      GATEWAY_SOURCE_ID: 00000000-0000-4000-8000-000000000001
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+
+      - name: Read the pinned pnpm version
+        id: pnpm-version
+        run: echo "version=$(node -p "require('./package.json').packageManager")" >> "$GITHUB_OUTPUT"
+      - name: Restore corepack's pnpm download
+        id: corepack-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/node/corepack
+          key: corepack-${{ runner.os }}-${{ steps.pnpm-version.outputs.version }}
+      - run: corepack enable
+      - name: Download pnpm through corepack
+        run: scripts/ci-retry.sh corepack install
+      # Saved straight away, so a later failing test does not stop the next run from using it.
+      - name: Save corepack's pnpm download
+        if: steps.corepack-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/node/corepack
+          key: ${{ steps.corepack-cache.outputs.cache-primary-key }}
+      - name: Find the pnpm store
+        id: pnpm-store
+        run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+      - name: Restore the pnpm store
+        id: pnpm-store-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: pnpm-store-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: pnpm-store-${{ runner.os }}-
+      - name: Install dependencies
+        run: scripts/ci-retry.sh pnpm install --frozen-lockfile
+      - name: Save the pnpm store
+        if: steps.pnpm-store-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: ${{ steps.pnpm-store-cache.outputs.cache-primary-key }}
+      - run: pnpm db:setup
+      - run: pnpm db:setup:sample
+      - name: Update from the previous release and roll back (docs/deploy/ec2.md sections 11 and 12)
+        env:
+          CONNECTION_SECRET_KEY: BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=
+          IDENTIFIER_FINGERPRINT_KEY: ci-compose-fingerprint-key-with-more-than-thirty-two-bytes
+          SI_DOMAIN: localhost
+        run: scripts/upgrade-test.sh

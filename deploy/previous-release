@@ -1,0 +1,3 @@
+# The commit the v1 server runs now (EC2, 9 Dec 2026). The upgrade test in CI (scripts/upgrade-test.sh) installs it,
+# updates to the commit under test with the runbook's steps and rolls back. After each release, set it to that release.
+b233ebb
