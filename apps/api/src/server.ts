@@ -719,6 +719,15 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
     });
     return reply.send({enabled,issuer,clientId,clientSecretRef:secretRef,allowedEmailDomains:domains});
   });
+  // v1 readiness A3: whether the sign-in page offers single sign-on for a workspace. True only when the deployment has a
+  // redirect address and the workspace's provider is enabled; an unknown workspace answers the same as one without.
+  app.get<{Querystring:{tenant?:string}}>('/api/auth/sso',async(request,reply)=>{
+    reply.header('cache-control','no-store');
+    const tenantId=typeof request.query.tenant==='string'?request.query.tenant.trim():'';
+    if(!process.env.OIDC_REDIRECT_URI||!/^[a-zA-Z0-9_-]{3,128}$/.test(tenantId))return reply.send({available:false});
+    const result=await withTenant(options.pool,tenantId,client=>client.query<{enabled:boolean}>('SELECT enabled FROM core.oidc_providers WHERE tenant_id=$1',[tenantId]));
+    return reply.send({available:result.rows[0]?.enabled===true});
+  });
   app.get<{Params:{tenantId:string}}>('/api/auth/oidc/:tenantId/start',async(request,reply)=>{
     const tenantId=request.params.tenantId;
     if(!/^[a-zA-Z0-9_-]{3,128}$/.test(tenantId))return reply.code(404).send({error:'oidc_provider_not_found'});
