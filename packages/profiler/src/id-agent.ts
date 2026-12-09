@@ -23,6 +23,24 @@ export function unbrokenRun(values: string[]): boolean {
   return max - min + 1n === BigInt(numbers.length);
 }
 
+/** Each field's home: the field it references, or its own asset id when it is only referenced. A field referencing
+ * several fields gets the same one whatever order the database returns them in (9 Dec 2026: every discovery rewrites
+ * its REFERENCES rows, so the order changed from run to run). In order: a field of this source, a declared reference,
+ * the highest confidence, then the referenced field's qualified name and id. */
+export function chooseHomes(references: ReadonlyArray<{ from: string; to: string; toName: string; declared: boolean; confidence: number }>, known: (assetId: string) => boolean): Map<string, string> {
+  const rank = (row: (typeof references)[number]) => [known(row.to) ? 0 : 1, row.declared ? 0 : 1, -row.confidence] as const;
+  const better = (a: (typeof references)[number], b: (typeof references)[number]) => {
+    const [x, y] = [rank(a), rank(b)];
+    for (let index = 0; index < x.length; index++) if (x[index] !== y[index]) return x[index]! < y[index]!;
+    return a.toName !== b.toName ? a.toName < b.toName : a.to < b.to;
+  };
+  const best = new Map<string, (typeof references)[number]>();
+  for (const row of references) { const current = best.get(row.from); if (!current || better(row, current)) best.set(row.from, row); }
+  const homeOf = new Map([...best].map(([from, row]) => [from, row.to]));
+  for (const row of references) if (!homeOf.has(row.to)) homeOf.set(row.to, row.to);
+  return homeOf;
+}
+
 type Candidate = { assetId: string; name: string; table: string; column: string; tagged: boolean; declared: boolean; home: string | null };
 
 /** Values are sorted into a coarse format so only like-shaped identifiers are compared. Computed in memory. */
@@ -101,14 +119,15 @@ export async function runIdAgent(pool: Pool, input: { tenantId: string; connecti
   const candidates = await withTenant(pool, input.tenantId, async (client) => {
     const fields = await client.query<{ asset_id: string; qualified_name: string; table_name: string; tags: string[] | null; evidence: Array<{ tag: string; detection: string }> | null}>(
       ID_AGENT_FIELDS_SQL, [input.tenantId, input.connectionId]);
-    const references = await client.query<{ from_id: string; to_id: string }>(
-      `SELECT r.from_asset_id AS from_id,r.to_asset_id AS to_id FROM graph.relationships r JOIN graph.assets f ON f.tenant_id=r.tenant_id AND f.asset_id=r.from_asset_id
-       WHERE r.tenant_id=$1 AND f.source_id=$2 AND r.relationship_type='REFERENCES' AND EXISTS(SELECT 1 FROM graph.assertions a WHERE a.tenant_id=r.tenant_id AND a.relationship_id=r.relationship_id
-         AND a.valid_to IS NULL AND a.review_status NOT IN ('rejected','stale') AND (a.evidence_method='declared' OR a.confidence_score>=0.98))`, [input.tenantId, input.connectionId]);
+    const references = await client.query<{ from_id: string; to_id: string; to_name: string; declared: boolean; confidence: number }>(
+      `SELECT r.from_asset_id AS from_id,r.to_asset_id AS to_id,t.qualified_name AS to_name,q.declared,q.confidence FROM graph.relationships r
+         JOIN graph.assets f ON f.tenant_id=r.tenant_id AND f.asset_id=r.from_asset_id JOIN graph.assets t ON t.tenant_id=r.tenant_id AND t.asset_id=r.to_asset_id
+         CROSS JOIN LATERAL (SELECT bool_or(a.evidence_method='declared') AS declared,max(a.confidence_score)::float8 AS confidence FROM graph.assertions a WHERE a.tenant_id=r.tenant_id AND a.relationship_id=r.relationship_id
+           AND a.valid_to IS NULL AND a.review_status NOT IN ('rejected','stale') AND (a.evidence_method='declared' OR a.confidence_score>=0.98)) q
+       WHERE r.tenant_id=$1 AND f.source_id=$2 AND r.relationship_type='REFERENCES' AND q.declared IS NOT NULL ORDER BY r.from_asset_id,r.to_asset_id`, [input.tenantId, input.connectionId]);
     const byId = new Map(fields.rows.map((row) => [row.asset_id, row]));
     const keyed = new Set(references.rows.flatMap((row) => [row.from_id, row.to_id]));
-    const homeOf = new Map<string, string>();
-    for (const row of references.rows) { homeOf.set(row.from_id, row.to_id); homeOf.set(row.to_id, homeOf.get(row.to_id) ?? row.to_id); }
+    const homeOf = chooseHomes(references.rows.map((row) => ({ from: row.from_id, to: row.to_id, toName: row.to_name, declared: row.declared, confidence: row.confidence })), (id) => byId.has(id));
     return fields.rows.filter((row) => (row.tags ?? []).includes('identifier') || keyed.has(row.asset_id)).map((row): Candidate => {
       const split = row.qualified_name.lastIndexOf('.');
       const home = homeOf.get(row.asset_id); const homeTable = home ? byId.get(home)?.table_name ?? null : null;
