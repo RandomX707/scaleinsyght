@@ -14,7 +14,7 @@ Decisions this runbook follows:
 - 93: backups as si_backup.
 - 94: port 80 open for certificate issuance only.
 
-Decisions 92–94 are assumed, pending Yashaswi.
+Decisions 92–94 were decided by Yashaswi on 9 Dec 2026.
 
 ## 1. Instance
 
