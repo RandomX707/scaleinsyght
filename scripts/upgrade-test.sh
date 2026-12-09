@@ -15,6 +15,8 @@ trap cleanup EXIT
 
 say "Install the previous release ($previous)"
 git worktree add --detach "$prev" "$previous"
+# Compose reads .env from its own folder; the worktree has none, and pnpm db:setup:sample wrote the sample source there.
+cp "$here/.env" "$prev/.env"
 (cd "$prev" && dc build && dc up -d --wait api web worker sqlparse caddy)
 UPGRADE_LABEL=previous UPGRADE_COMPOSE_DIR="$prev" pnpm exec tsx scripts/upgrade-check.ts seed
 
