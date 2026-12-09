@@ -1,6 +1,6 @@
 # Controls
 
-Status: built 25 Nov 2026 on `controls-finish` (Claude Code), from Codex's `controls-prototype` WIP (`9301081`). Decision 55, assumed, pending Yashaswi; leaving scope decided by Yashaswi (keep history, marked out of scope; never delete).
+Status: built 25 Nov 2026 on `controls-finish` (Claude Code), from Codex's `controls-prototype` WIP (`9301081`). Decision 55, decided by Yashaswi on 9 Dec 2026; leaving scope decided by Yashaswi (keep history, marked out of scope; never delete).
 
 ## Rules
 

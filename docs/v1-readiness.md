@@ -6,7 +6,8 @@ This list is built from main. It covers:
 - every decision that is not decided.
 
 The EC2 pull requests (#178 compose fixes and Caddy, #179 smoke test, #180 runbook and backups) merged on 9 Dec 2026, and
-the deployment smoke test passes on main (run 48169768495 at 148b877). Each item says whether it **blocks the v1 deploy**,
+the deployment smoke test passes on main (run 48169768495 at 148b877). Decisions 46–52, 54, 55, 63, 72 and 91–94 were
+decided by Yashaswi on 9 Dec 2026. Each item says whether it **blocks the v1 deploy**,
 meaning the first start of the EC2 instance in `docs/deploy/ec2.md` for internal use on synthetic or approved data. If
 it doesn't, it says why.
 
@@ -15,9 +16,7 @@ it doesn't, it says why.
 | Item | Why it blocks | What closes it |
 |---|---|---|
 | AWS: instance, security group, Elastic IP, DNS record, Data Lifecycle Manager policy | Nothing to deploy onto (Yashaswi provisions; no script calls AWS) | `docs/deploy/ec2.md` sections 1–3 and 10 |
-| Decision 92 (Caddy for HTTPS), assumed | The deployment's only entry point | Yashaswi accepts or picks an alternative |
-| Decision 93 (nightly pg_dump as si_backup, restore as an operator step; amends 74), assumed | v1 has no backup without it | Yashaswi accepts; the restore drill is run once on the instance and recorded in the runbook |
-| Decision 94 (port 80 open to anywhere, for certificate issuance only), assumed | With 80 and 443 both restricted, as the EC2 plan says, Caddy cannot get a certificate | Yashaswi accepts, or chooses DNS validation (needs a custom Caddy image) |
+| Restore drill | A backup is trusted only once a restore from it has worked (decision 93) | Run once on the instance and recorded in the table in `docs/deploy/ec2.md` section 10 |
 
 ## Doesn't block the deploy
 
@@ -56,8 +55,6 @@ it doesn't, it says why.
 |---|---|---|
 | 14 Portfolio wording | Open, before external use | Blocks external use, not an internal deploy |
 | 19 Pricing by connector type | Open, before launch | Usage counts by type either way |
-| 46–52, 54, 55, 63, 72 (S4–S8 walkthrough behaviour, large catalogs, agents at run time, conditions, Controls, sampled inference, cross-source limits) | Assumed, pending Yashaswi | Each records behaviour already built and tested; sign-off can follow the deploy |
-| 91 SQL guard (option 1; the conditions never arrived) | Assumed, pending Yashaswi | Merged in #177 and Real in the gap audit; a stricter guard can follow |
 
 ### Held or after v1
 
