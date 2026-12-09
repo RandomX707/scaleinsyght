@@ -11,7 +11,10 @@ import { Button, FileInput, Input, Modal, Select, Textarea } from '@scaleinsyght
 type Api = <T>(url: string, init?: RequestInit) => Promise<T>;
 type Manage = { connectionId: string; displayName: string; connectorType: string; identity: Record<string, unknown> | null; credentialFields: string[]; admin: boolean;
   scope: { profiled: number; listOnly: number; excluded: number; inaccessible: number; holdNewObjects: boolean };
-  warehouse?: { current: { id: string; name: string; type: string } | null; choices: Array<{ id: string; name: string; type: string }> } | null };
+  warehouse?: { current: { id: string; name: string; type: string } | null; choices: Array<{ id: string; name: string; type: string }> } | null;
+  askAccess?: AskAccess | null };
+// Decision 99 (K44): who can ask about a source. The member list comes only to those who may change it.
+type AskAccess = { mode: 'workspace' | 'selected'; ownerId: string | null; canChange: boolean; canAsk: boolean; askers: string[]; members: Array<{ userId: string; displayName: string; email: string }> };
 type Limits = { connectMs: number | null; profileMs: number | null; analyticMs: number | null; effectiveConnectMs?: number; effectiveProfileMs?: number; effectiveAnalyticMs?: number };
 type Collections = { collections: Array<{ id: string; name: string; connectionIds: string[] }> };
 
@@ -31,8 +34,10 @@ export function ManageConnectionPanel(props: { connectionId: string; api: Api; o
   // Decision 89 (8 Dec 2026): dbt moves from its stored import; a Tableau workbook is needed in the same step.
   const [move, setMove] = useState<{ target: string; workbook: File | null; round: number }>({ target: '', workbook: null, round: 0 });
   const [moveError, setMoveError] = useState('');
+  const [ask, setAsk] = useState<{ mode: 'workspace' | 'selected'; chosen: string[] } | null>(null);
   const load = async () => {
     const found = await api<Manage>(`/api/connections/${connectionId}/manage`); setManage(found); setName(found.displayName);
+    setAsk(found.askAccess ? { mode: found.askAccess.mode, chosen: found.askAccess.askers } : null);
     setChange(found.connectorType === 'snowflake' ? { authMethod: String(found.identity?.authMethod ?? 'key_pair') } : found.connectorType === 'databricks' ? { authMethod: String(found.identity?.authMethod ?? 'pat') } : {});
     if (LIMITED.includes(found.connectorType)) {
       const loaded = await api<Limits>(`/api/connections/${connectionId}/query-limits`);
@@ -84,6 +89,12 @@ export function ManageConnectionPanel(props: { connectionId: string; api: Api; o
       await props.onChanged(); return 'Collections saved.';
     });
   };
+  const saveAsk = () => act('ask', async () => {
+    await api(`/api/connections/${connectionId}/ask-access`, { method: 'PUT', ...json({ mode: ask!.mode, members: ask!.mode === 'selected' ? ask!.chosen : [] }) });
+    await load(); return 'Saved. Who can ask about this source has changed.';
+  });
+  const askChanged = (access: AskAccess, current: { mode: string; chosen: string[] }) => current.mode !== access.mode
+    || (current.mode === 'selected' && [...current.chosen].sort().join() !== [...access.askers].sort().join());
   const field = (key: string, label: string, type = 'text') => <label key={key}>{label}<Input aria-label={label} type={type} value={change[key] ?? ''} disabled={!manage?.admin}
     placeholder={type === 'password' ? 'Leave blank to keep' : String(manage?.identity?.[key] ?? '')} onChange={(event) => setChange({ ...change, [key]: event.target.value })}/></label>;
   const type = manage?.connectorType; const auth = change.authMethod;
@@ -128,6 +139,21 @@ export function ManageConnectionPanel(props: { connectionId: string; api: Api; o
         {moveError && <p role="alert" className="error">{moveError}</p>}
         <div className="manage-row"><Button size="small" variant="primary" disabled={!manage.admin || busy !== '' || !move.target || (type === 'tableau' && !move.workbook)} onClick={() => void changeWarehouse()}>{busy === 'warehouse' ? 'Importing…' : 'Change warehouse'}</Button>
           <Button size="small" disabled={busy !== ''} onClick={() => { setMove({ target: '', workbook: null, round: move.round + 1 }); setMoveError(''); }}>Cancel</Button></div></section>}
+
+      {manage.askAccess && ask && <section aria-labelledby="manage-ask"><h3 id="manage-ask">Who can ask about this source</h3>
+        {manage.askAccess.canChange ? <>
+          <div className="manage-choices" role="radiogroup" aria-labelledby="manage-ask">
+            <label><Input type="radio" name="ask-access" checked={ask.mode === 'workspace'} disabled={busy !== ''} onChange={() => setAsk({ ...ask, mode: 'workspace' })}/>Everyone in the workspace</label>
+            <label><Input type="radio" name="ask-access" checked={ask.mode === 'selected'} disabled={busy !== ''} onChange={() => setAsk({ ...ask, mode: 'selected' })}/>Only people I choose</label>
+          </div>
+          {ask.mode === 'selected' && <ul className="manage-collections" aria-label="People who can ask">{manage.askAccess.members.map((member) => { const owner = member.userId === manage.askAccess!.ownerId;
+            return <li key={member.userId}><label><Input type="checkbox" disabled={owner || busy !== ''} checked={owner || ask.chosen.includes(member.userId)}
+              onChange={(event) => setAsk({ ...ask, chosen: event.target.checked ? [...ask.chosen, member.userId] : ask.chosen.filter((id) => id !== member.userId) })}/>
+              {member.displayName || member.email}{owner ? ' (added this source)' : ''}</label></li>; })}</ul>}
+          <p className="faint">This lets people ask questions about the source. It never lets them change the connection, and every question runs with the asker's own access.</p>
+          <Button size="small" disabled={busy !== '' || !askChanged(manage.askAccess, ask)} onClick={() => void saveAsk()}>{busy === 'ask' ? 'Saving…' : 'Save who can ask'}</Button>
+        </> : <p>{manage.askAccess.mode === 'workspace' ? 'Everyone in the workspace can ask about this source.' : manage.askAccess.canAsk ? 'Only the people chosen can ask about this source, and you are one of them.' : 'Only the people chosen can ask about this source.'}
+          <span className="faint"> Only a workspace admin or the person who added it can change this.</span></p>}</section>}
 
       <section aria-labelledby="manage-scope"><h3 id="manage-scope">Scope</h3>
         <p>{count(manage.scope.profiled)} profiled · {count(manage.scope.listOnly)} listed only · {count(manage.scope.excluded)} excluded{manage.scope.inaccessible ? ` · ${count(manage.scope.inaccessible)} not accessible` : ''}</p>
