@@ -43,7 +43,10 @@ test('load_ten_people_ask_at_once_while_a_500_table_profile_runs', async ({ base
     // The 500-table profile, started and running before the questions.
     const big = (await (await admin.post('/api/connections', { data: { connectorType: 'postgres', displayName: 'Scale testbed', credential: credential(scale) } })).json() as { connectionId: string }).connectionId;
     expect((await admin.post(`/api/connections/${big}/test`)).ok()).toBeTruthy();
-    const objects = ((await (await admin.get(`/api/connections/${big}/catalog`)).json()) as { objects: Array<{ qualifiedName: string; type: string }> }).objects;
+    // The add flow's scope step lists the catalog; on 5,000 tables it is slow, so its time is measured and recorded.
+    const catalogStart = Date.now();
+    const objects = ((await (await admin.get(`/api/connections/${big}/catalog`, { timeout: 180_000 })).json()) as { objects: Array<{ qualifiedName: string; type: string }> }).objects;
+    const catalogMs = Date.now() - catalogStart;
     const scope = objects.map((object) => ({ qualifiedName: object.qualifiedName, objectType: object.type, scopeMode: SCHEMAS.includes(object.qualifiedName.split('.')[0]!) ? 'profile' : 'exclude' }));
     expect(scope.filter((item) => item.scopeMode === 'profile')).toHaveLength(500);
     const profileStart = Date.now();
@@ -79,7 +82,7 @@ test('load_ten_people_ask_at_once_while_a_500_table_profile_runs', async ({ base
     const result = { at: new Date().toISOString(), people: PEOPLE, rounds: ROUNDS, answers: answers.length, answersWhileProfileRunning: duringProfile,
       answerMs: { p50: percentile(answers, 0.5), p95: percentile(answers, 0.95), max: Math.max(...answers) },
       firstProgressMs: { p50: percentile(firstProgress, 0.5), p95: percentile(firstProgress, 0.95), max: Math.max(...firstProgress) },
-      profile: { tables: 500, profiled, ms: profileMs } };
+      profile: { tables: 500, profiled, ms: profileMs }, catalog: { objects: objects.length, ms: catalogMs } };
     mkdirSync('test-results', { recursive: true }); writeFileSync('test-results/load-ten-people.json', JSON.stringify(result, null, 2));
     process.stdout.write(`LOAD RESULT ${JSON.stringify(result)}\n`);
     expect(answers).toHaveLength(PEOPLE * ROUNDS);
