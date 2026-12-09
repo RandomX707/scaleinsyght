@@ -106,7 +106,9 @@ step('3. The source becomes unreachable in the middle of a profile');
 compose(['--profile', 'drills', 'up', '-d', '--wait', 'sample-proxy']);
 const proxied = await connect('Drill source behind a proxy', 'sample-proxy', 5432);
 const proxiedJob = await startProfile(proxied, true);
-compose(['--profile', 'drills', 'stop', 'sample-proxy']);
+// kill, not stop: node runs as PID 1 and ignores SIGTERM, so `stop` took Docker's 10 s grace, and the small CI source
+// finished profiling before the proxy went away (CI). kill drops the proxy and every connection through it at once.
+compose(['--profile', 'drills', 'kill', 'sample-proxy']);
 await settles(proxied, proxiedJob, 'source unreachable', (profile) => profile.state !== 'COMPLETED');
 const retest = await api<{ error?: string }>('POST', `/api/connections/${proxied}/test`);
 if (retest.status >= 500) fail(`testing the unreachable source answered ${retest.status}: ${JSON.stringify(retest.json)}`);
