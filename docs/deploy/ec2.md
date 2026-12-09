@@ -216,9 +216,24 @@ operator step, never part of the running app (decision 93).
 cd /opt/scaleinsyght && git checkout "$(cat ~/previous-release)" && docker compose build && docker compose up -d --wait
 ```
 
-**If the update applied a migration** (`git diff --stat <previous>..<commit> -- packages/db/migrations`):
-1. Restore the dump taken in step 11.3, as in section 10.
-2. Go back to the previous commit.
+**If the update applied a migration** (`git diff --stat <previous>..<commit> -- packages/db/migrations`), restore the
+dump taken in step 11.3 over the live database, then go back to the previous commit. Anything written since that
+backup is lost.
+
+```bash
+cd /opt/scaleinsyght
+dump=$(ls -t /var/backups/scaleinsyght/scale_insyght-*.dump | head -1)   # the one taken in step 11.3: check its time
+docker compose stop api worker web caddy
+docker compose exec -T postgres psql -U postgres -v ON_ERROR_STOP=1 -c 'DROP DATABASE scale_insyght WITH (FORCE)'
+docker compose run --rm --no-deps db-setup          # recreates the empty database with its owner and grants
+docker compose exec -T postgres pg_restore -U postgres -d scale_insyght --exit-on-error < "$dump"
+git checkout "$(cat ~/previous-release)" && docker compose build && docker compose up -d --wait
+docker compose ps && curl -fsS "https://<SI_DOMAIN>/api/health"
+```
+
+CI runs this update and rollback on every pull request (`scripts/upgrade-test.sh`), from the release in
+`deploy/previous-release`: it creates a tenant, profiles the sample source, updates, checks that sign-in, the session,
+the connection, its profile and its Dictionary are unchanged, rolls back with the restore above, and checks again.
 
 Never run the older code against the newer schema.
 
