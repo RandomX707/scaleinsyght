@@ -1,4 +1,4 @@
-import { test, expect, request as newContext, type APIRequestContext } from '@playwright/test';
+import { test, expect, request, type APIRequestContext } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { config } from 'dotenv';
@@ -25,13 +25,13 @@ test('load_ten_people_ask_at_once_while_a_500_table_profile_runs', async ({ base
   const people: APIRequestContext[] = [];
   try {
     await createTenant(pool, { tenantId, name: 'Load workspace', displayName: 'Person 1', email: `person1@${tenantId}.test.invalid`, password });
-    const signIn = async (email: string) => { const context = await newContext({ baseURL }); const login = await context.post('/api/auth/login', { data: { tenantId, email, password } }); expect(login.status(), email).toBe(200); return context; };
+    const signIn = async (email: string) => { const context = await request.newContext({ baseURL }); const login = await context.post('/api/auth/login', { data: { tenantId, email, password } }); expect(login.status(), email).toBe(200); return context; };
     const admin = await signIn(`person1@${tenantId}.test.invalid`); people.push(admin);
     for (let index = 2; index <= PEOPLE; index++) {
       const email = `person${index}@${tenantId}.test.invalid`;
       const invite = await admin.post('/api/tenant/invites', { data: { email } }); expect(invite.status()).toBe(201);
       const token = new URL((await invite.json() as { inviteUrl: string }).inviteUrl).searchParams.get('token');
-      const accepted = await (await newContext({ baseURL })).post('/api/auth/invites/accept', { data: { tenantId, token, displayName: `Person ${index}`, password } });
+      const accepted = await (await request.newContext({ baseURL })).post('/api/auth/invites/accept', { data: { tenantId, token, displayName: `Person ${index}`, password } });
       expect(accepted.status(), await accepted.text()).toBeLessThan(300);
       people.push(await signIn(email));
     }
