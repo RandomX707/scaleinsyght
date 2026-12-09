@@ -96,6 +96,9 @@ await settles(direct, killedJob, 'worker killed', (profile) => profile.state ===
 step('2. PostgreSQL restarts in the middle of a profile');
 const restartJob = await startProfile(direct, false);
 compose(['restart', 'postgres']);
+// `restart` returns before PostgreSQL accepts connections again, and /api/health does not touch the database, so wait
+// for PostgreSQL's own healthcheck. Then the first sign-in must succeed: the api's pool recovers with no retry by us.
+compose(['up', '-d', '--wait', 'postgres']);
 await healthy(); await signIn();
 await settles(direct, restartJob, 'PostgreSQL restarted', () => true);
 
