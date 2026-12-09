@@ -103,7 +103,7 @@ await healthy(); await signIn();
 await settles(direct, restartJob, 'PostgreSQL restarted', () => true);
 
 step('3. The source becomes unreachable in the middle of a profile');
-compose(['--profile', 'drills', 'up', '-d', 'sample-proxy']);
+compose(['--profile', 'drills', 'up', '-d', '--wait', 'sample-proxy']);
 const proxied = await connect('Drill source behind a proxy', 'sample-proxy', 5432);
 const proxiedJob = await startProfile(proxied, true);
 compose(['--profile', 'drills', 'stop', 'sample-proxy']);

@@ -25,3 +25,9 @@ services:
     image: node:22-alpine
     extra_hosts: ["host.docker.internal:host-gateway"]
     command: ["node", "-e", "const net=require('net');net.createServer(c=>{const s=net.connect(5432,'host.docker.internal');c.pipe(s).pipe(c);c.on('error',()=>s.destroy());s.on('error',()=>c.destroy());}).listen(5432)"]
+    # Ready when it accepts connections, so `up --wait` returns only then (the drill tested it 30 ms after start).
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('net').connect(5432,'127.0.0.1').on('connect',()=>process.exit(0)).on('error',()=>process.exit(1))"]
+      interval: 1s
+      timeout: 2s
+      retries: 30
