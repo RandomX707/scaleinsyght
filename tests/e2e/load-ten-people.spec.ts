@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { config } from 'dotenv';
 import { Pool } from 'pg';
+import { withTenant } from '@scaleinsyght/db';
 import { createTenant } from '../../scripts/tenant-create.js';
 
 // v1 readiness B9 (9 Dec 2026). Ten people in one workspace ask a question at the same time, three rounds, while a
@@ -40,6 +41,14 @@ test('load_ten_people_ask_at_once_while_a_500_table_profile_runs', async ({ base
     expect((await admin.post(`/api/connections/${source}/test`)).ok()).toBeTruthy();
     expect((await admin.post(`/api/connections/${source}/activate`, { data: { scope: [] } })).ok()).toBeTruthy();
     await expect.poll(async () => ((await (await admin.get(`/api/connections/${source}/profile`)).json()) as { profile: { state: string } | null }).profile?.state, { timeout: 600_000, intervals: [2_000] }).toBe('COMPLETED');
+    // Decision 30 grants analytic access only to the person who activated a connector, and v1 has no screen or route to
+    // share it (recorded as a known issue on 9 Dec 2026). The other nine are granted read access to this one source
+    // here, as an administrator would in the database, so that ten people can ask.
+    await withTenant(pool, tenantId, async (client) => {
+      const others = await client.query<{ user_id: string }>("SELECT user_id FROM core.users WHERE tenant_id=$1 AND email<>$2", [tenantId, `person1@${tenantId}.test.invalid`]);
+      expect(others.rowCount).toBe(PEOPLE - 1);
+      for (const { user_id } of others.rows) await client.query("INSERT INTO core.entitlements(tenant_id,principal_id,capability_id,resource_id,allowed) VALUES($1,$2,'analytic.read',$3,true)", [tenantId, user_id, source]);
+    });
     // The 500-table profile, started and running before the questions.
     const big = (await (await admin.post('/api/connections', { data: { connectorType: 'postgres', displayName: 'Scale testbed', credential: credential(scale) } })).json() as { connectionId: string }).connectionId;
     expect((await admin.post(`/api/connections/${big}/test`)).ok()).toBeTruthy();
