@@ -1,3 +1,4 @@
+import { LoginLimiter, type LoginLimitOptions } from './login-limit.js';
 import { registerCollectionRoutes } from './collections.js';
 
 import { registerControlsRoutes } from './controls.js';
@@ -38,7 +39,7 @@ const DICTIONARY_SQL=`SELECT dataset.asset_id,dataset.qualified_name,
        WHERE dataset.tenant_id=$1 AND dataset.source_id=$2 AND dataset.asset_type='dataset' AND dataset.active=true
        GROUP BY dataset.asset_id,dataset.qualified_name ORDER BY dataset.qualified_name`;
 
-export interface ServerOptions { pool: Pool; sessionSecret: string; /** A deployment behind TLS marks the password-login session cookie Secure (SESSION_COOKIE_SECURE=true). */ secureCookies?: boolean; testAccounts?: Array<{ tenantId: string; email: string }>; testAnalyticPlanner?: (question:string,sourceCount:number)=>Promise<Array<{sourceIndex:number;intent:QueryIntent}>|null>; artifactStore?: EncryptedArtifactStore; oidcFetch?: typeof fetch; testSources?: TestSource[]; testConnectorFor?: (sourceId: string) => ReadOnlyConnector | null; hubAdapters?: { semantics: SemanticsAdapter; dataStudio: DataStudioAdapter }; }
+export interface ServerOptions { pool: Pool; sessionSecret: string; /** Decision 96: sign-in limits per account and per client address (a clock for tests). */ loginLimits?: LoginLimitOptions; /** Addresses of proxies whose X-Forwarded-For is trusted, in Fastify's trustProxy string form (compose: 'uniquelocal', the web container on the private network; Caddy sets the header to the client's address). Unset ignores the header. */ trustedProxies?: string; /** A deployment behind TLS marks the password-login session cookie Secure (SESSION_COOKIE_SECURE=true). */ secureCookies?: boolean; testAccounts?: Array<{ tenantId: string; email: string }>; testAnalyticPlanner?: (question:string,sourceCount:number)=>Promise<Array<{sourceIndex:number;intent:QueryIntent}>|null>; artifactStore?: EncryptedArtifactStore; oidcFetch?: typeof fetch; testSources?: TestSource[]; testConnectorFor?: (sourceId: string) => ReadOnlyConnector | null; hubAdapters?: { semantics: SemanticsAdapter; dataStudio: DataStudioAdapter }; }
 const sessionLifetimeMs = 8 * 60 * 60 * 1000;
 export function hashPassword(password: string, salt = randomBytes(16).toString('hex')): string {
   return `${salt}:${scryptSync(password,salt,64).toString('hex')}`;
@@ -92,7 +93,8 @@ function testFailed(error:unknown,reply:FastifyReply,connectionId:string){
 
 export async function buildServer(options:ServerOptions):Promise<FastifyInstance>{
   if(options.sessionSecret.length<32)throw new Error('SESSION_SECRET must contain at least 32 characters');
-  const app=Fastify({logger:false,bodyLimit:25*1024*1024});
+  const app=Fastify({logger:false,bodyLimit:25*1024*1024,...(options.trustedProxies?{trustProxy:options.trustedProxies}:{})});
+  const loginLimiter=new LoginLimiter(options.loginLimits);
   const oidcFetch=options.oidcFetch??fetch;
   const postgresConnectors=new Map<string,{connector:ReadOnlyConnector;timeout:number;connectTimeout:number}>();
   /** Stores a database connection's draft. A retry after a failed test passes the draft it already made
@@ -609,6 +611,11 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
     const legacyAccount=!tenantId?options.testAccounts?.find(item=>item.email.toLowerCase()===email):undefined;
     const scopedTenantId=tenantId||legacyAccount?.tenantId;
     if(!scopedTenantId)return reply.code(401).send({error:'invalid_credentials'});
+    // Decision 96: checked before the password, so a locked account answers the same whether or not the password is right.
+    const account=`${scopedTenantId}\0${email}`;const limit=loginLimiter.check(account,request.ip);
+    if(!limit.allowed){const retryAfterMinutes=Math.max(1,Math.ceil(limit.retryAfterMs/60_000));
+      reply.header('retry-after',String(Math.ceil(limit.retryAfterMs/1000)));
+      return reply.code(429).send({error:'too_many_attempts',retryAfterMinutes,message:`Too many attempts, try again in ${retryAfterMinutes} ${retryAfterMinutes===1?'minute':'minutes'}.`});}
     const token=randomBytes(32).toString('base64url');const sessionId=randomUUID();
     const user=await withTenant(options.pool,scopedTenantId,async(client)=>{
       const result=await client.query<{user_id:string;password_hash:string;is_active:boolean;display_name:string}>(
@@ -619,7 +626,8 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
       await client.query(`INSERT INTO core.activity_events(tenant_id,event_type,principal_id) VALUES($1,'user_active',$2)`,[scopedTenantId,row.user_id]);
       return row;
     });
-    if(!user)return reply.code(401).send({error:'invalid_credentials'});
+    if(!user){loginLimiter.recordFailure(account,request.ip);return reply.code(401).send({error:'invalid_credentials'});}
+    loginLimiter.recordSuccess(account);
     const payload=Buffer.from(JSON.stringify({tenantId:scopedTenantId,userId:user.user_id,sessionId,token})).toString('base64url');
     const cookie=`${payload}.${sign(payload,options.sessionSecret)}`;
     reply.header('set-cookie',`si_session=${cookie}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${sessionLifetimeMs/1000}${options.secureCookies?'; Secure':''}`);

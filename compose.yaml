@@ -75,6 +75,9 @@ services:
       API_HOST: 0.0.0.0
       DATABASE_URL: postgresql://si_app:${SI_APP_PASSWORD:?Set SI_APP_PASSWORD in the deployment environment}@postgres:5432/scale_insyght
       SESSION_SECRET: ${SESSION_SECRET:?Set SESSION_SECRET in the deployment environment}
+      # Decision 96: sign-in limits per client address. Only the web container (private network) reaches the api, and
+      # Caddy sets X-Forwarded-For to the client's address, so the forwarded address is trusted from private addresses only.
+      API_TRUSTED_PROXIES: uniquelocal
       # Served only over HTTPS through Caddy, so the session cookie is Secure.
       SESSION_COOKIE_SECURE: "true"
       # Invite links and sign-in redirects use the public address.
