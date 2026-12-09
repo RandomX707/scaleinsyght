@@ -38,6 +38,17 @@ describe('display rule (decision 56, section 2)', () => {
     expect(refusalCopy('analytic_plan_rejected', undefined, finding).explanation).toMatch(/^I can count records/);
     expect(refusalCopy('something_new', undefined).explanation).toBe('I couldn’t answer this question from the selected sources.');
   });
+
+  it('says the model service failed, never that the sources lack the answer (failure drills, 9 Dec 2026)', () => {
+    const fallback = refusalCopy('something_else', undefined);
+    for (const reason of ['model_provider_unreachable', 'model_provider_timeout', 'model_provider_server_error', 'model_provider_rate_limited', 'model_provider_request_failed', 'model_provider_response_invalid', 'model_pricing_not_configured']) {
+      const copy = refusalCopy(reason, undefined);
+      expect(copy.explanation, reason).not.toBe(fallback.explanation);
+      expect(copy.explanation, reason).toMatch(/model service/);
+      expect(copy.explanation, reason).not.toMatch(/model_|provider/);
+    }
+    expect(refusalCopy('model_provider_unreachable', undefined).alternative?.kind).toBe('retry');
+  });
 });
 
 describe('form-only follow-ups (decision 56, addition b)', () => {
