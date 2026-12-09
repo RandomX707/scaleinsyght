@@ -15,6 +15,7 @@ const LEFT_TO_DEFAULTS: Record<string, string> = {
   API_PORT: 'the api listens on 3000, its default and the port the healthcheck and web use',
   WORKER_HEALTH_PORT: 'the worker health endpoint stays on 3001, its default and the port its healthcheck uses',
   LANG: 'the image locale', PATH: 'the image path', NODE_ENV: 'not used to switch behaviour; SI_DEPLOYMENT marks a deployment',
+  SI_ENABLE_NOT_YET_AVAILABLE: 'decision 97: unset in v1, so Snowflake, Databricks and SSO setup stay "Not available yet" until verified',
   CI: 'set only by CI', GITHUB_ACTIONS: 'set only by CI', LIVE_MODEL_TEST: 'local opt-in for one live model test, never in a deployment',
   SPEND_LABEL: 'local spend tally only (never written when SI_DEPLOYMENT=true)', SPEND_TALLY_FILE: 'local spend tally only (never written when SI_DEPLOYMENT=true)',
   MODEL_REPLAY_DIR: 'replay recordings are read from the image default path', MODEL_REPLAY_MISSES_DIR: 'local replay debugging only', MODEL_REPLAY_MISSES_FILE: 'local replay debugging only',

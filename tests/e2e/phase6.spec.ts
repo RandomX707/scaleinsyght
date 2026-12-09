@@ -28,3 +28,19 @@ test('phase6_gateway_is_hidden_and_sso_settings_keep_the_secret_private',async({
   await expect(page.getByLabel('OIDC client secret reference')).toHaveValue('OIDC_TEST_CLIENT_SECRET');expect(await page.locator('body').innerText()).not.toContain('synthetic-oidc-client-secret');
   await page.reload();await expect(page.getByLabel('OIDC client secret reference')).toHaveValue('OIDC_TEST_CLIENT_SECRET');expect(await page.locator('body').innerText()).not.toContain('synthetic-oidc-client-secret');
 });
+
+test('not_available_yet_features_are_labelled_and_cannot_be_chosen',async({page})=>{
+  // Decision 97 (v1 readiness A5): the e2e API enables everything so the built forms stay tested; here the page is given
+  // the v1 default list, which the api's own refusal is proven against in c1_not_available_yet_features_are_refused.
+  await page.route('**/api/availability',route=>route.fulfill({json:{notYetAvailable:['snowflake','databricks','sso_setup']}}));
+  const tenant=await createTenant();await signIn(page,tenant.email);await page.getByRole('link',{name:/Connectors/}).click();
+  await page.locator('.page-heading').getByRole('button',{name:/Add connector/}).click();
+  const type=page.getByLabel('Source type');
+  for(const name of ['Snowflake','Databricks']){const option=type.locator('option',{hasText:name});await expect(option).toHaveText(`${name} (Not available yet)`);await expect(option).toBeDisabled();}
+  await expect(type.locator('option',{hasText:'PostgreSQL'})).toBeEnabled();
+  await page.goto(`/controls?connection=${tenant.sourceId}`);
+  const card=page.locator('article',{has:page.getByRole('heading',{name:/Organization single sign-on/})});
+  await expect(card.getByText('Not available yet')).toBeVisible();
+  await expect(page.getByLabel('OIDC issuer')).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'Save sign-in settings'})).toHaveCount(0);
+});
