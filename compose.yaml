@@ -1,5 +1,15 @@
+# v1 readiness A4 (9 Dec 2026): every service rotates its logs and has a memory limit, so on the one 16 GB instance no
+# container fills the disk with logs or takes memory PostgreSQL needs. Sizes and reasons: docs/deploy/ec2.md section 7.
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "50m"
+    max-file: "5"
+
 services:
   postgres:
+    logging: *default-logging
+    mem_limit: 5632m
     image: postgres:16
     environment:
       POSTGRES_DB: postgres
@@ -15,6 +25,8 @@ services:
     restart: unless-stopped
 
   db-setup:
+    logging: *default-logging
+    mem_limit: 512m
     build:
       context: .
       target: db-tools
@@ -40,6 +52,8 @@ services:
   # Decision 93 (docs/deploy/ec2.md): the nightly backup. `docker compose --profile backup run --rm -T db-backup > file`
   # writes a custom-format dump of scale_insyght, read as si_backup. It never starts with `up`.
   db-backup:
+    logging: *default-logging
+    mem_limit: 512m
     image: postgres:16
     profiles: ["backup"]
     environment:
@@ -54,6 +68,8 @@ services:
     restart: "no"
 
   db-migrate:
+    logging: *default-logging
+    mem_limit: 512m
     build:
       context: .
       target: db-tools
@@ -68,6 +84,8 @@ services:
     restart: "no"
 
   api:
+    logging: *default-logging
+    mem_limit: 1g
     build:
       context: .
       target: api
@@ -120,6 +138,8 @@ services:
         condition: service_healthy
 
   worker:
+    logging: *default-logging
+    mem_limit: 4g
     build:
       context: .
       target: worker
@@ -160,6 +180,8 @@ services:
         condition: service_healthy
 
   web:
+    logging: *default-logging
+    mem_limit: 256m
     build:
       context: .
       target: web
@@ -179,6 +201,8 @@ services:
 
   # Decision 92: HTTPS for SI_DOMAIN in front of web (deploy/Caddyfile). The only service on public ports.
   caddy:
+    logging: *default-logging
+    mem_limit: 256m
     image: caddy:2.8
     environment:
       SI_DOMAIN: ${SI_DOMAIN:?Set SI_DOMAIN in the deployment environment}
@@ -195,6 +219,8 @@ services:
         condition: service_healthy
 
   sqlparse:
+    logging: *default-logging
+    mem_limit: 512m
     build:
       context: .
       dockerfile: services/sqlparse/Dockerfile
@@ -208,6 +234,8 @@ services:
     restart: unless-stopped
 
   customer-gateway:
+    logging: *default-logging
+    mem_limit: 512m
     profiles: ["private-gateway"]
     build:
       context: .
