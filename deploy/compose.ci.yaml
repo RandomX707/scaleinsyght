@@ -18,3 +18,10 @@ services:
   worker:
     extra_hosts: ["host.docker.internal:host-gateway"]
     environment: *replay
+  # Failure drills only (scripts/failure-drills.ts): a TCP proxy in front of the CI sample source, so a drill can make
+  # the source unreachable in the middle of a profile by stopping it.
+  sample-proxy:
+    profiles: ["drills"]
+    image: node:22-alpine
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    command: ["node", "-e", "const net=require('net');net.createServer(c=>{const s=net.connect(5432,'host.docker.internal');c.pipe(s).pipe(c);c.on('error',()=>s.destroy());s.on('error',()=>c.destroy());}).listen(5432)"]

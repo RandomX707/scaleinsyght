@@ -163,6 +163,13 @@ export function refusalCopy(reason: string | undefined, objects: string[] | unde
       return { title:'Many-to-many join refused', explanation:'Both sources have multiple groups for a shared key. Joining them could multiply the reported totals.', alternative:null };
     case 'cross_source_historical_snapshot_unsupported':
       return { title:'Historical cross-source join refused', explanation:'Cross-source joins use current reads. This question asks for a past point in time.', alternative:null };
+    // The model service failed (failure drills, 9 Dec 2026): these fell to the default, which blamed the sources.
+    case 'model_provider_unreachable': case 'model_provider_timeout': case 'model_provider_server_error': case 'model_provider_request_failed': case 'model_provider_response_invalid':
+      return { title: 'The model service did not answer', explanation: 'The model service could not be reached or failed, so this question was not planned. Nothing was run on your sources.', alternative: { label: 'Try again', kind: 'retry' } };
+    case 'model_provider_rate_limited':
+      return { title: 'The model service is busy', explanation: 'The model service is limiting requests right now, so this question was not planned. Try again in a minute.', alternative: { label: 'Try again', kind: 'retry' } };
+    case 'model_pricing_not_configured':
+      return { title: 'The model service is not set up', explanation: 'The model service is not fully set up for this workspace, so this question was not planned. Ask your administrator.', alternative: null };
     case 'source_timeout': case 'source_query_executor_unavailable':
       return { title: 'The source did not respond', explanation: 'The source could not be reached or took too long. Nothing was changed.', alternative: { label: 'Try again', kind: 'retry' } };
     default:

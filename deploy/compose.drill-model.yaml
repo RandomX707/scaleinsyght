@@ -1,0 +1,11 @@
+# Failure drills only (scripts/failure-drills.ts), on top of compose.yaml and deploy/compose.ci.yaml: replay off and
+# the model at a .invalid host, which never resolves (RFC 6761), so no request can leave and nothing is spent.
+x-unreachable-model: &unreachable-model
+  MODEL_REPLAY: "off"
+  MODEL_BASE_URL: http://model.invalid/v1
+  OPENAI_API_KEY: drill-only-never-valid
+services:
+  api:
+    environment: *unreachable-model
+  worker:
+    environment: *unreachable-model
