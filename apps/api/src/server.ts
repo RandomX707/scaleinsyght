@@ -40,7 +40,7 @@ const DICTIONARY_SQL=`SELECT dataset.asset_id,dataset.qualified_name,
        WHERE dataset.tenant_id=$1 AND dataset.source_id=$2 AND dataset.asset_type='dataset' AND dataset.active=true
        GROUP BY dataset.asset_id,dataset.qualified_name ORDER BY dataset.qualified_name`;
 
-export interface ServerOptions { pool: Pool; sessionSecret: string; /** Decision 97: features not yet available in v1 that this deployment enables (comma-separated; default SI_ENABLE_NOT_YET_AVAILABLE). */ notYetAvailableEnabled?: string; /** Decision 96: sign-in limits per account and per client address (a clock for tests). */ loginLimits?: LoginLimitOptions; /** Addresses of proxies whose X-Forwarded-For is trusted, in Fastify's trustProxy string form (compose: 'uniquelocal', the web container on the private network; Caddy sets the header to the client's address). Unset ignores the header. */ trustedProxies?: string; /** A deployment behind TLS marks the password-login session cookie Secure (SESSION_COOKIE_SECURE=true). */ secureCookies?: boolean; testAccounts?: Array<{ tenantId: string; email: string }>; testAnalyticPlanner?: (question:string,sourceCount:number)=>Promise<Array<{sourceIndex:number;intent:QueryIntent}>|null>; artifactStore?: EncryptedArtifactStore; oidcFetch?: typeof fetch; testSources?: TestSource[]; testConnectorFor?: (sourceId: string) => ReadOnlyConnector | null; hubAdapters?: { semantics: SemanticsAdapter; dataStudio: DataStudioAdapter }; }
+export interface ServerOptions { pool: Pool; sessionSecret: string; /** Called for each route as it is registered (the tenant isolation sweep lists every route this way). */ onRoute?: (route: { method: string; url: string }) => void; /** Decision 97: features not yet available in v1 that this deployment enables (comma-separated; default SI_ENABLE_NOT_YET_AVAILABLE). */ notYetAvailableEnabled?: string; /** Decision 96: sign-in limits per account and per client address (a clock for tests). */ loginLimits?: LoginLimitOptions; /** Addresses of proxies whose X-Forwarded-For is trusted, in Fastify's trustProxy string form (compose: 'uniquelocal', the web container on the private network; Caddy sets the header to the client's address). Unset ignores the header. */ trustedProxies?: string; /** A deployment behind TLS marks the password-login session cookie Secure (SESSION_COOKIE_SECURE=true). */ secureCookies?: boolean; testAccounts?: Array<{ tenantId: string; email: string }>; testAnalyticPlanner?: (question:string,sourceCount:number)=>Promise<Array<{sourceIndex:number;intent:QueryIntent}>|null>; artifactStore?: EncryptedArtifactStore; oidcFetch?: typeof fetch; testSources?: TestSource[]; testConnectorFor?: (sourceId: string) => ReadOnlyConnector | null; hubAdapters?: { semantics: SemanticsAdapter; dataStudio: DataStudioAdapter }; }
 const sessionLifetimeMs = 8 * 60 * 60 * 1000;
 export function hashPassword(password: string, salt = randomBytes(16).toString('hex')): string {
   return `${salt}:${scryptSync(password,salt,64).toString('hex')}`;
@@ -97,6 +97,29 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
   const app=Fastify({logger:false,bodyLimit:25*1024*1024,...(options.trustedProxies?{trustProxy:options.trustedProxies}:{})});
   const loginLimiter=new LoginLimiter(options.loginLimits);
   const unavailable=new Set<string>(notYetAvailable(options.notYetAvailableEnabled??process.env.SI_ENABLE_NOT_YET_AVAILABLE));
+  // v1 readiness B6 (9 Dec 2026): a tenant-owned id in a route's path must name a row in the caller's tenant, or the
+  // route answers 404 before its handler runs. Row-level security already hides other tenants' rows, but without this
+  // check a route reading by such an id answered 200 with empty data, or 409, instead of saying it does not exist.
+  const ownedInPath:Record<string,{table:string;column:string;error:string}>={
+    connectionId:{table:'registry.connections',column:'connection_id',error:'connection_not_found'},
+    assetId:{table:'graph.assets',column:'asset_id',error:'asset_not_found'},
+    findingId:{table:'profiler.findings',column:'finding_id',error:'finding_not_found'},
+    changeId:{table:'registry.control_changes',column:'change_id',error:'control_change_not_found'},
+    assertionId:{table:'graph.assertions',column:'assertion_id',error:'assertion_not_found'},
+  };
+  app.addHook('preHandler',async(request,reply)=>{
+    const params=(request.params??{}) as Record<string,string|undefined>;
+    const owned=Object.entries(ownedInPath).filter(([name])=>typeof params[name]==='string');
+    if(!owned.length)return;
+    const current=await authenticatedSession(request);if(!current)return; // the handler answers 401
+    for(const [name,{table,column,error}] of owned){
+      const value=params[name]!;
+      if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value))return reply.code(404).send({error});
+      const found=await withTenant(options.pool,current.tenantId,client=>client.query(`SELECT 1 FROM ${table} WHERE tenant_id=$1 AND ${column}=$2 LIMIT 1`,[current.tenantId,value]));
+      if(!found.rowCount)return reply.code(404).send({error});
+    }
+  });
+  if(options.onRoute){const report=options.onRoute;app.addHook('onRoute',route=>{for(const method of [route.method].flat())if(method!=='HEAD')report({method,url:route.url});});}
   const oidcFetch=options.oidcFetch??fetch;
   const postgresConnectors=new Map<string,{connector:ReadOnlyConnector;timeout:number;connectTimeout:number}>();
   /** Stores a database connection's draft. A retry after a failed test passes the draft it already made
@@ -1288,7 +1311,10 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
   });
   app.get('/api/evaluation',async(request,reply)=>{
     const current=await authenticatedSession(request);if(!current)return reply.code(401).send({error:'unauthorized'});
-    return reply.send(await withTenant(options.pool,current.tenantId,async(client)=>{const result=await client.query<{question_hash:string}>('SELECT question_hash FROM memory.evaluation_cases WHERE tenant_id=$1 ORDER BY created_at',[current.tenantId]);return{count:result.rowCount??0,questionIds:result.rows.map(row=>row.question_hash)};}));
+    return reply.send(await withTenant(options.pool,current.tenantId,async(client)=>{
+      // Evaluation cases belong to one person; their policy compares app.principal_id (see the c4 evaluation test).
+      await client.query("SELECT set_config('app.principal_id',$1,true)",[current.userId]);
+      const result=await client.query<{question_hash:string}>("SELECT encode(question_hash,'hex') AS question_hash FROM memory.evaluation_cases WHERE tenant_id=$1 ORDER BY created_at",[current.tenantId]);return{count:result.rowCount??0,questionIds:result.rows.map(row=>row.question_hash)};}));
   });
   registerCollectionRoutes(app, options.pool, authenticatedSession);
   app.get('/api/connections',async(request,reply)=>{
@@ -1874,6 +1900,8 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
   });
   app.delete<{Params:{connectionId:string}}>('/api/connections/:connectionId',async(request,reply)=>{
     const current=await authenticatedSession(request);if(!current)return reply.code(401).send({error:'unauthorized'});
+    // Remove is on the Manage panel, which is tenant admin only (decision 89); any member could remove a connection.
+    if(!await tenantAdmin(current.tenantId,current.userId))return reply.code(403).send({error:'tenant_admin_required'});
     if(!/^[0-9a-f-]{36}$/i.test(request.params.connectionId))return reply.code(404).send({error:'connection_not_found'});
     try{await retireConnection(options.pool,options.artifactStore,{tenantId:current.tenantId,connectionId:request.params.connectionId,principalId:current.userId});}
     catch(error){if(error instanceof Error&&error.message==='active_connection_not_found')return reply.code(404).send({error:'connection_not_found'});throw error;}
@@ -1907,8 +1935,10 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
   });
   app.post<{Params:{notificationId:string}}>('/api/notifications/:notificationId/read',async(request,reply)=>{
     const current=await authenticatedSession(request);if(!current)return reply.code(401).send({error:'unauthorized'});
+    if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(request.params.notificationId))return reply.code(404).send({error:'notification_not_found'});
     const updated=await markNotificationRead(options.pool,current.tenantId,current.userId,request.params.notificationId);
-    return reply.send({updated});
+    // Not this person's notification (or none by that id): say so, as every other route with an id does.
+    return updated?reply.send({updated}):reply.code(404).send({error:'notification_not_found'});
   });
   registerControlsRoutes(app,options.pool,authenticatedSession);
   return app;
