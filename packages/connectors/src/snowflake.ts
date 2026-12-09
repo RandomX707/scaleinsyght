@@ -444,15 +444,17 @@ export class SnowflakeConnector implements ReadOnlyConnector {
     // with a plain row limit.
     const sampled = (wanted: number) => { const percent = table.type === 'table' ? samplePercent(rowCount, wanted) : null; return percent === null ? '' : ` TABLESAMPLE SYSTEM (${percent})`; };
     // Bounded text samples feed the sensitivity detector only and are discarded here (decision 41, contract 7).
+    // K48: the first 400 characters, taken with LEFT. A cast to VARCHAR(400) fails in Snowflake (100078) when a value
+    // is longer, instead of truncating, which left every table with one long text value unprofiled.
     const samples = new Map<string, string[]>();
     const textColumns = rowCount === null ? [] : columns.filter((column) => !columnScope(scope, qualifiedName, column.name) && TEXT_TYPES.has(column.dataType));
     try {
       if (textColumns.length) {
-        const rows = await this.run({ sql: `SELECT ${textColumns.map((column, index) => `CAST(${quote(column.name)} AS VARCHAR(400)) AS "t${index}"`).join(', ')} FROM ${from}${sampled(this.limits.sensitivitySampleRows)} LIMIT ${this.limits.sensitivitySampleRows}`, allow, data: true });
+        const rows = await this.run({ sql: `SELECT ${textColumns.map((column, index) => `LEFT(CAST(${quote(column.name)} AS VARCHAR), 400) AS "t${index}"`).join(', ')} FROM ${from}${sampled(this.limits.sensitivitySampleRows)} LIMIT ${this.limits.sensitivitySampleRows}`, allow, data: true });
         textColumns.forEach((column, index) => samples.set(column.name, rows.map((row) => row[`t${index}`]).filter((value): value is string => typeof value === 'string').slice(0, SENSITIVITY_VALUES)));
         const sparse = textColumns.filter((column) => samples.get(column.name)!.length < SENSITIVITY_MIN_VALUES && (rowCount ?? 0) > samples.get(column.name)!.length);
         if (sparse.length) {
-          const more = await this.run({ sql: `SELECT ${sparse.map((column, index) => `CAST(${quote(column.name)} AS VARCHAR(400)) AS "s${index}"`).join(', ')} FROM ${from}${sampled(this.limits.statisticsSampleRows)} WHERE ${sparse.map((column) => `${quote(column.name)} IS NOT NULL`).join(' OR ')} LIMIT ${this.limits.sensitivitySampleRows}`, allow, data: true });
+          const more = await this.run({ sql: `SELECT ${sparse.map((column, index) => `LEFT(CAST(${quote(column.name)} AS VARCHAR), 400) AS "s${index}"`).join(', ')} FROM ${from}${sampled(this.limits.statisticsSampleRows)} WHERE ${sparse.map((column) => `${quote(column.name)} IS NOT NULL`).join(' OR ')} LIMIT ${this.limits.sensitivitySampleRows}`, allow, data: true });
           sparse.forEach((column, index) => samples.set(column.name, [...samples.get(column.name)!, ...more.map((row) => row[`s${index}`]).filter((value): value is string => typeof value === 'string')].slice(0, SENSITIVITY_VALUES)));
         }
       }
