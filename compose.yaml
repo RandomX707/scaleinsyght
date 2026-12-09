@@ -61,6 +61,8 @@ services:
       PGUSER: si_backup
       PGDATABASE: scale_insyght
       PGPASSWORD: ${SI_BACKUP_PASSWORD:-}
+    # pg_dump writes to stdout and needs nothing local, so it runs as the image's unprivileged postgres user.
+    user: postgres
     command: ["pg_dump","--format=custom"]
     depends_on:
       postgres:
@@ -227,7 +229,7 @@ services:
     expose:
       - "8011"
     healthcheck:
-      test: ["CMD","python","-c","import urllib.request; urllib.request.urlopen('http://127.0.0.1:8011/openapi.json', timeout=2)"]
+      test: ["CMD","python","-c","import urllib.request; urllib.request.urlopen('http://127.0.0.1:8011/health', timeout=2)"]
       interval: 5s
       timeout: 3s
       retries: 20

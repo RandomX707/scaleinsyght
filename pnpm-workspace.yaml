@@ -3,3 +3,11 @@ packages:
   - packages/*
 allowBuilds:
   esbuild: true
+# v1 readiness B10 (9 Dec 2026): patched versions for high and critical advisories from pnpm audit. The reasons, and
+# the advisories left unpatched, are in docs/security/v1-audit.md.
+overrides:
+  image-size@<2.0.3: ^2.0.3
+  basic-ftp@<6.2.1: ^6.2.6
+  cross-spawn@<7.1.1: ^7.1.2
+  unzipper@<0.12.4: ^0.12.5
+  tinypool@<2.1.2: ^2.1.2

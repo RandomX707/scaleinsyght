@@ -1,3 +1,4 @@
+import { STATUS_CODES } from 'node:http';
 import { LoginLimiter, type LoginLimitOptions } from './login-limit.js';
 import { notYetAvailable } from './availability.js';
 import { registerCollectionRoutes } from './collections.js';
@@ -120,6 +121,15 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
     }
   });
   if(options.onRoute){const report=options.onRoute;app.addHook('onRoute',route=>{for(const method of [route.method].flat())if(method!=='HEAD')report({method,url:route.url});});}
+  // v1 readiness B10 (9 Dec 2026): an unexpected failure answers 500 with a plain message and nothing internal. Fastify's
+  // default sent the error's own message, which for a database failure is the driver's text; that now goes only to the
+  // server log, as one line. Client errors (4xx, such as schema validation) keep Fastify's usual answer.
+  app.setErrorHandler((error:{statusCode?:number;code?:string;message?:string},request,reply)=>{
+    const status=typeof error.statusCode==='number'&&error.statusCode>=400&&error.statusCode<500?error.statusCode:500;
+    if(status<500)return reply.code(status).send({statusCode:status,...(error.code?{code:error.code}:{}),error:STATUS_CODES[status]??'Bad Request',message:error.message??''});
+    process.stderr.write(`${JSON.stringify({level:'error',at:new Date().toISOString(),method:request.method,route:request.routeOptions?.url??null,code:error.code??null,message:error.message??String(error)})}\n`);
+    return reply.code(500).send({error:'internal_error',message:'Something went wrong on our side. Try again; if it keeps happening, tell your administrator.'});
+  });
   const oidcFetch=options.oidcFetch??fetch;
   const postgresConnectors=new Map<string,{connector:ReadOnlyConnector;timeout:number;connectTimeout:number}>();
   /** Stores a database connection's draft. A retry after a failed test passes the draft it already made
