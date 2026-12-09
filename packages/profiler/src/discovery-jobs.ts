@@ -57,7 +57,12 @@ export async function claimDiscovery(pool: Pool, leaseMs = DISCOVERY_LEASE_MS, o
       const row = due.rows[0];
       if (!row) { await client.query('COMMIT'); return null; }
       if (row.claim_token >= DISCOVERY_MAX_CLAIMS) {
+        // K46: the job's tenant is set first. An UPDATE also checks the new row against the policies that let it be
+        // read; a FAILED job is outside the worker claim policy (QUEUED or RUNNING only), so without its tenant the
+        // update was refused, every claim threw on this same oldest job, and no worker could claim any job in any tenant.
+        await client.query("SELECT set_config('app.tenant_id',$1,true)", [row.tenant_id]);
         await client.query(`UPDATE profiler.jobs SET state='FAILED',failure_code='discovery_abandoned',lease_expires_at=NULL,updated_at=clock_timestamp() WHERE tenant_id=$1 AND job_id=$2`, [row.tenant_id, row.job_id]);
+        await client.query("SELECT set_config('app.tenant_id','',true)");
         continue;
       }
       const claimed = await client.query<{ claim_token: number }>(
