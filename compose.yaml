@@ -229,7 +229,7 @@ services:
     expose:
       - "8011"
     healthcheck:
-      test: ["CMD","python","-c","import urllib.request; urllib.request.urlopen('http://127.0.0.1:8011/openapi.json', timeout=2)"]
+      test: ["CMD","python","-c","import urllib.request; urllib.request.urlopen('http://127.0.0.1:8011/health', timeout=2)"]
       interval: 5s
       timeout: 3s
       retries: 20
