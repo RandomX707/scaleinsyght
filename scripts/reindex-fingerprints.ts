@@ -25,6 +25,16 @@ async function asTenant<T>(client: PoolClient, tenantId: string, read: () => Pro
   await client.query('SET LOCAL enable_seqscan=off'); await client.query('SET LOCAL enable_bitmapscan=off');
   try { return await read(); } finally { await client.query('COMMIT'); }
 }
+/** Every tenant, read the way row-level security allows the migration role: core.tenants forces RLS on its owner, so
+ * the list is read under the maintenance policy (decision 95), in a read-only transaction. */
+export async function listTenants(pool: Pool): Promise<string[]> {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN READ ONLY'); await client.query("SELECT set_config('app.maintenance','list_tenants',true)");
+    try { return (await client.query<{ tenant_id: string }>('SELECT tenant_id FROM core.tenants ORDER BY tenant_id')).rows.map((row) => row.tenant_id); }
+    finally { await client.query('COMMIT'); }
+  } finally { client.release(); }
+}
 const digest = (rows: unknown[]) => createHash('sha256').update(JSON.stringify(rows)).digest('hex');
 
 /** Per tenant: every fingerprint row in primary-key order and, through the lookup index, per fingerprint; and the
@@ -54,8 +64,10 @@ export async function reindexFingerprints(pool: Pool, options: { tenants?: strin
     const role = (await client.query<{ role: string }>('SELECT current_user AS role')).rows[0]!.role;
     const owner = (await client.query<{ owner: string }>("SELECT tableowner AS owner FROM pg_tables WHERE schemaname='graph' AND tablename='id_fingerprints'")).rows[0]?.owner;
     if (role !== owner) throw new Error(`Run as the migration role (DATABASE_URL_MIGRATE): connected as ${role}, the table is owned by ${owner ?? 'nobody'}`);
-    // profiler.jobs forces row-level security on its owner too, so each tenant is checked under its own setting.
-    const tenants = options.tenants ?? (await client.query<{ tenant_id: string }>('SELECT tenant_id FROM core.tenants ORDER BY tenant_id')).rows.map((row) => row.tenant_id);
+    // profiler.jobs forces row-level security on its owner too, so each tenant is checked under its own setting. With no
+    // tenant in view, "no profile running" and "data identical" would hold over nothing, so it refuses (9 Dec 2026).
+    const tenants = options.tenants ?? await listTenants(pool);
+    if (!tenants.length) throw new Error('No tenants visible to the migration role; refusing, since the idle and identity checks would check nothing');
     let busy = 0;
     for (const tenantId of tenants)
       busy += await asTenant(client, tenantId, async () => (await client.query<{ n: number }>("SELECT count(*)::int AS n FROM profiler.jobs WHERE tenant_id=$1 AND state IN ('QUEUED','RUNNING')", [tenantId])).rows[0]!.n);
