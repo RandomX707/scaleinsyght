@@ -109,6 +109,8 @@ export async function replaceFieldFingerprints(client: PoolClient, tenantId: str
   return 'replaced';
 }
 
+const withoutEmpty = (values: string[] | null): string[] | null => values && values.filter((value) => value.length > 0);
+
 export async function runIdAgent(pool: Pool, input: { tenantId: string; connectionId: string; connector: ReadOnlyConnector; masterKey?: Uint8Array; scope?:ConnectorScope;
   /** K13: called after each step (a field fingerprinted, then a field matched), so a long run shows progress. */
   onTimeout?: (field: string) => Promise<void>;
@@ -169,9 +171,11 @@ export async function runIdAgent(pool: Pool, input: { tenantId: string; connecti
     // the rule's sample. Only a column too large to read whole (over ID_FINGERPRINT_LIMIT) is sampled in SQL.
     let values: string[] | null; let sampled = false;
     try {
-      values = await timed('read', () => input.connector.distinctValues!(candidate.table, candidate.column, ID_FINGERPRINT_LIMIT));
+      // K47: an empty value is not an identifier, as NULL is not. It is never fingerprinted (fingerprintIdentifier
+      // refuses it) or counted; before this, one '' in a column kept whole stopped the whole profile.
+      values = withoutEmpty(await timed('read', () => input.connector.distinctValues!(candidate.table, candidate.column, ID_FINGERPRINT_LIMIT)));
       if (values && values.length > ID_SAMPLE_MINIMUM_DISTINCT) { values = values.filter(inIdSample); sampled = true; }
-      else if (!values) { values = await timed('read', () => input.connector.distinctValues!(candidate.table, candidate.column, ID_FINGERPRINT_LIMIT, { sample: true })); sampled = Boolean(values); }
+      else if (!values) { values = withoutEmpty(await timed('read', () => input.connector.distinctValues!(candidate.table, candidate.column, ID_FINGERPRINT_LIMIT, { sample: true }))); sampled = Boolean(values); }
     }
     catch (error) {
       const reason = sourceErrorCode(error);
