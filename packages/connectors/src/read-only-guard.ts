@@ -13,7 +13,7 @@
 //      keyword, function, operator and string literal is kept, so a statement that differs in anything but the names and
 //      numbers it reads is refused.
 // Anything else is refused with `<connector>_query_denied` and never sent.
-import { guardSql } from '@scaleinsyght/sql-guard';
+import { guardSql, mapOutsideQuoted, parseableQuoted } from '@scaleinsyght/sql-guard';
 import { PINNED_SHAPES } from './pinned-statements.js';
 
 export type GuardedConnector = 'postgres' | 'sql_server' | 'excel';
@@ -43,10 +43,12 @@ const WITHIN_GROUP_ORDER = /\s+WITHIN GROUP \(ORDER BY [A-Za-z_][A-Za-z0-9_.]*(?
 const PG_COLLATE = /\s+COLLATE "[A-Za-z0-9_.-]{1,64}"/g;
 
 /** The copy the guard parses; never sent. */
+// Decision 100 (10 Dec 2026, K45): the mappings change only the SQL between quoted names and values, so a column named
+// [at@x], "col $1" or "cast::int" keeps its name in the copy. Where quoting is ambiguous the whole text is mapped, as before.
 export function parseCopy(sql: string, connector: GuardedConnector): string {
-  if (connector === 'sql_server') return sql.replace(/@[A-Za-z_][A-Za-z0-9_]*/g, '1').replace(/\bCOUNT_BIG\s*\(/gi, 'COUNT(')
-    .replace(TSQL_TOP, '').replace(TABLESAMPLE_PERCENT, '').replace(MAX_LENGTH, '$1(4000)').replace(VARBINARY, 'AS nvarchar($1)').replace(WITHIN_GROUP_ORDER, '');
-  return sql.replace(/\$\d+/g, '1').replace(/::\s*[A-Za-z_][A-Za-z0-9_]*(\s*\[\])?/g, '').replace(PG_COLLATE, '');
+  if (connector === 'sql_server') return mapOutsideQuoted(sql, 'sql_server', (code) => code.replace(/@[A-Za-z_][A-Za-z0-9_]*/g, '1').replace(/\bCOUNT_BIG\s*\(/gi, 'COUNT(')
+    .replace(TSQL_TOP, '').replace(TABLESAMPLE_PERCENT, '').replace(MAX_LENGTH, '$1(4000)').replace(VARBINARY, 'AS nvarchar($1)').replace(WITHIN_GROUP_ORDER, ''));
+  return mapOutsideQuoted(sql, 'postgres', (code) => code.replace(/\$\d+/g, '1').replace(/::\s*[A-Za-z_][A-Za-z0-9_]*(\s*\[\])?/g, '')).replace(PG_COLLATE, '');
 }
 
 /** A statement's shape: quoted identifiers, numbers and bind markers become placeholders; nothing else changes. */
@@ -78,7 +80,7 @@ export function assertReadOnlyStatement(sql: string, connector: GuardedConnector
   const text = sql.trim();
   if (SESSION_STATEMENTS[connector].includes(text)) return;
   const statement = connector === 'postgres' && text.startsWith(CURSOR_PREFIX) ? text.slice(CURSOR_PREFIX.length) : text;
-  const checked = guardSql(parseCopy(statement, connector), [], DIALECT[connector], NO_LIMIT);
+  const checked = guardSql(parseableQuoted(parseCopy(statement, connector), DIALECT[connector]), [], DIALECT[connector], NO_LIMIT);
   if (checked.safe) return;
   if (PINNED_SHAPES[connector].includes(statementShape(statement))) return;
   const error = new Error(`${connector === 'sql_server' ? 'sqlserver' : connector}_query_denied`);

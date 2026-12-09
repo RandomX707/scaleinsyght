@@ -41,7 +41,7 @@
  */
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { guardSql } from '@scaleinsyght/sql-guard';
+import { guardSql, mapOutsideQuoted, maskQuoted, parseableName, parseableQuoted } from '@scaleinsyght/sql-guard';
 import { classifyColumn } from '@scaleinsyght/classification';
 import { columnScope, objectScope } from './scope.js';
 import { CATALOG_ROW_LIMIT, sourceTimeouts, withSourceDeadline, type SourceTimeoutOptions } from './limits.js';
@@ -319,13 +319,15 @@ export class DatabricksConnector implements ReadOnlyConnector {
    *  parsing only; the original text runs. */
   private check(statement: Statement): void {
     const binds = statement.binds ?? [];
-    if ((statement.sql.match(/\?/g) ?? []).length !== binds.length) throw typedError('databricks_query_denied', 'Bind markers and values do not match.');
-    if (/--|\/\*|\*\/|;/.test(statement.sql)) throw typedError('databricks_query_denied', 'SQL comments and multiple statements are not permitted in Databricks statements.');
+    // Decision 100: markers, comments and separators are looked for around quoted names and values only.
+    const code = maskQuoted(statement.sql, 'databricks');
+    if ((code.match(/\?/g) ?? []).length !== binds.length) throw typedError('databricks_query_denied', 'Bind markers and values do not match.');
+    if (/--|\/\*|\*\/|;/.test(code)) throw typedError('databricks_query_denied', 'SQL comments and multiple statements are not permitted in Databricks statements.');
     if (DENIED_ALWAYS.test(statement.sql) || (statement.data && DENIED_IN_DATA.test(statement.sql))) throw typedError('databricks_query_denied', 'Databricks metadata and system tables are not approved for data statements.');
     const limit = this.maxCatalogRows + 1;
-    const parsed = statement.sql.replace(TABLESAMPLE, '').replace(/\?/g, "'bind'");
+    const parsed = mapOutsideQuoted(statement.sql.replace(TABLESAMPLE, ''), 'databricks', (part) => part.replace(/\?/g, "'bind'"));
     if (/TABLESAMPLE/i.test(parsed)) throw typedError('databricks_query_denied', 'Only the connector\'s own sample clause is permitted.');
-    const checked = guardSql(parsed, statement.allow, 'databricks', { requireAllowlist: statement.allow.length > 0, defaultLimit: limit, maxLimit: limit });
+    const checked = guardSql(parseableQuoted(parsed, 'databricks'), statement.allow.map((name) => parseableName(name, 'databricks')), 'databricks', { requireAllowlist: statement.allow.length > 0, defaultLimit: limit, maxLimit: limit });
     if (!checked.safe) throw typedError('databricks_query_denied', checked.error);
   }
 
