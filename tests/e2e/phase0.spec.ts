@@ -2,7 +2,22 @@ import { mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { expect,test } from '@playwright/test';
+import { config } from 'dotenv';
+import { Pool } from 'pg';
+import { withTenant } from '@scaleinsyght/db';
 import { signInToTestWorkspace, workspaceForTestEmail } from '../support/e2e-auth.js';
+
+// The login layout is measured with single sign-on offered (v1 readiness A3: only for a workspace with an enabled
+// identity provider), so the "or" divider and the SSO button are on the page and their spacing is checked.
+config({path:'.env'});
+const layoutWorkspace='login-layout-sso';
+async function workspaceWithSso(){
+ const value=process.env.DATABASE_URL_MIGRATE;if(!value)throw new Error('DATABASE_URL_MIGRATE is required for E2E setup');const url=new URL(value);url.pathname=`/${process.env.SI_TEST_DATABASE??'si_test'}`;
+ const setup=new Pool({connectionString:url.toString()});
+ try{await withTenant(setup,layoutWorkspace,async db=>{await db.query('INSERT INTO core.tenants(tenant_id,name) VALUES($1,$1) ON CONFLICT(tenant_id) DO NOTHING',[layoutWorkspace]);
+  await db.query("INSERT INTO core.oidc_providers(tenant_id,issuer,client_id,client_secret_ref,enabled) VALUES($1,'https://issuer.synthetic.invalid/','layout-client','OIDC_TEST_CLIENT_SECRET',true) ON CONFLICT(tenant_id) DO UPDATE SET enabled=true",[layoutWorkspace]);});}
+ finally{await setup.end();}
+}
 
 async function signIn(page:import('@playwright/test').Page,email:string){
  await signInToTestWorkspace(page,email);
@@ -61,11 +76,13 @@ test('login_layout_fills_the_screen_and_keeps_each_column_clear_at_1280_1440_192
  // about 90% of the window (at most 1760px) and centred both ways, the card is 360 to 440px, headline and orbit grow
  // with the window, the five steps stay on one row, the legend uses the evidence colours and the hub's text is at least
  // 11px as drawn. The illustration's cards and chips stay inside its column and off the orbit.
+ await workspaceWithSso();
  const sizes:Record<number,{fit:number;wordmark:number}>={};
  for(const [width,height] of [[1280,800],[1440,900],[1920,1080],[2560,1440]] as const){
   const context=await browser.newContext({viewport:{width,height},reducedMotion:'reduce'});const page=await context.newPage();
   try{
-   await page.goto('/login');await expect(page.getByRole('heading',{name:'Sign in'})).toBeVisible();
+   await page.goto(`/login?tenant=${layoutWorkspace}`);await expect(page.getByRole('heading',{name:'Sign in'})).toBeVisible();
+   await expect(page.getByRole('button',{name:'Continue with single sign-on'})).toBeVisible();
    const box=async(selector:string)=>(await page.locator(selector).first().boundingBox())!;
    const [intro,orbit,side,form,fit,powered]=[await box('.login-intro'),await box('.login-orbit'),await box('.login-side'),await box('.login-side form'),await box('.orbit-fit'),await box('.login-side .ui-powered-by, .login-side .powered-by')];
    // Width: about 90% of the window, at most 1760px, centred; columns in order with a gap; the card 360 to 440px.
