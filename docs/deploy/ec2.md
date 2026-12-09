@@ -112,6 +112,28 @@ What `up` does:
   then starts the services.
 - **Restarts.** Every long-running service restarts unless stopped, including after a reboot.
 
+**Memory and log limits.** Each service has a memory limit in `compose.yaml`, and its logs rotate at 50 MB × 5 files
+(json-file), so logs use at most 250 MB per service.
+- The services that always run add up to 11.5 GB. With the largest one-shot job beside them (setup, migration or the
+  nightly backup), that's 12 GB, leaving at least 4 GB of the 16 GB for the system and the page cache.
+- The worker is capped below PostgreSQL, so a large profile can't take the database's memory.
+- A container that reaches its limit is stopped by the kernel and restarted by compose (`restart: unless-stopped`).
+  A run it was working on resumes or fails with a reason (durable runs, contract 5).
+- `docker stats --no-stream` shows each container's use against its limit.
+
+| Service | Memory limit | Why this size |
+|---|---|---|
+| `postgres` | 5632m | 5.5 GB. The database: the shared cache plus each connection's working memory, with the most headroom |
+| `worker` | 4g | Profiling, ID fingerprinting and in-memory DuckDB joins, which are the largest working sets after the database |
+| `api` | 1g | Requests, server-sent events and Dictionary exports |
+| `sqlparse` | 512m | SQLGlot parsing of view and procedure SQL |
+| `web` | 256m | Static files and the proxy to the api |
+| `caddy` | 256m | HTTPS and the proxy to web |
+| `db-setup` | 512m | One-shot: roles and database at start |
+| `db-migrate` | 512m | One-shot: migrations at start |
+| `db-backup` | 512m | One-shot: the nightly `pg_dump`, which streams to a file |
+| `customer-gateway` | 512m | Not used in v1 (the `private-gateway` profile) |
+
 ## 8. Create the first tenant and admin
 
 ```bash
