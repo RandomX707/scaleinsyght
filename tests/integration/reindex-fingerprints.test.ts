@@ -7,7 +7,7 @@ import { activateConnection } from '@scaleinsyght/registry';
 import { matchTenantIdentifiers, replaceFieldFingerprints } from '@scaleinsyght/profiler';
 import { listIdEntities } from '@scaleinsyght/graph';
 import { inIdSample } from '@scaleinsyght/connectors';
-import { LOOKUP_SQL, reindexFingerprints } from '../../scripts/reindex-fingerprints.js';
+import { LOOKUP_SQL, listTenants, reindexFingerprints } from '../../scripts/reindex-fingerprints.js';
 
 // Decision 86 (3): the two fingerprint indexes are rebuilt once with REINDEX CONCURRENTLY by the migration role. The
 // ID data read through both indexes, ID matching and the ID trace are the same before and after; it refuses to start
@@ -64,4 +64,24 @@ describe('decision 86 (3) fingerprint index rebuild', () => {
     expect(await listIdEntities(app, tenantId)).toEqual(entities);
     expect(await matchTenantIdentifiers(app, tenantId)).toEqual(matched);
   }, 240_000);
+
+  // 9 Dec 2026, found on 4284: run with no tenant list, the script read core.tenants as the migration role, which row-level
+  // security hides, and checked "no profile running" and "data identical" over zero tenants.
+  it('d86_reindex_default_path_lists_every_tenant_and_refuses_while_any_profile_runs', async () => {
+    const tenantId = `rx-default-${randomUUID()}`;
+    const userId = await withTenant(migrate, tenantId, async (db) => { await db.query('INSERT INTO core.tenants(tenant_id,name) VALUES($1,$1)', [tenantId]);
+      return (await db.query<{ user_id: string }>("INSERT INTO core.users(tenant_id,email,password_hash) VALUES($1,$2,'synthetic') RETURNING user_id", [tenantId, `${tenantId}@synthetic.example`])).rows[0]!.user_id; });
+    const source = (await activateConnection(app, { tenantId, principalId: userId, connectorType: 'postgres' })).connectionId;
+    const job = await withTenant(migrate, tenantId, async (db) => (await db.query<{ job_id: string }>("INSERT INTO profiler.jobs(tenant_id,connection_id,job_type,state) VALUES($1,$2,'profile','RUNNING') RETURNING job_id", [tenantId, source])).rows[0]!.job_id);
+    try {
+      expect(await listTenants(migrate)).toContain(tenantId);
+      await expect(reindexFingerprints(migrate)).rejects.toThrow(/profile\(s\) queued or running/);
+    } finally {
+      await withTenant(migrate, tenantId, (db) => db.query("UPDATE profiler.jobs SET state='COMPLETED' WHERE tenant_id=$1 AND job_id=$2", [tenantId, job]));
+    }
+  });
+
+  it('d86_reindex_refuses_when_it_sees_no_tenants', async () => {
+    await expect(reindexFingerprints(migrate, { tenants: [] })).rejects.toThrow(/No tenants visible/);
+  });
 });
