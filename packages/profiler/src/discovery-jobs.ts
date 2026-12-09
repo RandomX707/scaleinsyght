@@ -1,5 +1,6 @@
 import type { Pool, PoolClient } from 'pg';
 import { withTenant } from '@scaleinsyght/db';
+import { closeProfileAlert, recordProfileProblem } from './profile-alerts.js';
 
 /**
  * Background discovery (decision 57). Activating a connection queues one discovery job; a worker claims it under a
@@ -62,7 +63,9 @@ export async function claimDiscovery(pool: Pool, leaseMs = DISCOVERY_LEASE_MS, o
         // update was refused, every claim threw on this same oldest job, and no worker could claim any job in any tenant.
         await client.query("SELECT set_config('app.tenant_id',$1,true)", [row.tenant_id]);
         await client.query(`UPDATE profiler.jobs SET state='FAILED',failure_code='discovery_abandoned',lease_expires_at=NULL,updated_at=clock_timestamp() WHERE tenant_id=$1 AND job_id=$2`, [row.tenant_id, row.job_id]);
-        await client.query("SELECT set_config('app.tenant_id','',true)");
+        // Decision 102: in the same transaction, under the job's tenant; the claim then goes on across tenants.
+        await recordProfileProblem(client, { tenantId: row.tenant_id, connectionId: row.connection_id, jobId: row.job_id, reason: 'discovery_abandoned', state: 'FAILED' });
+        await client.query("SELECT set_config('app.tenant_id','',true), set_config('app.principal_id','',true)");
         continue;
       }
       const claimed = await client.query<{ claim_token: number }>(
@@ -93,11 +96,17 @@ export async function holdDiscovery(client: PoolClient, job: DiscoveryJob): Prom
 }
 
 export async function finishDiscovery(pool: Pool, job: DiscoveryJob, outcome: { state: 'COMPLETED' } | { state: 'FAILED' | 'PARTIAL' | 'CANCELLED'; failureCode: string }): Promise<boolean> {
-  const updated = await withTenant(pool, job.tenantId, (client) => client.query(
-    `UPDATE profiler.jobs SET state=$4,phase=CASE WHEN $4='COMPLETED' THEN 'done' ELSE phase END,failure_code=$5,lease_expires_at=NULL,state_version=state_version+1,updated_at=clock_timestamp()
-     WHERE tenant_id=$1 AND job_id=$2 AND claim_token=$3 AND state='RUNNING'`,
-    [job.tenantId, job.jobId, job.token, outcome.state, outcome.state === 'COMPLETED' ? null : outcome.failureCode]));
-  return Boolean(updated.rowCount);
+  return withTenant(pool, job.tenantId, async (client) => {
+    const updated = await client.query(
+      `UPDATE profiler.jobs SET state=$4,phase=CASE WHEN $4='COMPLETED' THEN 'done' ELSE phase END,failure_code=$5,lease_expires_at=NULL,state_version=state_version+1,updated_at=clock_timestamp()
+       WHERE tenant_id=$1 AND job_id=$2 AND claim_token=$3 AND state='RUNNING'`,
+      [job.tenantId, job.jobId, job.token, outcome.state, outcome.state === 'COMPLETED' ? null : outcome.failureCode]);
+    if (!updated.rowCount) return false;
+    // Decision 102: the outcome and the connection's profile alert change together.
+    if (outcome.state === 'COMPLETED') await closeProfileAlert(client, { tenantId: job.tenantId, connectionId: job.connectionId, jobId: job.jobId });
+    else await recordProfileProblem(client, { tenantId: job.tenantId, connectionId: job.connectionId, jobId: job.jobId, reason: outcome.failureCode, state: outcome.state });
+    return true;
+  });
 }
 
 /** Keeps the lease alive while a single slow step (one large table) runs. */

@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
 import { Badge, Button, EmptyState, Table } from '@scaleinsyght/ui';
 import { CHOICE_DONE, NewObjectsChoices, newObjectsText, type NewObjectsChoice, type NewObjectsStatus } from './new-objects.js';
+import { profileAlertText } from './profile-alert-text.js';
 
-export type Finding = { findingId: string; connectionId: string; sourceName: string; jobId: string; jobType: string; kind: string; subject: string; detail: Record<string, unknown>; foundAt: string; status: string; decidedAt: string | null };
+export type Finding = { findingId: string; connectionId: string; sourceName: string; jobId: string | null; jobType: string; kind: string; subject: string; detail: Record<string, unknown>; foundAt: string; status: string; decidedAt: string | null };
 export type RefreshSource = { sourceName: string; listed: number; profiled: number; inaccessible: number; changed: number | null; newObjects: number };
 export type Findings = { findings: Finding[]; lastNight: { jobIds: string[]; scheduled: boolean; startedAt: string | null; finishedAt?: string | null; connections: number; profiled: number; listed: number; checked?: number | null; changed?: number | null; sources?: RefreshSource[] } };
 
@@ -10,6 +11,7 @@ const KIND: Record<string, { label: string; tone: 'primary' | 'good' | 'warn' | 
   schema_change: { label: 'Schema change', tone: 'bad' }, data_anomaly: { label: 'Data anomaly', tone: 'warn' }, new_tables: { label: 'New table', tone: 'primary' },
   probable_relationship: { label: 'Probable relationship', tone: 'warn' }, id_match: { label: 'ID match', tone: 'warn' }, sensitive_column: { label: 'Sensitive column', tone: 'bad' },
   probable_copy: { label: 'Probable copy', tone: 'warn' }, new_objects: { label: 'New objects', tone: 'primary' },
+  profile_failing: { label: 'Profile failing', tone: 'bad' },
 };
 const count = (value: unknown) => Number(value ?? 0).toLocaleString('en-US');
 const list = (value: unknown) => Array.isArray(value) ? value.map(String) : [];
@@ -36,6 +38,8 @@ export function findingText(finding: Finding): string {
       : `${String(detail.toTable)} in ${String(detail.toSource)} looks like a copy of ${String(detail.fromTable)} in ${String(detail.fromSource)} (same name, ${count(detail.columns)} matching columns and row counts).`;
     case 'new_objects': return newObjectsText(finding.sourceName, { schema: String(detail.schema ?? ''), status: (detail.status as NewObjectsStatus) ?? 'outside', newSchema: detail.newSchema === true,
       objects: Number(detail.objects ?? 0), tables: Number(detail.tables ?? 0), views: Number(detail.views ?? 0), functions: Number(detail.functions ?? 0), procedures: Number(detail.procedures ?? 0), foundAt: finding.foundAt });
+    // Decision 102: one alert per connection while its profiles keep failing or being skipped.
+    case 'profile_failing': return profileAlertText(finding.sourceName, detail, finding.foundAt, finding.status);
     default: return finding.subject;
   }
 }
@@ -50,6 +54,7 @@ export function findingSources(finding: Finding): string {
   }
   if (finding.kind === 'probable_copy' && typeof finding.detail.fromSource === 'string' && typeof finding.detail.toSource === 'string')
     return `${finding.detail.fromSource} · ${String(finding.detail.fromTable)} → ${finding.detail.toSource} · ${String(finding.detail.toTable)}`;
+  if (finding.kind === 'profile_failing') return finding.sourceName;
   return `${finding.sourceName} · ${finding.subject.split(' → ')[0]}`;
 }
 
@@ -73,7 +78,8 @@ export function FindingsPanel(props: { data: Findings; decide: (findingId: strin
   const [refreshError, setRefreshError] = useState('');
   const [selectedGroup, setGroup] = useState<'Changes' | 'Suggestions' | null>(null);
   const lastNight = new Set(props.data.lastNight.jobIds);
-  const eligible = props.data.findings.filter(finding => tab === 'all' || (tab === 'night' ? lastNight.has(finding.jobId) : !lastNight.has(finding.jobId)));
+  const inLastNight = (finding: Finding) => finding.jobId !== null && lastNight.has(finding.jobId);
+  const eligible = props.data.findings.filter(finding => tab === 'all' || (tab === 'night' ? inLastNight(finding) : !inLastNight(finding)));
   const changes = eligible.filter(finding => findingGroup(finding.kind) === 'Changes');
   const suggestions = eligible.filter(finding => findingGroup(finding.kind) === 'Suggestions');
   const group = selectedGroup ?? (changes.length || !suggestions.length ? 'Changes' : 'Suggestions');
@@ -81,7 +87,8 @@ export function FindingsPanel(props: { data: Findings; decide: (findingId: strin
   const open = (items: Finding[]) => items.filter(finding => finding.status === 'open').length;
   const act = async (findingId: string, decision: 'approved' | 'rejected') => { setBusy(findingId); try { await props.decide(findingId, decision); } finally { setBusy(''); } };
   // Decision 88: a new-object alert is answered with one of its three actions, so "Approve all" leaves it for a person.
-  const pending = shown.filter(finding => finding.status === 'open' && finding.kind !== 'new_objects');
+  // Decision 102: a profile alert closes itself when a profile completes; it has no Approve or Reject.
+  const pending = shown.filter(finding => finding.status === 'open' && finding.kind !== 'new_objects' && finding.kind !== 'profile_failing');
   const approveGroup = async () => {
     setBusy('group');
     try {
@@ -116,6 +123,7 @@ export function FindingsPanel(props: { data: Findings; decide: (findingId: strin
       new Date(finding.foundAt).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' }), findingSources(finding),
       finding.kind === 'new_objects' ? (finding.status === 'open' ? (props.decideNewObjects ? <NewObjectsChoices key="a" findingId={finding.findingId} status={(finding.detail.status as NewObjectsStatus) ?? 'outside'} decide={props.decideNewObjects} disabled={Boolean(busy)} /> : null)
         : <Badge key="s" tone="good">{CHOICE_DONE[finding.detail.choice as NewObjectsChoice] ?? 'Answered'}</Badge>) :
+      finding.kind === 'profile_failing' ? <Badge key="s" tone={finding.status === 'open' ? 'bad' : 'good'}>{finding.status === 'open' ? 'Closes when a profile completes' : 'Resolved'}</Badge> :
       finding.status === 'open' ? <span key="a" className="findings-actions"><Button size="small" variant="primary" disabled={Boolean(busy)} onClick={() => void act(finding.findingId, 'approved')}>{finding.kind === 'sensitive_column' ? 'Confirm' : 'Approve'}</Button><Button size="small" disabled={Boolean(busy)} onClick={() => void act(finding.findingId, 'rejected')}>{finding.kind === 'sensitive_column' ? 'Dismiss' : 'Reject'}</Button></span>
         : <Badge key="s" tone={finding.status === 'approved' ? 'good' : 'muted'}>{finding.status === 'approved' ? (finding.kind === 'sensitive_column' ? 'Confirmed' : 'Approved') : (finding.kind === 'sensitive_column' ? 'Dismissed' : 'Rejected')}</Badge>])} />
       : <EmptyState title={`No ${group.toLowerCase()}${tab === 'night' ? ' in this refresh' : ''}`} description="Findings appear when a refresh finds a schema change, a large row-count change, a new table, a sensitive column, a probable relationship or an ID match." />}

@@ -1,4 +1,5 @@
 import { newObjectsText, type NewObjectsStatus } from './new-objects-text.js';
+import { alertReason } from './profile-alert-text.js';
 /**
  * Notifications and the Home "While you were away" cards (bug 4): each names its source, says what changed with a time,
  * and links to the details. Repeated items (the same kind from the same source) are grouped into one card with their
@@ -43,7 +44,7 @@ export function whenLabel(iso: string | null | undefined, now = new Date()): str
 }
 
 type NewObjectsSummary = { schema: string; status?: NewObjectsStatus; newSchema: boolean; objects: number; tables: number; views: number; functions?: number; procedures?: number };
-const KIND: Record<string, string> = { nightly: 'Nightly refresh', discovery: 'Profiling finished', report_impact: 'Report affected', new_objects: 'New objects found', nightly_skipped: 'Nightly skipped' };
+const KIND: Record<string, string> = { nightly: 'Nightly refresh', discovery: 'Profiling finished', report_impact: 'Report affected', new_objects: 'New objects found', nightly_skipped: 'Nightly skipped', profile_failed: 'Profile failed' };
 
 function add(a: Counts, b: Counts | undefined): Counts {
   return Object.fromEntries((Object.keys(ZERO) as Array<keyof Counts>).map((key) => [key, a[key] + (b?.[key] ?? 0)])) as Counts;
@@ -68,10 +69,12 @@ export function groupNotifications(items: NotificationItem[], now = new Date()):
       : first.type === 'report_impact' ? 'a connected report may be affected by a change'
       // Decision 87: the same words as on the connector card.
       : first.type === 'nightly_skipped' ? 'Nightly skipped: worker was not running during the night window'
+      // Decision 102: sent once when a connection's profile alert opens; repeats update the alert in the Approval matrix.
+      : first.type === 'profile_failed' ? `profile did not complete. ${alertReason(String(latest.summary.state ?? 'FAILED'), String(latest.summary.reason ?? ''))} Until a profile completes, repeats are counted in the Approval matrix.`
       : parts.length ? parts.join(', ') : 'changes found';
     const runs = members.length;
     const detail = [KIND[first.type] ?? 'Update', runs > 1 ? `${n(runs)} ${first.type === 'nightly' ? 'runs' : 'times'}` : ''].filter(Boolean).join(' · ');
-    const href = (first.type === 'discovery' || first.type === 'new_objects' || first.type === 'nightly_skipped') && first.connectionId ? `/profile/${first.connectionId}` : first.type === 'report_impact' ? '/bi-reports' : '/approval-matrix';
+    const href = (first.type === 'discovery' || first.type === 'new_objects' || first.type === 'nightly_skipped' || first.type === 'profile_failed') && first.connectionId ? `/profile/${first.connectionId}` : first.type === 'report_impact' ? '/bi-reports' : '/approval-matrix';
     // Decision 88: new-object alerts in the same words as on the card, the Profile page and the Approval matrix.
     const found = first.type === 'new_objects' && Array.isArray(latest.summary.schemas) ? (latest.summary.schemas as NewObjectsSummary[]) : [];
     const line = found.length ? found.map((item) => newObjectsText(source, { ...item, status: item.status ?? 'outside', foundAt: latest.createdAt ?? new Date().toISOString() })).join(' ') : `${source}: ${what}`;

@@ -1,6 +1,7 @@
 import type { Pool, PoolClient } from 'pg';
 import { withTenant } from '@scaleinsyght/db';
 import { queueProfileJob } from './discovery-jobs.js';
+import { recordProfileProblem } from './profile-alerts.js';
 
 /**
  * Decision 87 (3 Dec 2026): nightly refreshes run at fixed slots inside the tenant's night window, booked by calendar.
@@ -40,15 +41,12 @@ export async function claimDueNightly(pool: Pool): Promise<NightlyClaim | null> 
   finally { client.release(); }
 }
 
-/** A skipped night is never silent: each active person is notified once for that connection and night. */
+/**
+ * A skipped night is never silent (decision 87), and never noisy (decision 102, amending 87): it counts on the
+ * connection's profile alert, which notifies the workspace admins and the source's owner when it first opens.
+ */
 async function notifySkipped(client: PoolClient, tenantId: string, connectionId: string, windowEnd: string | null): Promise<void> {
-  const users = await client.query<{ user_id: string }>('SELECT user_id FROM core.users WHERE tenant_id=$1 AND is_active=true', [tenantId]);
-  for (const user of users.rows) {
-    await client.query("SELECT set_config('app.principal_id',$1,true)", [user.user_id]);
-    await client.query(`INSERT INTO core.notifications(tenant_id,user_id,connection_id,job_id,notification_type,safe_summary) VALUES($1,$2,$3,NULL,'nightly_skipped',$4::jsonb)
-      ON CONFLICT (tenant_id,user_id,connection_id,(safe_summary->>'windowEnd')) WHERE notification_type='nightly_skipped' DO NOTHING`,
-      [tenantId, user.user_id, connectionId, JSON.stringify({ windowEnd })]);
-  }
+  await recordProfileProblem(client, { tenantId, connectionId, jobId: null, reason: 'night_window_closed', state: 'SKIPPED', windowEnd });
 }
 
 /** K10: claims one due nightly refresh and queues it as a background job, as the worker does every loop. Returns null
