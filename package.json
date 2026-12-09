@@ -47,7 +47,8 @@
     "test:testbed": "pnpm testbed:dbt && pnpm db:test:reset && pnpm db:migrate:test && MODEL_REPLAY=${MODEL_REPLAY:-replay} pnpm exec vitest run tests/testbed && MODEL_REPLAY=${MODEL_REPLAY:-replay} pnpm exec playwright test --config=playwright.testbed.config.ts",
     "lint": "eslint .",
     "typecheck": "tsc -b",
-    "db:reindex-fingerprints": "tsx scripts/reindex-fingerprints.ts"
+    "db:reindex-fingerprints": "tsx scripts/reindex-fingerprints.ts",
+    "test:load:concurrent": "pnpm db:test:reset && pnpm db:migrate:test && MODEL_REPLAY=${MODEL_REPLAY:-replay} pnpm exec playwright test --config=playwright.load.config.ts"
   },
   "dependencies": {
     "@scaleinsyght/analytic": "workspace:*",
