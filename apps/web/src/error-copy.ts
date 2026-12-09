@@ -4,6 +4,11 @@
  * logs and tests.
  */
 const COPY: Record<string, string> = {
+  // Decision 99: who can ask about a source.
+  ask_access_change_not_allowed: 'Only a workspace admin or the person who added this source can change who can ask about it.',
+  ask_access_member_unknown: 'One of the people chosen is no longer in this workspace. Close Manage, open it again and choose again.',
+  ask_access_not_applicable: 'This connection is read for lineage only, so nobody asks questions about it directly.',
+  ask_access_invalid: 'Choose everyone in the workspace, or the people who can ask.',
   // Decision 89 amended: changing a dbt or Tableau connection's warehouse.
   warehouse_required: 'Choose the warehouse to build on.',
   warehouse_unchanged: 'That is the warehouse this connection is already built on.',

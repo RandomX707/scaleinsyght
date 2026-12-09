@@ -53,6 +53,8 @@ const ROUTES: Record<string, Access> = {
   'POST /api/connections': 'member',
   'DELETE /api/connections/:connectionId': 'admin',
   'PATCH /api/connections/:connectionId': 'admin',
+  // Decision 99: an admin or the source's owner; in the sweep the admin added the source, so the member is refused.
+  'PUT /api/connections/:connectionId/ask-access': 'admin',
   'POST /api/connections/:connectionId/activate': 'member',
   'GET /api/connections/:connectionId/catalog': 'member',
   'GET /api/connections/:connectionId/controls': 'member',
@@ -321,6 +323,7 @@ function request(route: string, ids: Record<string, string>, controls: Record<st
     'POST /api/governed-agents': { payload: { name: 'Listed', question: 'How many catalog objects are listed?', sourceIds: [ids.connectionId] } },
     'POST /api/governed-agents/:governedId/approve': { payload: { version: 1 } }, 'POST /api/governed-agents/:governedId/runs': { payload: { version: 1 } },
     'PATCH /api/connections/:connectionId': { payload: { displayName: 'Renamed' } },
+    'PUT /api/connections/:connectionId/ask-access': { payload: { mode: 'selected', members: [] } },
     'POST /api/connections/:connectionId/credentials': { payload: { change: { password: 'other' } } },
     'GET /api/connections/:connectionId/dictionary/object': { query: 'name=public.patients' },
     'POST /api/connections/:connectionId/dictionary/description': { payload: { name: 'public.patients', action: 'approve' } },

@@ -86,3 +86,48 @@ test('manage_panel_shows_the_grants_this_login_needs_with_its_names_filled_in', 
   await panel.getByText('Grants this login needs').click();
   await expect(panel.locator('.connector-grants')).toContainText('GRANT CONNECT ON DATABASE "keystone" TO "si_reader";');
 });
+
+// Decision 99 (K44): who can ask about a source, set in Manage by an admin or the person who added it.
+test('manage_panel_sets_who_can_ask_and_a_member_left_out_is_refused', async ({ page, browser }) => {
+  const { tenantId, connectionId } = await setUp(page);
+  const memberEmail = `member-${tenantId}@example.test`; const memberPassword = 'manage-member-password';
+  await withTenant(pool, tenantId, async (db) => {
+    const { hashPassword } = await import('@scaleinsyght/api/server');
+    const user = (await db.query<{ user_id: string }>('INSERT INTO core.users(tenant_id,email,display_name,password_hash) VALUES($1,$2,$3,$4) RETURNING user_id', [tenantId, memberEmail, 'Analyst', hashPassword(memberPassword)])).rows[0]!.user_id;
+    await db.query("INSERT INTO core.entitlements(tenant_id,principal_id,capability_id,allowed) VALUES($1,$2,'tenant.member',true)", [tenantId, user]);
+    // setUp activates through the registry, not the api, so give everyone the access the api gives a new source (decision 99).
+    await db.query(`INSERT INTO core.entitlements(tenant_id,principal_id,capability_id,resource_id,allowed)
+      SELECT $1,user_id,'analytic.read',$2,true FROM core.users WHERE tenant_id=$1`, [tenantId, connectionId]);
+  });
+  await page.goto('/connectors');
+  await page.locator('.connector-card').filter({ hasText: 'Keystone copy' }).getByRole('button', { name: 'Manage' }).click();
+  const panel = page.getByRole('dialog', { name: 'Manage Keystone copy' });
+  const section = panel.locator('section[aria-labelledby="manage-ask"]');
+  await expect(section.getByRole('heading', { name: 'Who can ask about this source' })).toBeVisible();
+  await expect(section.getByLabel('Everyone in the workspace')).toBeChecked();
+  await expect(section.getByRole('button', { name: 'Save who can ask' })).toBeDisabled();
+  await section.getByLabel('Only people I choose').check();
+  await expect(section.getByLabel('Reviewer (added this source)')).toBeChecked();
+  await expect(section.getByLabel('Reviewer (added this source)')).toBeDisabled();
+  await expect(section.getByLabel('Analyst')).toBeChecked(); // everyone could ask until now
+  await section.getByLabel('Analyst').uncheck();
+  await section.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: 'docs/acceptance/manage/ask-access.png', animations: 'disabled' });
+  await section.getByRole('button', { name: 'Save who can ask' }).click();
+  await expect(panel).toContainText('Saved. Who can ask about this source has changed.');
+
+  // The member left out sees that it is not shared with them, cannot change it, and cannot ask about it.
+  const context = await browser.newContext({ baseURL: new URL(page.url()).origin }); const member = await context.newPage();
+  await member.setViewportSize({ width: 1440, height: 900 });
+  await member.goto(`/login?tenant=${tenantId}`); await member.getByLabel('Email').fill(memberEmail); await member.getByLabel('Password').fill(memberPassword);
+  await member.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await expect(member.getByRole('heading', { name: /Analyst/ })).toBeVisible();
+  await member.goto('/connectors');
+  await member.locator('.connector-card').filter({ hasText: 'Keystone copy' }).getByRole('button', { name: 'Manage' }).click();
+  const theirs = member.getByRole('dialog', { name: 'Manage Keystone copy' }).locator('section[aria-labelledby="manage-ask"]');
+  await expect(theirs).toContainText('Only the people chosen can ask about this source. Only a workspace admin or the person who added it can change this.');
+  await expect(theirs.getByRole('button', { name: 'Save who can ask' })).toHaveCount(0);
+  const asked = await member.request.post('/api/runs', { data: { question: 'How many accounts are there?', sourceIds: [connectionId] } });
+  expect(asked.status()).toBe(403);
+  await context.close();
+});

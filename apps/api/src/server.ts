@@ -1,5 +1,6 @@
 import { LoginLimiter, type LoginLimitOptions } from './login-limit.js';
 import { notYetAvailable } from './availability.js';
+import { askers, grantOnActivation, grantOnJoin, setAskAccess, sourceOwner, workspaceMembers, ASKABLE_TYPES, type AskAccessMode } from './ask-access.js';
 import { registerCollectionRoutes } from './collections.js';
 
 import { registerControlsRoutes } from './controls.js';
@@ -713,6 +714,7 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
       await client.query('UPDATE core.tenant_invites SET accepted_at=clock_timestamp(),accepted_by=$3 WHERE tenant_id=$1 AND invite_id=$2',[tenantId,invite.invite_id,userId]);
       await client.query("INSERT INTO core.entitlements(tenant_id,principal_id,capability_id,allowed) VALUES($1,$2,'tenant.member',true)",[tenantId,userId]);
       await client.query("INSERT INTO core.activity_events(tenant_id,event_type,principal_id) VALUES($1,'member_joined',$2)",[tenantId,userId]);
+      await grantOnJoin(client,tenantId,userId); // decision 99: every source shared with the whole workspace
       return {email:invite.email,displayName};
     });
     if(!accepted)return reply.code(400).send({error:'invite_invalid_or_expired'});
@@ -1521,9 +1523,42 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
       const policy=(await client.query<{policy:{newObjects?:string}}>('SELECT policy FROM registry.connection_controls WHERE tenant_id=$1 AND connection_id=$2',[current.tenantId,request.params.connectionId])).rows[0]?.policy;
       return {profiled:counts?.profiled??0,listOnly:counts?.list_only??0,excluded:counts?.excluded??0,inaccessible:counts?.inaccessible??0,holdNewObjects:(policy?.newObjects??'rules')!=='rules'};
     });
+    const admin=await tenantAdmin(current.tenantId,current.userId);
+    // Decision 99: who can ask about this source. The member list is sent only to those who may change it.
+    const askAccess=(ASKABLE_TYPES as readonly string[]).includes(found.connector_type)?await withTenant(options.pool,current.tenantId,async client=>{
+      const mode=(await client.query<{ask_access:AskAccessMode}>('SELECT ask_access FROM registry.connections WHERE tenant_id=$1 AND connection_id=$2',[current.tenantId,request.params.connectionId])).rows[0]?.ask_access??'workspace';
+      const ownerId=await sourceOwner(client,current.tenantId,request.params.connectionId);const canChange=admin||ownerId===current.userId;
+      const chosen=await askers(client,current.tenantId,request.params.connectionId);
+      return {mode,ownerId,canChange,canAsk:chosen.includes(current.userId),askers:canChange?chosen:[],members:canChange?await workspaceMembers(client,current.tenantId):[]};
+    }):null;
     return reply.send({connectionId:request.params.connectionId,displayName:found.display_name,connectorType:found.connector_type,identity,
-      credentialFields:found.secret?CREDENTIAL_FIELDS[found.connector_type]:[],admin:await tenantAdmin(current.tenantId,current.userId),scope,
+      credentialFields:found.secret?CREDENTIAL_FIELDS[found.connector_type]:[],admin,scope,askAccess,
       warehouse:['dbt','tableau'].includes(found.connector_type)?await withTenant(options.pool,current.tenantId,client=>manageWarehouse(client,current.tenantId,request.params.connectionId,found.connector_type as 'dbt'|'tableau')):null});
+  });
+  // Decision 99 (K44): who can ask about a source, set by a workspace admin or the source's owner. It grants asking
+  // only; every change is an activity event with who gained and lost access.
+  app.put<{Params:{connectionId:string};Body:{mode?:unknown;members?:unknown}}>('/api/connections/:connectionId/ask-access',async(request,reply)=>{
+    const current=await authenticatedSession(request);if(!current)return reply.code(401).send({error:'unauthorized'});
+    const mode=request.body?.mode;const chosen=request.body?.members??[];
+    if((mode!=='workspace'&&mode!=='selected')||!Array.isArray(chosen)||chosen.length>1000||chosen.some(id=>typeof id!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)))return reply.code(400).send({error:'ask_access_invalid'});
+    const admin=await tenantAdmin(current.tenantId,current.userId);
+    const result=await withTenant(options.pool,current.tenantId,async client=>{
+      const row=(await client.query<{status:string;connector_type:string}>('SELECT status,connector_type FROM registry.connections WHERE tenant_id=$1 AND connection_id=$2 FOR UPDATE',[current.tenantId,request.params.connectionId])).rows[0];
+      if(!row||row.status!=='active')return {error:'connection_not_found',status:404} as const;
+      const ownerId=await sourceOwner(client,current.tenantId,request.params.connectionId);
+      if(!admin&&ownerId!==current.userId)return {error:'ask_access_change_not_allowed',status:403} as const;
+      // dbt and BI connections are read for lineage, never asked about, so they have no such setting.
+      if(!(ASKABLE_TYPES as readonly string[]).includes(row.connector_type))return {error:'ask_access_not_applicable',status:400} as const;
+      const members=new Set((await workspaceMembers(client,current.tenantId)).map(member=>member.userId));
+      const picked=[...new Set(chosen as string[])];
+      if(picked.some(id=>!members.has(id)))return {error:'ask_access_member_unknown',status:400} as const;
+      const changed=await setAskAccess(client,{tenantId:current.tenantId,connectionId:request.params.connectionId,mode,chosen:mode==='selected'?picked:[],ownerId});
+      await client.query("INSERT INTO core.activity_events(tenant_id,event_type,principal_id,connector_id,connector_type,safe_details) VALUES($1,'source_ask_access_changed',$2,$3,$4,$5::jsonb)",
+        [current.tenantId,current.userId,request.params.connectionId,row.connector_type,JSON.stringify({mode,added:changed.added,removed:changed.removed})]);
+      return {mode,askers:await askers(client,current.tenantId,request.params.connectionId),...changed};
+    });
+    if('status' in result&&typeof result.status==='number')return reply.code(result.status).send({error:result.error});
+    return reply.send(result);
   });
   app.patch<{Params:{connectionId:string};Body:{displayName?:string}}>('/api/connections/:connectionId',async(request,reply)=>{
     const current=await authenticatedSession(request);if(!current)return reply.code(401).send({error:'unauthorized'});
@@ -1628,8 +1663,8 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
     await withTenant(options.pool,current.tenantId,async(client)=>{
       await client.query("INSERT INTO registry.capabilities(tenant_id,capability_id,active_version,effect_class,effect_safety,enabled) VALUES($1,'analytic.read',1,'READ','not_applicable',true) ON CONFLICT(tenant_id,capability_id) DO UPDATE SET enabled=true,effect_class='READ',effect_safety='not_applicable'",[current.tenantId]);
       await client.query("INSERT INTO registry.capability_versions(tenant_id,capability_id,version,input_schema,output_schema) VALUES($1,'analytic.read',1,'{}'::jsonb,'{}'::jsonb) ON CONFLICT DO NOTHING",[current.tenantId]);
-      const existing=await client.query("SELECT 1 FROM core.entitlements WHERE tenant_id=$1 AND principal_id=$2 AND capability_id='analytic.read' AND resource_id=$3 AND allowed",[current.tenantId,current.userId,activated.connectionId]);
-      if(!existing.rowCount)await client.query("INSERT INTO core.entitlements(tenant_id,principal_id,capability_id,resource_id,allowed) VALUES($1,$2,'analytic.read',$3,true)",[current.tenantId,current.userId,activated.connectionId]);
+      // Decision 99: the owner may ask, and everyone else too while the source is shared with the whole workspace.
+      await grantOnActivation(client,current.tenantId,activated.connectionId,current.userId);
     });
     const job=await withTenant(options.pool,current.tenantId,client=>queueDiscovery(client,current.tenantId,activated.connectionId));
     return reply.send({connectionId:activated.connectionId,agentId:activated.agentId,sourceName:row.display_name,jobId:job.jobId,jobState:job.state});
