@@ -174,7 +174,7 @@ jobs:
           test "$(curl -sk -o /dev/null -w '%{http_code}' https://localhost/api/health)" = 200
           test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost/)" = 308
           pnpm exec tsx scripts/compose-smoke.ts
-      - name: Failure drills (worker killed, PostgreSQL restarted, source and model unreachable)
+      - name: Failure drills (worker killed, PostgreSQL restarted, source and model unreachable, stuck queue)
         env:
           CONNECTION_SECRET_KEY: BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=
           IDENTIFIER_FINGERPRINT_KEY: ci-compose-fingerprint-key-with-more-than-thirty-two-bytes

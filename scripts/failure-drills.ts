@@ -2,9 +2,12 @@
 //   1. the worker is killed in the middle of a profile, then started again;
 //   2. PostgreSQL restarts in the middle of a profile;
 //   3. the source becomes unreachable in the middle of a profile (a proxy in front of it is stopped);
-//   4. the model service is unreachable when a question is asked (replay off, a .invalid host: nothing can be sent).
+//   4. the model service is unreachable when a question is asked (replay off, a .invalid host: nothing can be sent);
+//   5. a stuck queue (K46, 10 Dec 2026): the oldest job in one tenant has been claimed three times by workers that
+//      died; it must end FAILED as abandoned, and a profile in another tenant must still run.
 // Each must end with a reason the web app explains in its own words (never its generic fallback) and leave no job,
-// run or step unfinished. Checks read the database as si_app for the drill tenant only (SET LOCAL app.tenant_id).
+// run or step unfinished. Checks read the database as si_app for one drill tenant at a time (SET LOCAL app.tenant_id);
+// drill 5 writes its stuck job the same way.
 // Every wait is bounded and says why it gave up. Run from the repository root with the stack up.
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
@@ -36,14 +39,17 @@ async function api<T>(method: string, path: string, body?: unknown): Promise<{ s
   const text = await response.text(); let json: unknown = null; try { json = text ? JSON.parse(text) : null; } catch { json = text; }
   return { status: response.status, json: json as T };
 }
-/** One number from the drill tenant's rows, read as si_app with app.tenant_id set for the transaction. */
-function count(sql: string): number {
+/** One value from a drill tenant's rows, read (or written) as si_app with app.tenant_id set for the transaction. */
+function value(sql: string, tenant = tenantId): string { return statement(`SELECT 'n=' || (${sql})`, tenant); }
+/** Runs one statement whose single row is 'n=<value>' (a write uses WITH ... RETURNING) and returns the value. */
+function statement(sql: string, tenant = tenantId): string {
   const out = compose(['exec', '-T', 'postgres', 'psql', `postgresql://si_app:${encodeURIComponent(appPassword)}@127.0.0.1:5432/scale_insyght`, '-At', '-v', 'ON_ERROR_STOP=1'], FILES,
-    `BEGIN;\nSELECT set_config('app.tenant_id','${tenantId}',true) \\g /dev/null\nSELECT 'n=' || (${sql});\nCOMMIT;\n`);
-  const line = out.split('\n').find((text) => text.startsWith('n=')) ?? fail(`no count in psql output: ${out}`);
-  return Number(line.slice(2));
+    `BEGIN;\nSELECT set_config('app.tenant_id','${tenant}',true) \\g /dev/null\n${sql};\nCOMMIT;\n`);
+  const line = out.split('\n').find((text) => text.startsWith('n=')) ?? fail(`no value in psql output: ${out}`);
+  return line.slice(2);
 }
-const unfinishedJobs = () => count("SELECT count(*) FROM profiler.jobs WHERE state IN ('QUEUED','RUNNING')");
+const count = (sql: string, tenant = tenantId) => Number(value(sql, tenant));
+const unfinishedJobs = (tenant = tenantId) => count("SELECT count(*) FROM profiler.jobs WHERE state IN ('QUEUED','RUNNING')", tenant);
 const unfinishedRuns = () => count("SELECT count(*) FROM runs.runs WHERE state NOT IN ('COMPLETED','PARTIAL','FAILED','CANCELLED','EXPIRED','POLICY_BLOCKED')")
   + count("SELECT count(*) FROM runs.steps WHERE state IN ('PENDING','CLAIMED','RUNNING')");
 /** The failure codes the web app explains in their own words (apps/web/src/profile-progress.ts failureCopy). */
@@ -83,7 +89,7 @@ const healthy = () => until('the api to answer through the web port', 180_000, a
 step('Create the drill tenant and sign in');
 const email = 'admin@drill.example'; const password = randomBytes(18).toString('base64url');
 compose(['run', '--rm', '--no-deps', '-T', 'db-migrate', 'pnpm', '-s', 'tenant:create', '--name', 'Drill workspace', '--email', email, '--display-name', 'Drill Admin', '--password-stdin'], FILES, `${password}\n`);
-const signIn = async () => { const login = await fetch(new URL('/api/auth/login', WEB), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ tenantId, email, password }) }); if (login.status !== 200) fail(`sign in: HTTP ${login.status}`); cookie = (login.headers.get('set-cookie') ?? fail('no session cookie')).split(';')[0]!; };
+const signIn = async (as = { tenantId, email, password }) => { const login = await fetch(new URL('/api/auth/login', WEB), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(as) }); if (login.status !== 200) fail(`sign in to ${as.tenantId}: HTTP ${login.status}`); cookie = (login.headers.get('set-cookie') ?? fail('no session cookie')).split(';')[0]!; };
 await signIn();
 const direct = await connect('Drill source', process.env.SMOKE_SOURCE_HOST ?? 'host.docker.internal', Number(sample.port || 5432));
 
@@ -126,4 +132,24 @@ await until('no run or step left unfinished', 120_000, async () => unfinishedRun
 process.stdout.write(`model unreachable: the question ended FAILED (${run.terminal?.reason}); nothing left unfinished\n`);
 compose(['up', '-d', '--wait', 'api', 'worker']);
 await healthy();
-step('All four drills ended with a clear reason and nothing left unfinished');
+step('5. A stuck queue: the oldest job was claimed three times by workers that died (K46)');
+// The worker claims the oldest due job across every tenant. Before K46's fix, failing a job claimed three times was
+// refused by row-level security, so every claim threw on that same job and no tenant's profile ever ran again.
+const stuck = statement(`WITH stuck AS (INSERT INTO profiler.jobs(tenant_id,connection_id,job_type,state,phase,claim_token,lease_expires_at,created_at,updated_at)
+  VALUES('${tenantId}','${direct}','discovery','RUNNING','profiling',3,clock_timestamp()-interval '1 minute',clock_timestamp()-interval '1 hour',clock_timestamp()-interval '1 hour') RETURNING job_id)
+  SELECT 'n=' || job_id FROM stuck`);
+const second = { tenantId: 'drill-second', email: 'admin@drill-second.example', password: randomBytes(18).toString('base64url') };
+compose(['run', '--rm', '--no-deps', '-T', 'db-migrate', 'pnpm', '-s', 'tenant:create', '--name', 'Drill second', '--email', second.email, '--display-name', 'Second Admin', '--password-stdin'], FILES, `${second.password}\n`);
+await signIn(second);
+const other = await connect('Second tenant source', process.env.SMOKE_SOURCE_HOST ?? 'host.docker.internal', Number(sample.port || 5432));
+const activated = await api('POST', `/api/connections/${other}/activate`, { scope: [] });
+if (![200, 202].includes(activated.status)) fail(`activate the second tenant's source: HTTP ${activated.status} ${JSON.stringify(activated.json)}`);
+const otherProfile = await until('the second tenant\'s profile to complete behind the stuck job', 240_000, async () => {
+  const profile = await profileOf(other); return profile && profile.state === 'COMPLETED' ? profile : undefined; });
+await until('no profile job left queued or running in the second tenant', 120_000, async () => unfinishedJobs(second.tenantId) === 0 ? true : undefined);
+const abandoned = value(`(SELECT state || ' ' || coalesce(failure_code,'') FROM profiler.jobs WHERE job_id='${stuck}')`);
+if (abandoned !== 'FAILED discovery_abandoned') fail(`the stuck job ended as "${abandoned}", not FAILED discovery_abandoned`);
+if (!explained.has('discovery_abandoned')) fail('discovery_abandoned is shown only as the generic message');
+await until('no profile job left queued or running in the drill tenant', 120_000, async () => unfinishedJobs() === 0 ? true : undefined);
+process.stdout.write(`stuck queue: the stuck job ended FAILED (discovery_abandoned); the second tenant's profile ${otherProfile.job_id} completed\n`);
+step('All five drills ended with a clear reason and nothing left unfinished');
