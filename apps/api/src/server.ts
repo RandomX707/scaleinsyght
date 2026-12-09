@@ -16,7 +16,7 @@ import { declineFinding, declineMessage, type DeclineSource } from './decline-fi
 import { activateConnection, approveGovernedVersion, createConnectionDraft, createGovernedDraft, deletePersonalMemory, getApprovedGovernedVersion, getPersonalMemory, moveConnectionToGroup, putPersonalMemory, type ConnectorType, type PersonalMemoryData } from '@scaleinsyght/registry';
 import { isConnectionTestFailure, type ConnectionTestResult, type ConnectionTestStep, connectionConnectTimeout, connectionQueryTimeout, decryptConnectionSecret, encryptConnectionSecret, createExcelConnector, createPostgresConnector, createSqlServerConnector, createSnowflakeConnector, snowflakeCredentialProblem, type SnowflakeCredential, createDatabricksConnector, databricksCredentialProblem, type DatabricksCredential, type ReadOnlyConnector, type Routine, type SourceConnectorType } from '@scaleinsyght/connectors';
 import { EncryptedArtifactStore } from '@scaleinsyght/artifacts';
-import { readNightWindow, saveNightWindow, flipProbableCopy, rejectProbableCopy, decideFinding, decideNewObjects, openNewObjects, type NewObjectsChoice, getNotifications, latestDiscovery, listFindings, queueDiscovery, queueProfileJob, markNotificationRead, readConnectionScope, readWorkbook, retireConnection, saveConnectionScope, storeWorkbook } from '@scaleinsyght/profiler';
+import { startProfileNow, readNightWindow, saveNightWindow, flipProbableCopy, rejectProbableCopy, decideFinding, decideNewObjects, openNewObjects, type NewObjectsChoice, getNotifications, latestDiscovery, listFindings, queueDiscovery, queueProfileJob, markNotificationRead, readConnectionScope, readWorkbook, retireConnection, saveConnectionScope, storeWorkbook } from '@scaleinsyght/profiler';
 import { applyPersonalContext, createAnalyticPlan, parseLineageRequest, startAnalyticRun, submitFeedback, type StructuredAnswer } from '@scaleinsyght/analytic';
 import { eventsAfter, retryPartialRun } from '@scaleinsyght/runner';
 import { AnalyticPlanSchema, FlowSpecSchema, hashPlan, parseQueryIntent, type QueryIntent } from '@scaleinsyght/contracts';
@@ -1683,11 +1683,8 @@ export async function buildServer(options:ServerOptions):Promise<FastifyInstance
   app.post<{Params:{connectionId:string}}>('/api/connections/:connectionId/profile-jobs',async(request,reply)=>{
     const current=await authenticatedSession(request);if(!current)return reply.code(401).send({error:'unauthorized'});
     if(!/^[0-9a-f-]{36}$/i.test(request.params.connectionId))return reply.code(404).send({error:'connection_not_found'});
-    const job=await withTenant(options.pool,current.tenantId,async(client)=>{
-      const row=(await client.query<{status:string;connector_type:string}>('SELECT status,connector_type FROM registry.connections WHERE tenant_id=$1 AND connection_id=$2',[current.tenantId,request.params.connectionId])).rows[0];
-      if(!row||row.status!=='active'||!['postgres','sql_server','snowflake','databricks','excel'].includes(row.connector_type))return null;
-      return queueDiscovery(client,current.tenantId,request.params.connectionId);
-    });
+    // Decision 103: the same function an operator start uses; it also records who started the profile.
+    const job=await withTenant(options.pool,current.tenantId,(client)=>startProfileNow(client,{tenantId:current.tenantId,connectionId:request.params.connectionId,principalId:current.userId}));
     if(!job)return reply.code(404).send({error:'connection_not_found'});
     return reply.code(202).send({jobId:job.jobId,jobState:job.state});
   });
