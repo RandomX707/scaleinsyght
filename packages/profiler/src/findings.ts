@@ -106,12 +106,12 @@ export async function recordFindings(pool: Pool, input: { tenantId: string; conn
 }
 
 export type RefreshSource = { sourceName: string; listed: number; profiled: number; inaccessible: number; changed: number | null; newObjects: number };
-export type FindingRow = { findingId: string; connectionId: string; sourceName: string; jobId: string; jobType: string; kind: string; subject: string; detail: Record<string, unknown>; foundAt: string; status: string; decidedAt: string | null };
+export type FindingRow = { findingId: string; connectionId: string; sourceName: string; jobId: string | null; jobType: string; kind: string; subject: string; detail: Record<string, unknown>; foundAt: string; status: string; decidedAt: string | null };
 
 /** Findings for the Approval matrix with the latest nightly run's summary. */
 export async function listFindings(pool: Pool, tenantId: string): Promise<{ findings: FindingRow[]; lastNight: { jobIds: string[]; scheduled: boolean; startedAt: string | null; finishedAt: string | null; connections: number; profiled: number; listed: number; checked: number | null; changed: number | null; sources: RefreshSource[] } }> {
   return withTenant(pool, tenantId, async (client) => {
-    const rows = await client.query<{ finding_id: string; connection_id: string; source_name: string; job_id: string; job_type: string | null; kind: string; subject: string; detail: Record<string, unknown>; found_at: Date; status: string; decided_at: Date | null }>(
+    const rows = await client.query<{ finding_id: string; connection_id: string; source_name: string; job_id: string | null; job_type: string | null; kind: string; subject: string; detail: Record<string, unknown>; found_at: Date; status: string; decided_at: Date | null }>(
       `SELECT f.finding_id,f.connection_id,coalesce(nullif(c.display_name,''),c.connector_type) AS source_name,f.job_id,j.job_type,f.kind,f.subject,f.detail ||
          CASE WHEN f.kind='id_match' AND fc.connection_id IS NOT NULL AND tc.connection_id IS NOT NULL
          THEN jsonb_build_object('fromSource',coalesce(nullif(fc.display_name,''),fc.connector_type),'fromField',fa.qualified_name,
@@ -156,7 +156,7 @@ export async function listFindings(pool: Pool, tenantId: string): Promise<{ find
 export async function decideFinding(pool: Pool, input: { tenantId: string; principalId: string; findingId: string; decision: 'approved' | 'rejected' }): Promise<{ status: string }> {
   return withTenant(pool, input.tenantId, async (client) => {
     const updated = await client.query<{ kind: string; asset_id: string | null; assertion_id: string | null; detail: { tag?: string } }>(
-      `UPDATE profiler.findings SET status=$3,decided_by=$4,decided_at=clock_timestamp() WHERE tenant_id=$1 AND finding_id=$2 AND status='open' AND kind<>'new_objects' RETURNING kind,asset_id,assertion_id,detail`,
+      `UPDATE profiler.findings SET status=$3,decided_by=$4,decided_at=clock_timestamp() WHERE tenant_id=$1 AND finding_id=$2 AND status='open' AND kind NOT IN ('new_objects','profile_failing') RETURNING kind,asset_id,assertion_id,detail`,
       [input.tenantId, input.findingId, input.decision, input.principalId]);
     const finding = updated.rows[0];
     if (!finding) throw new Error('finding_not_open');

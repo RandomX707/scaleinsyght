@@ -764,6 +764,7 @@ export { isObjectError, sourceErrorCode } from './source-errors.js';
 export { COPY_SIMILARITY, detectCopies, normaliseRoutine, routineSimilarity } from './copies.js';
 export { queueProfileJob, type ProfileJobType } from './discovery-jobs.js';
 export { startProfileNow, type OperatorStart } from './profile-start.js';
+export { recordProfileProblem, closeProfileAlert, type ProfileProblem } from './profile-alerts.js';
 export { claimDiscovery, finishDiscovery, latestDiscovery, queueDiscovery, StaleDiscoveryJobError, DISCOVERY_LEASE_MS, type DiscoveryJob } from './discovery-jobs.js';
 export { readProfileState, recordFindings, listFindings, decideFinding, ROW_CHANGE_SHARE, type FindingRow } from './findings.js';
 export { claimDueNightly, queueDueNightly, bookFirstNightly, readNightWindow, saveNightWindow, type NightWindow, type NightlyClaim } from './nightly.js';
